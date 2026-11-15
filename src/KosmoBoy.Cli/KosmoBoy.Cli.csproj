@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>kosmoboy-cli</AssemblyName>
+    <RootNamespace>KosmoBoy.Cli</RootNamespace>
+    <!-- Консоль — официальный headless-прогон и полигон: публикуется под Windows и Linux. -->
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../KosmoBoy.Sim/KosmoBoy.Sim.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../content/scenarios/*.json"
+          Link="scenarios/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

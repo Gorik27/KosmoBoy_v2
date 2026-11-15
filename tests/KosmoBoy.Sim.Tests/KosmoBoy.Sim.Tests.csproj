@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>KosmoBoy.Sim.Tests</RootNamespace>
+    <AssemblyName>KosmoBoy.Sim.Tests</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
+    <!-- Тестовый проект сам является исполняемым: xunit.v3 с Microsoft.Testing.Platform
+         запускает тесты в своём процессе, поэтому `dotnet test` и прямой запуск .exe
+         дают один и тот же результат без отдельного тестового хоста. -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/KosmoBoy.Sim/KosmoBoy.Sim.csproj" />
+    <ProjectReference Include="../../src/KosmoBoy.Cli/KosmoBoy.Cli.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../content/scenarios/*.json"
+          Link="content/scenarios/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

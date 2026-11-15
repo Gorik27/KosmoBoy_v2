@@ -19,4 +19,11 @@ build/
 .tmp/
 *.log
 
+# .NET
+bin/
+obj/
+artifacts/
+.vs/
+*.user
+
 # .scratch не игнорируется: карта решений и тикеты — часть истории проекта

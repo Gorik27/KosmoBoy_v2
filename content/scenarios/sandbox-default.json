@@ -1,0 +1,11 @@
+{
+  "format_version": 1,
+  "id": "sandbox-default",
+  "name": "Песочница: расхождение у одной астрономической единицы",
+  "epoch_unix_s": 4102444800,
+  "time_limit_s": 86400,
+  "sides": [
+    { "id": "player", "name": "Игрок" },
+    { "id": "enemy", "name": "Противник" }
+  ]
+}
