@@ -163,6 +163,67 @@ public sealed class CliTests
         Assert.Contains("должны возрастать", result.Error, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Predict_prints_the_forecast_and_the_closest_approach_event() // тикет 17
+    {
+        var scenarioPath = MapPath("event-perihelion");
+
+        var result = CliHarness.Run(scenarioPath, "--until", "0", "--predict", "7776000", "--event", "star");
+
+        Assert.Equal(CliRunner.ExitOk, result.ExitCode);
+        Assert.Equal(string.Empty, result.Error);
+        Assert.Contains("Шаг: 21600 с", result.Output, StringComparison.Ordinal);
+        Assert.Contains("Прогноз", result.Output, StringComparison.Ordinal);
+        Assert.Contains("минимальное сближение с телом star", result.Output, StringComparison.Ordinal);
+
+        var world = ContentFiles.LoadScenario(scenarioPath);
+        var predicted = Assert.Single(
+            Simulation.Create(world, CliRunner.DefaultSeed).Predict(7776000, "star").Events);
+        Assert.Contains($"[{Seconds(predicted.GameTimeSec)} с]", result.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Predict_reports_truncation_by_the_step_limit() // тикет 17
+    {
+        var result = CliHarness.Run(MapPath("orbit-earth-low"), "--until", "0", "--predict", "200000");
+
+        Assert.Equal(CliRunner.ExitOk, result.ExitCode);
+        Assert.Equal(string.Empty, result.Error);
+        Assert.Contains("оборван по пределу шагов", result.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Event_without_predict_is_usage_error()
+    {
+        var result = CliHarness.Run(SandboxScenario.FilePath, "--event", "star");
+
+        Assert.Equal(CliRunner.ExitUsage, result.ExitCode);
+        Assert.Contains("--event", result.Error, StringComparison.Ordinal);
+        Assert.Equal(string.Empty, result.Output);
+    }
+
+    [Fact]
+    public void Predict_with_unknown_event_body_is_usage_error()
+    {
+        var result = CliHarness.Run(MapPath("event-perihelion"), "--until", "0", "--predict", "3600", "--event", "moon");
+
+        Assert.Equal(CliRunner.ExitUsage, result.ExitCode);
+        Assert.Contains("moon", result.Error, StringComparison.Ordinal);
+        Assert.Equal(string.Empty, result.Output);
+    }
+
+    [Fact]
+    public void Predict_without_a_probe_is_usage_error()
+    {
+        var result = CliHarness.Run(SandboxScenario.FilePath, "--until", "0", "--predict", "3600");
+
+        Assert.Equal(CliRunner.ExitUsage, result.ExitCode);
+        Assert.Contains("пробного тела", result.Error, StringComparison.Ordinal);
+    }
+
+    private static string MapPath(string scenarioId) =>
+        Path.Combine(SandboxScenario.ContentRoot, "scenarios", scenarioId + ".json");
+
     private static string HashOf(string output)
     {
         const string prefix = "Состояние мира: ";

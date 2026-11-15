@@ -6,14 +6,19 @@ namespace KosmoBoy.Sim;
 /// другого способа прочитать мир или изменить его нет.
 ///
 /// Милестоун 1: мир из данных — звёздная система, эфемериды тел, суммарное поле с гашением,
-/// симплектический интегратор и шаг от состояния мира. Мир меняется приказами; пока приказов,
-/// меняющих движение, нет, — движется только пробное тело, и только по инерции.
+/// симплектический интегратор, шаг от состояния мира, события и предрасчёт траектории.
+/// Мир меняется приказами; пока приказов, меняющих движение, нет, — движется только пробное тело,
+/// и только по инерции.
 ///
 /// Шаг симуляции не зависит ни от множителя ускорения, ни от того, как часто клиент спрашивает
 /// состояние. Полные шаги сдвигают состояние на границе шага; состояние на запрошенное время
 /// получается одним частичным шагом от этой границы и при следующем вызове пересчитывается.
 /// Граница полного шага входит в снимок и в хеш состояния: два мира с одинаковым снимком
 /// продолжат одинаково, а частота кадров и множитель не меняют траекторию.
+///
+/// Предрасчёт вперёд — такое же чтение мира, как снимок: он не меняет состояние и не входит в него.
+/// Любое изменение состояния аннулирует посчитанный предрасчёт, потому что его хвост посчитан
+/// от прежнего состояния.
 /// </summary>
 public sealed class Simulation
 {
@@ -21,6 +26,8 @@ public sealed class Simulation
     private readonly StarSystemDefinition _system;
     private readonly IEphemeris _ephemeris;
     private readonly GravityField _field;
+    private readonly StepRule _stepRule;
+    private readonly ForecastBuilder _forecastBuilder;
     private readonly SimulationConfig _config;
     private readonly double _ephemerisOffsetSec;
     private readonly ulong _seed;
@@ -28,6 +35,8 @@ public sealed class Simulation
     private readonly HashSet<SideId> _knownSides;
     private readonly List<SimEvent> _timeline = [];
     private int _returnedEventCount;
+    private Prediction? _prediction;
+    private int _stateRevision;
 
     private double _gameTimeSec;
     private ProbeState? _probe;
@@ -44,6 +53,8 @@ public sealed class Simulation
         _ephemerisOffsetSec = world.EphemerisOffsetSecFor(_system);
         _ephemeris = _system.CreateEphemeris();
         _field = new GravityField(_system, _ephemeris, _ephemerisOffsetSec, config.AccelerationBudgetMPerS2);
+        _stepRule = new StepRule(_system, _ephemeris, _ephemerisOffsetSec, config.Kappa, config.MaxStepSec);
+        _forecastBuilder = new ForecastBuilder(_stepRule, _field, BodyStateAt, config);
 
         _sides = new SideId[world.Sides.Count];
         for (var index = 0; index < world.Sides.Count; index++)
@@ -106,7 +117,12 @@ public sealed class Simulation
         if (gameTimeSec >= _world.TimeLimitSeconds)
         {
             AdvanceToTarget(_world.TimeLimitSeconds);
-            _ended = true;
+            if (!_ended)
+            {
+                _ended = true;
+                OnStateChanged();
+            }
+
             Emit(SimEventKind.BattleEnded, side: null, orderKind: null, message: "Лимит времени сценария исчерпан.");
             return new AdvanceResult(_gameTimeSec, AdvanceStop.BattleEnded);
         }
@@ -170,18 +186,7 @@ public sealed class Simulation
     public WorldSnapshot Snapshot()
     {
         var stepSec = ChooseStepSec();
-        var stateHash = StateHash.Compute(
-            _world,
-            _system,
-            _sides,
-            _gameTimeSec,
-            _seed,
-            _ended,
-            _probe,
-            _stepBoundaryTimeSec,
-            _stepBoundaryProbe,
-            stepSec,
-            _config);
+        var stateHash = ComputeStateHash(stepSec);
 
         return new WorldSnapshot
         {
@@ -201,6 +206,25 @@ public sealed class Simulation
             Ended = _ended,
             StateHash = stateHash,
         };
+    }
+
+    /// <summary>
+    /// Предрасчёт траектории от текущего момента на горизонт. Узлы считаются тем же интегратором
+    /// и с тем же правилом шага, что и мир; события на этом прогнозе не ищутся.
+    /// Горизонт может быть больше, чем игра считает за раз: тогда прогноз вернётся обрезанным
+    /// по пределу шагов и сам об этом сообщит.
+    /// </summary>
+    public Prediction Predict(double horizonSec) => PredictCore(horizonSec, approachBodyId: null);
+
+    /// <summary>
+    /// Предрасчёт с поиском минимальных сближений с телом карты. Тело называется явно, пока у мира
+    /// нет ни треков, ни целей: с сенсорной картиной милестоуна 4 фильтр событий станет её частью.
+    /// </summary>
+    public Prediction Predict(double horizonSec, string approachBodyId)
+    {
+        ArgumentNullException.ThrowIfNull(approachBodyId);
+
+        return PredictCore(horizonSec, approachBodyId);
     }
 
     /// <summary>Сводка прогона: время, хеш состояния, число событий и таймлайн.</summary>
@@ -226,6 +250,8 @@ public sealed class Simulation
     /// </summary>
     private void AdvanceToTarget(double targetSec)
     {
+        var advanced = targetSec > _gameTimeSec;
+
         if (_probe is not null)
         {
             while (true)
@@ -236,68 +262,136 @@ public sealed class Simulation
                     break;
                 }
 
-                _stepBoundaryProbe = Integrate(_stepBoundaryProbe!.Value, _stepBoundaryTimeSec, stepSec);
+                _stepBoundaryProbe = OrbitPropagator.Step(_stepBoundaryProbe!.Value, _stepBoundaryTimeSec, stepSec, _field);
                 _stepBoundaryTimeSec += stepSec;
             }
 
             var remainderSec = targetSec - _stepBoundaryTimeSec;
             _probe = remainderSec > 0
-                ? Integrate(_stepBoundaryProbe!.Value, _stepBoundaryTimeSec, remainderSec)
+                ? OrbitPropagator.Step(_stepBoundaryProbe!.Value, _stepBoundaryTimeSec, remainderSec, _field)
                 : _stepBoundaryProbe;
         }
 
         _gameTimeSec = targetSec;
-    }
 
-    private ProbeState Integrate(ProbeState state, double startTimeSec, double stepSec)
-    {
-        var position = state.PositionM;
-        var velocity = state.VelocityMS;
-
-        SymplecticIntegrator.Step(ref position, ref velocity, startTimeSec, stepSec, _field);
-
-        return new ProbeState(position, velocity);
+        // Продвижение времени меняет состояние мира: посчитанный прогноз от прежнего состояния
+        // больше не годится, и его хвост аннулируется.
+        if (advanced)
+        {
+            OnStateChanged();
+        }
     }
 
     /// <summary>
-    /// Правило шага: <c>dt = min(κ / max_i ω_i, 6 ч)</c>, где <c>ω_i = sqrt(μ_i / r_i³)</c> —
-    /// угловая скорость круговой орбиты у тела i. Шаг считается от границы полного шага,
-    /// то есть из состояния, с которого движок действительно начнёт следующий шаг.
+    /// Предрасчёт с проверкой кэша. Кэш привязан к ревизии состояния, моменту, горизонту и телу
+    /// сближения: пока мир не изменился, повторный вопрос возвращает тот же расчёт, а после
+    /// изменения состояния прогноз строится заново от текущего момента.
     /// </summary>
-    private double ChooseStepSec()
+    private Prediction PredictCore(double horizonSec, string? approachBodyId)
     {
-        if (_stepBoundaryProbe is not { } probe)
+        if (!double.IsFinite(horizonSec) || horizonSec < 0)
         {
-            return 0;
+            throw new ArgumentOutOfRangeException(
+                nameof(horizonSec),
+                horizonSec,
+                "Горизонт прогноза должен быть неотрицательным конечным числом.");
         }
 
-        var position = probe.PositionM;
-        var ephemerisTime = _stepBoundaryTimeSec + _ephemerisOffsetSec;
-        var maxAngularRate = AngularRate(_system.Star.MassKg, _system.Star.RadiusM, position.Length);
-
-        for (var index = 0; index < _ephemeris.BodyCount; index++)
+        if (_probe is not { } probe)
         {
-            var body = _system.Bodies[index];
-            var distance = position.DistanceTo(_ephemeris.StateAt(index, ephemerisTime).PositionM);
-            maxAngularRate = Math.Max(maxAngularRate, AngularRate(body.MassKg, body.RadiusM, distance));
+            throw new InvalidOperationException("В мире нет пробного тела: прогноз строить не из чего.");
         }
 
-        if (!(maxAngularRate > 0) || !double.IsFinite(maxAngularRate))
+        var approachBody = ResolveApproachBody(approachBodyId);
+        var horizonEndSec = _gameTimeSec + horizonSec;
+        if (!double.IsFinite(horizonEndSec))
         {
-            return _config.MaxStepSec;
+            throw new ArgumentOutOfRangeException(
+                nameof(horizonSec),
+                horizonSec,
+                "Горизонт прогноза выходит за пределы представимого игрового времени.");
         }
 
-        var stepSec = Math.Min(_config.Kappa / maxAngularRate, _config.MaxStepSec);
-        return Math.Max(1e-3, stepSec);
+        if (_prediction is { } cached
+            && cached.Matches(_stateRevision, _gameTimeSec, horizonEndSec, approachBody?.Id))
+        {
+            return cached;
+        }
+
+        var prediction = _forecastBuilder.Compute(
+            probe,
+            _gameTimeSec,
+            horizonSec,
+            approachBody,
+            ComputeStateHash(ChooseStepSec()),
+            _stateRevision);
+
+        _prediction = prediction;
+        return prediction;
     }
 
-    /// <summary>Угловая скорость круговой орбиты у тела; внутри радиуса тела расстояние не уменьшается.</summary>
-    private static double AngularRate(double massKg, double radiusM, double distanceM)
+    /// <summary>Тело, к которому прогноз ищет сближения; null — события не ищутся.</summary>
+    private EventBody? ResolveApproachBody(string? bodyId)
     {
-        var distance = Math.Max(distanceM, radiusM);
-        var gravitationalParameter = PhysicsConstants.GravitationalConstant * massKg;
-        return Math.Sqrt(gravitationalParameter / (distance * distance * distance));
+        if (bodyId is null)
+        {
+            return null;
+        }
+
+        var star = _system.Star;
+        if (string.Equals(star.Id, bodyId, StringComparison.Ordinal))
+        {
+            return new EventBody(star.Id, star.Name, EphemerisIndex: null);
+        }
+
+        for (var index = 0; index < _system.Bodies.Count; index++)
+        {
+            var definition = _system.Bodies[index];
+            if (string.Equals(definition.Id, bodyId, StringComparison.Ordinal))
+            {
+                return new EventBody(definition.Id, definition.Name, index);
+            }
+        }
+
+        throw new ArgumentException($"Тело «{bodyId}» не найдено в карте «{_system.Id}».");
     }
+
+    /// <summary>Вектор состояния тела на игровое время: звезда покоится, тела берутся из эфемерид.</summary>
+    private BodyState BodyStateAt(EventBody body, double gameTimeSec) =>
+        body.EphemerisIndex is { } index
+            ? _ephemeris.StateAt(index, gameTimeSec + _ephemerisOffsetSec)
+            : new BodyState(Vec2.Zero, Vec2.Zero);
+
+    /// <summary>
+    /// Пометка об изменении состояния мира: увеличивает ревизию и выбрасывает посчитанный прогноз.
+    /// Одна точка для всех изменений — продвижения времени и принятых приказов.
+    /// </summary>
+    private void OnStateChanged()
+    {
+        _stateRevision++;
+        _prediction = null;
+    }
+
+    private string ComputeStateHash(double stepSec) => StateHash.Compute(
+        _world,
+        _system,
+        _sides,
+        _gameTimeSec,
+        _seed,
+        _ended,
+        _probe,
+        _stepBoundaryTimeSec,
+        _stepBoundaryProbe,
+        stepSec,
+        _config);
+
+    /// <summary>
+    /// Шаг, с которым движок сделает следующий шаг от границы полного шага.
+    /// Само правило живёт в <see cref="StepRule"/>.
+    /// </summary>
+    private double ChooseStepSec() => _stepBoundaryProbe is { } probe
+        ? _stepRule.Choose(probe, _stepBoundaryTimeSec)
+        : 0;
 
     private BodySnapshot[] BuildBodies()
     {

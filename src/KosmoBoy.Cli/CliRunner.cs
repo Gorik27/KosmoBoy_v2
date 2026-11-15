@@ -18,7 +18,8 @@ public static class CliRunner
     private const string Usage =
         """
         Использование: kosmoboy-cli <сценарий.json> [--seed <зерно>] [--until <секунды>]
-                                     [--checkpoint <секунды>]
+                                     [--checkpoint <секунды>] [--predict <секунды>]
+                                     [--event <тело>]
 
           <сценарий.json>  файл сценария (формат 2)
           --seed           зерно случайности, целое неотрицательное; по умолчанию 1
@@ -26,6 +27,10 @@ public static class CliRunner
                            по умолчанию — лимит времени сценария
           --checkpoint     напечатать состояние мира на указанном игровом времени;
                            можно повторять, моменты должны возрастать
+          --predict        напечатать прогноз траектории от текущего момента
+                           на указанное число секунд вперёд
+          --event          тело сближения: к какому телу карты прогноз ищет
+                           минимальное сближение; только вместе с --predict
           --help           показать эту справку
         """;
 
@@ -51,6 +56,8 @@ public static class CliRunner
         var seed = DefaultSeed;
         double? until = null;
         var checkpoints = new List<double>();
+        double? predictHorizonSec = null;
+        string? eventBodyId = null;
 
         for (var index = 1; index < args.Count; index++)
         {
@@ -89,11 +96,40 @@ public static class CliRunner
                     checkpoints.Add(checkpoint);
                     break;
 
+                case "--predict":
+                    if (!TryReadSeconds(args, ref index, out var predictValue))
+                    {
+                        error.WriteLine("После --predict ожидается неотрицательное число секунд.");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    predictHorizonSec = predictValue;
+                    break;
+
+                case "--event":
+                    if (index + 1 >= args.Count || string.IsNullOrWhiteSpace(args[++index]))
+                    {
+                        error.WriteLine("После --event ожидается идентификатор тела карты.");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    eventBodyId = args[index];
+                    break;
+
                 default:
                     error.WriteLine($"Неизвестный аргумент: {args[index]}.");
                     WriteUsage(error);
                     return ExitUsage;
             }
+        }
+
+        if (eventBodyId is not null && predictHorizonSec is null)
+        {
+            error.WriteLine("Ключ --event задаётся только вместе с --predict: событие ищется на горизонте прогноза.");
+            WriteUsage(error);
+            return ExitUsage;
         }
 
         WorldDefinition world;
@@ -168,10 +204,31 @@ public static class CliRunner
 
         simulation.AdvanceTo(end);
 
+        Prediction? prediction = null;
+        if (predictHorizonSec is { } horizonSec)
+        {
+            try
+            {
+                prediction = eventBodyId is null
+                    ? simulation.Predict(horizonSec)
+                    : simulation.Predict(horizonSec, eventBodyId);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+            {
+                error.WriteLine(exception.Message);
+                return ExitUsage;
+            }
+        }
+
         var finalSnapshot = simulation.Snapshot();
         if (finalSnapshot.Probe is not null && (checkpoints.Count == 0 || checkpoints[^1] < runEnd))
         {
             output.Write(ReportText.FormatFinalState(finalSnapshot));
+        }
+
+        if (prediction is not null)
+        {
+            output.Write(ReportText.FormatPrediction(prediction));
         }
 
         output.Write(ReportText.Format(simulation.Report()));

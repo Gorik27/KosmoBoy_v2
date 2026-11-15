@@ -83,7 +83,7 @@ internal static class ReportText
             if (nearest is { } body)
             {
                 text.Append("  Ближайшее тело: ").Append(body.Id).Append(" — ")
-                    .Append(Seconds(body.PositionM.DistanceTo(probe.PositionM) / 1000)).Append(" км\n");
+                    .Append(Kilometers(body.PositionM.DistanceTo(probe.PositionM))).Append('\n');
             }
         }
         else
@@ -94,6 +94,61 @@ internal static class ReportText
         text.Append("  Шаг: ").Append(Seconds(snapshot.StepSec)).Append(" с\n");
         return text.ToString();
     }
+
+    /// <summary>
+    /// Прогноз траектории: от какого момента и на какой горизонт он посчитан, сколько узлов,
+    /// где кончился расчёт и какие события нашлись. Обрезанный прогноз говорит об этом прямо.
+    /// </summary>
+    public static string FormatPrediction(Prediction prediction)
+    {
+        ArgumentNullException.ThrowIfNull(prediction);
+
+        var text = new StringBuilder();
+        text.Append("Прогноз от ").Append(Seconds(prediction.AnchorGameTimeSec)).Append(" с на горизонт ")
+            .Append(Seconds(prediction.HorizonEndGameTimeSec - prediction.AnchorGameTimeSec)).Append(" с\n");
+        text.Append("  Узлов: ").Append(prediction.Nodes.Count.ToString(CultureInfo.InvariantCulture))
+            .Append(", шагов: ").Append(prediction.StepCount.ToString(CultureInfo.InvariantCulture)).Append('\n');
+
+        if (prediction.IsTruncated)
+        {
+            text.Append("  Расчёт оборван по пределу шагов: посчитано до ")
+                .Append(Seconds(prediction.ComputedUntilGameTimeSec)).Append(" с из ")
+                .Append(Seconds(prediction.HorizonEndGameTimeSec)).Append(" с\n");
+        }
+        else
+        {
+            text.Append("  Расчёт до ").Append(Seconds(prediction.ComputedUntilGameTimeSec)).Append(" с\n");
+        }
+
+        if (prediction.ApproachBodyId is not null)
+        {
+            if (prediction.Events.Count == 0)
+            {
+                text.Append("  События: нет\n");
+            }
+            else
+            {
+                text.Append("  События:\n");
+                foreach (var predicted in prediction.Events)
+                {
+                    text.Append("    [").Append(Seconds(predicted.GameTimeSec)).Append(" с] ")
+                        .Append(DescribeEvent(predicted)).Append('\n');
+                }
+            }
+        }
+
+        return text.ToString();
+    }
+
+    private static string DescribeEvent(PredictedEvent predicted) => predicted.Kind switch
+    {
+        PredictedEventKind.ClosestApproach =>
+            $"минимальное сближение с телом {predicted.BodyId} ({predicted.BodyName}), расстояние {Kilometers(predicted.DistanceM)}",
+        _ => "событие прогноза",
+    };
+
+    private static string Kilometers(double meters) =>
+        (meters / 1000).ToString("0.###", CultureInfo.InvariantCulture) + " км";
 
     private static BodySnapshot? NearestBody(WorldSnapshot snapshot, ProbeState probe)
     {

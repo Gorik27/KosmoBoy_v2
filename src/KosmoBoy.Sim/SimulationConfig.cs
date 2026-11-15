@@ -3,10 +3,14 @@ namespace KosmoBoy.Sim;
 /// <summary>
 /// Параметры расчёта: конфиг мира и замеров. Значения по умолчанию — из спеки;
 /// клиент может их переопределить, но не подменить правило шага состоянием интерфейса.
+/// Параметры предрасчёта не входят в состояние мира: прогноз считается заново и на бой не влияет.
 /// </summary>
 public sealed record SimulationConfig
 {
-    /// <summary>Значения по умолчанию: κ = 0,02, предел шага 6 ч, бюджет ускорения 10⁻⁸ м/с².</summary>
+    /// <summary>
+    /// Значения по умолчанию: κ = 0,02, предел шага 6 ч, бюджет ускорения 10⁻⁸ м/с²,
+    /// точность события 0,1 с (с запасом к 1 с из спеки), предел предрасчёта 10 000 шагов.
+    /// </summary>
     public static SimulationConfig Default { get; } = new();
 
     /// <summary>
@@ -20,6 +24,18 @@ public sealed record SimulationConfig
 
     /// <summary>Бюджет ускорения ε_a, м/с²: за ним вклад тела гасится.</summary>
     public double AccelerationBudgetMPerS2 { get; init; } = 1e-8;
+
+    /// <summary>
+    /// Точность события, с: деление пополам останавливается, когда границы корня сблизились
+    /// до этой величины. По спеке требуется не хуже 1 с, поэтому по умолчанию взят запас.
+    /// </summary>
+    public double EventToleranceSec { get; init; } = 0.1;
+
+    /// <summary>
+    /// Предел числа шагов предрасчёта. За ним прогноз обрывается и сообщает, что он обрезан:
+    /// горизонт бывает больше, чем игра готова считать за один раз.
+    /// </summary>
+    public int PredictionMaxStepCount { get; init; } = 10_000;
 
     internal void Validate()
     {
@@ -39,6 +55,22 @@ public sealed record SimulationConfig
                 nameof(AccelerationBudgetMPerS2),
                 AccelerationBudgetMPerS2,
                 "Бюджет ускорения (AccelerationBudgetMPerS2) должен быть положительным конечным числом.");
+        }
+
+        if (!double.IsFinite(EventToleranceSec) || EventToleranceSec <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(EventToleranceSec),
+                EventToleranceSec,
+                "Точность события (EventToleranceSec) должна быть положительным конечным числом.");
+        }
+
+        if (PredictionMaxStepCount <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(PredictionMaxStepCount),
+                PredictionMaxStepCount,
+                "Предел шагов предрасчёта (PredictionMaxStepCount) должен быть положительным целым числом.");
         }
     }
 }
