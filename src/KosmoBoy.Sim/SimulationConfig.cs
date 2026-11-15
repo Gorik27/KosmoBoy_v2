@@ -9,7 +9,8 @@ public sealed record SimulationConfig
 {
     /// <summary>
     /// Значения по умолчанию: κ = 0,02, предел шага 6 ч, бюджет ускорения 10⁻⁸ м/с²,
-    /// точность события 0,1 с (с запасом к 1 с из спеки), предел предрасчёта 10 000 шагов.
+    /// точность события 0,1 с (с запасом к 1 с из спеки), предел предрасчёта 10 000 шагов,
+    /// нижняя граница шага 1 мс и квант автопилота 0,1 с.
     /// </summary>
     public static SimulationConfig Default { get; } = new();
 
@@ -36,6 +37,18 @@ public sealed record SimulationConfig
     /// горизонт бывает больше, чем игра готова считать за один раз.
     /// </summary>
     public int PredictionMaxStepCount { get; init; } = 10_000;
+
+    /// <summary>
+    /// Нижняя граница шага интегрирования, с. Шаг меньше неё не дробится: она же задаёт
+    /// минимальный импульс отсечки по Δv и минимальную длительность последнего прожига.
+    /// </summary>
+    public double MinimumStepSec { get; init; } = 1e-3;
+
+    /// <summary>
+    /// Квант автопилота разворота, с: пока корпус доворачивается, шаг мира не больше этой величины.
+    /// Иначе за шаг в часы автопилот прокрутил бы корпус много раз.
+    /// </summary>
+    public double AttitudeQuantumSec { get; init; } = 0.1;
 
     internal void Validate()
     {
@@ -71,6 +84,22 @@ public sealed record SimulationConfig
                 nameof(PredictionMaxStepCount),
                 PredictionMaxStepCount,
                 "Предел шагов предрасчёта (PredictionMaxStepCount) должен быть положительным целым числом.");
+        }
+
+        if (!double.IsFinite(MinimumStepSec) || MinimumStepSec <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(MinimumStepSec),
+                MinimumStepSec,
+                "Нижняя граница шага (MinimumStepSec) должна быть положительным конечным числом.");
+        }
+
+        if (!double.IsFinite(AttitudeQuantumSec) || AttitudeQuantumSec <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(AttitudeQuantumSec),
+                AttitudeQuantumSec,
+                "Квант автопилота (AttitudeQuantumSec) должен быть положительным конечным числом.");
         }
     }
 }

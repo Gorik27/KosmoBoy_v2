@@ -41,9 +41,9 @@ public sealed class WorldDefinition
     [JsonPropertyName("time_limit_s")]
     public required double TimeLimitSeconds { get; init; }
 
-    /// <summary>Стартовое состояние пробного тела; отсутствие — в мире нет интегрируемых объектов.</summary>
+    /// <summary>Стартовое состояние пробного тела; отсутствие — в мире нет пробного тела.</summary>
     [JsonPropertyName("probe")]
-    public ProbeDefinition? Probe { get; init; }
+    public StartStateDefinition? Probe { get; init; }
 
     [JsonPropertyName("sides")]
     public required IReadOnlyList<SideDefinition> Sides { get; init; }
@@ -51,6 +51,14 @@ public sealed class WorldDefinition
     /// <summary>Карта, прикреплённая клиентом. В файле сценария её нет: сценарий несёт только ссылку.</summary>
     [JsonIgnore]
     public StarSystemDefinition? StarSystem { get; private set; }
+
+    /// <summary>
+    /// Загрузки кораблей, прикреплённые клиентом по идентификаторам сторон. В файле сценария их нет:
+    /// сценарий ссылается на файл корабля, а сам корабль и его модули читает клиент.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyDictionary<string, ShipDefinition> Ships { get; private set; } =
+        new Dictionary<string, ShipDefinition>(StringComparer.Ordinal);
 
     /// <summary>Короткий хеш канонической формы файла: входит в манифест сохранения и в отчёт.</summary>
     [JsonIgnore]
@@ -80,6 +88,19 @@ public sealed class WorldDefinition
         // не потребует правки здесь.
         var world = (WorldDefinition)MemberwiseClone();
         world.StarSystem = system;
+        return world;
+    }
+
+    /// <summary>
+    /// Прикрепить загрузки кораблей сторон. Сценарий несёт только идентификаторы, поэтому файлы
+    /// кораблей и модулей открывает клиент; отпечаток сценария от этого не меняется.
+    /// </summary>
+    public WorldDefinition WithShips(IReadOnlyDictionary<string, ShipDefinition> ships)
+    {
+        ArgumentNullException.ThrowIfNull(ships);
+
+        var world = (WorldDefinition)MemberwiseClone();
+        world.Ships = ships;
         return world;
     }
 
@@ -137,10 +158,10 @@ public sealed class WorldDefinition
             }
         }
 
-        Probe?.Validate();
+        Probe?.Validate("пробного тела (probe)");
     }
 
-    /// <summary>Проверка перед созданием мира: карта должна быть прикреплена, а пробное тело — разрешаться.</summary>
+    /// <summary>Проверка перед созданием мира: карта и корабли должны быть прикреплены, а стартовые состояния — разрешаться.</summary>
     internal void ValidateForSimulation()
     {
         Validate();
@@ -152,7 +173,33 @@ public sealed class WorldDefinition
         }
 
         EnsureSystemMatches(StarSystem);
-        Probe?.ValidateAgainst(StarSystem);
+
+        foreach (var side in Sides)
+        {
+            side.ValidateAgainst(StarSystem);
+
+            if (side.ShipId is not { } shipId)
+            {
+                continue;
+            }
+
+            if (!Ships.TryGetValue(shipId, out var ship))
+            {
+                throw new ContentFormatException(
+                    $"К сценарию «{Id}» не прикреплён корабль «{shipId}» стороны «{side.Id}»: " +
+                    "клиент обязан передать его через WithShips.");
+            }
+
+            if (ship.Modules.Count == 0)
+            {
+                throw new ContentFormatException(
+                    $"У корабля «{shipId}» не прикреплены модули: клиент обязан передать их через WithModules.");
+            }
+
+            ship.ValidateResolved();
+        }
+
+        Probe?.ValidateAgainst(StarSystem, "пробного тела (probe)");
     }
 
     /// <summary>Сдвиг времени эфемерид: игровое время сценария плюс этот сдвиг — секунды от эпохи карты.</summary>
@@ -182,17 +229,7 @@ public sealed class WorldDefinition
         system = SystemId,
         epoch_unix_s = EpochUnixSeconds,
         time_limit_s = TimeLimitSeconds,
-        probe = CanonicalProbe(),
-        sides = Sides.Select(side => new { id = side.Id, name = side.Name }).ToArray(),
+        probe = Probe?.Canonical(),
+        sides = Sides.Select(side => side.Canonical()).ToArray(),
     });
-
-    private object? CanonicalProbe() => Probe is null
-        ? null
-        : new
-        {
-            position_m = Probe.PositionM,
-            velocity_m_s = Probe.VelocityMS,
-            around = Probe.AroundBodyId,
-            orbit = Probe.Orbit?.Canonical(),
-        };
 }

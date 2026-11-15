@@ -1,0 +1,12 @@
+{
+  "format_version": 1,
+  "id": "rsu-150",
+  "name": "РСУ-150",
+  "kind": "rcs",
+  "dry_mass_kg": 1500,
+  "propellant": "hydrazine",
+  "torque_nm": 150000,
+  "arm_m": 8,
+  "isp_s": 230,
+  "thrust_n": 18720
+}

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Nodes;
 using KosmoBoy.Sim;
 
 namespace KosmoBoy.Cli;
@@ -19,7 +20,10 @@ public static class CliRunner
         """
         Использование: kosmoboy-cli <сценарий.json> [--seed <зерно>] [--until <секунды>]
                                      [--checkpoint <секунды>] [--predict <секунды>]
-                                     [--event <тело>]
+                                     [--event <тело>] [--burn <м/с>] [--burn-at <секунды>]
+                                     [--burn-preset <prograde|retrograde>]
+                                     [--burn-direction <рад>] [--jettison <индекс>]
+                                     [--jettison-at <секунды>] [--tank-order <i,j,...>]
 
           <сценарий.json>  файл сценария (формат 2)
           --seed           зерно случайности, целое неотрицательное; по умолчанию 1
@@ -31,6 +35,14 @@ public static class CliRunner
                            на указанное число секунд вперёд
           --event          тело сближения: к какому телу карты прогноз ищет
                            минимальное сближение; только вместе с --predict
+          --burn           прожиг первого корабля сценария на заданную Δv, м/с
+          --burn-at        игровое время начала прожига; без него — на ближайшей
+                           границе шага
+          --burn-preset    направление прожига: prograde (по умолчанию) или retrograde
+          --burn-direction направление прожига углом в инерциальной системе, рад
+          --jettison       сбросить бак с указанным индексом; можно повторять
+          --jettison-at    игровое время сброса; без него — на ближайшей границе шага
+          --tank-order     порядок расхода баков, например 1,0,2
           --help           показать эту справку
         """;
 
@@ -58,6 +70,13 @@ public static class CliRunner
         var checkpoints = new List<double>();
         double? predictHorizonSec = null;
         string? eventBodyId = null;
+        double? burnDeltaVMS = null;
+        double? burnAtSec = null;
+        string? burnPreset = null;
+        double? burnDirectionRad = null;
+        var jettisons = new List<int>();
+        double? jettisonAtSec = null;
+        int[]? tankOrder = null;
 
         for (var index = 1; index < args.Count; index++)
         {
@@ -118,6 +137,87 @@ public static class CliRunner
                     eventBodyId = args[index];
                     break;
 
+                case "--burn":
+                    if (!TryReadSeconds(args, ref index, out var burnValue, positive: true))
+                    {
+                        error.WriteLine("После --burn ожидается положительное число метров в секунду.");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    burnDeltaVMS = burnValue;
+                    break;
+
+                case "--burn-at":
+                    if (!TryReadSeconds(args, ref index, out var burnAtValue))
+                    {
+                        error.WriteLine("После --burn-at ожидается неотрицательное число секунд.");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    burnAtSec = burnAtValue;
+                    break;
+
+                case "--burn-preset":
+                    if (index + 1 >= args.Count || args[++index] is not ("prograde" or "retrograde"))
+                    {
+                        error.WriteLine("После --burn-preset ожидается prograde или retrograde.");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    burnPreset = args[index];
+                    break;
+
+                case "--burn-direction":
+                    if (index + 1 >= args.Count
+                        || !double.TryParse(args[++index], NumberStyles.Float, CultureInfo.InvariantCulture, out var direction)
+                        || !double.IsFinite(direction))
+                    {
+                        error.WriteLine("После --burn-direction ожидается конечное число радиан.");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    burnDirectionRad = direction;
+                    break;
+
+                case "--jettison":
+                    if (index + 1 >= args.Count
+                        || !int.TryParse(args[++index], NumberStyles.None, CultureInfo.InvariantCulture, out var tankIndex)
+                        || tankIndex < 0)
+                    {
+                        error.WriteLine("После --jettison ожидается неотрицательный индекс бака.");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    jettisons.Add(tankIndex);
+                    break;
+
+                case "--jettison-at":
+                    if (!TryReadSeconds(args, ref index, out var jettisonAtValue))
+                    {
+                        error.WriteLine("После --jettison-at ожидается неотрицательное число секунд.");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    jettisonAtSec = jettisonAtValue;
+                    break;
+
+                case "--tank-order":
+                    if (index + 1 >= args.Count || !TryParseTankOrder(args[++index], out var order))
+                    {
+                        error.WriteLine("После --tank-order ожидается список индексов баков через запятую, например 1,0,2.");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    tankOrder = order;
+                    break;
+
                 default:
                     error.WriteLine($"Неизвестный аргумент: {args[index]}.");
                     WriteUsage(error);
@@ -128,6 +228,27 @@ public static class CliRunner
         if (eventBodyId is not null && predictHorizonSec is null)
         {
             error.WriteLine("Ключ --event задаётся только вместе с --predict: событие ищется на горизонте прогноза.");
+            WriteUsage(error);
+            return ExitUsage;
+        }
+
+        if (burnDeltaVMS is null && (burnAtSec is not null || burnPreset is not null || burnDirectionRad is not null))
+        {
+            error.WriteLine("Ключи --burn-at, --burn-preset и --burn-direction задаются только вместе с --burn.");
+            WriteUsage(error);
+            return ExitUsage;
+        }
+
+        if (burnPreset is not null && burnDirectionRad is not null)
+        {
+            error.WriteLine("Заданы и --burn-preset, и --burn-direction: нужно ровно одно.");
+            WriteUsage(error);
+            return ExitUsage;
+        }
+
+        if (jettisons.Count == 0 && jettisonAtSec is not null)
+        {
+            error.WriteLine("Ключ --jettison-at задаётся только вместе с --jettison.");
             WriteUsage(error);
             return ExitUsage;
         }
@@ -164,6 +285,14 @@ public static class CliRunner
             return ExitUsage;
         }
 
+        var commandedSide = world.Sides.FirstOrDefault(side => side.ShipId is not null);
+        var hasShipCommands = burnDeltaVMS is not null || jettisons.Count > 0 || tankOrder is not null;
+        if (hasShipCommands && commandedSide is null)
+        {
+            error.WriteLine("В сценарии нет ни одного корабля: приказы --burn, --jettison и --tank-order некуда отдать.");
+            return ExitUsage;
+        }
+
         var end = until ?? world.TimeLimitSeconds;
         var runEnd = Math.Min(end, world.TimeLimitSeconds);
 
@@ -185,6 +314,20 @@ public static class CliRunner
             }
         }
 
+        if (burnAtSec is { } burnTime && burnTime > runEnd)
+        {
+            error.WriteLine($"Время прожига {Seconds(burnTime)} с позже конца прогона ({Seconds(runEnd)} с).");
+            WriteUsage(error);
+            return ExitUsage;
+        }
+
+        if (jettisonAtSec is { } jettisonTime && jettisonTime > runEnd)
+        {
+            error.WriteLine($"Время сброса {Seconds(jettisonTime)} с позже конца прогона ({Seconds(runEnd)} с).");
+            WriteUsage(error);
+            return ExitUsage;
+        }
+
         Simulation simulation;
         try
         {
@@ -196,13 +339,67 @@ public static class CliRunner
             return ExitUsage;
         }
 
+        if (commandedSide is { } side)
+        {
+            var sideId = new SideId(side.Id);
+            foreach (var tankIndex in jettisons)
+            {
+                simulation.Submit(new Order
+                {
+                    Kind = OrderKind.Jettison,
+                    Side = sideId,
+                    AtGameTimeSec = jettisonAtSec,
+                    Arguments = new JsonObject { ["tank"] = tankIndex },
+                });
+            }
+
+            if (tankOrder is not null)
+            {
+                simulation.Submit(new Order
+                {
+                    Kind = OrderKind.TankOrder,
+                    Side = sideId,
+                    Arguments = new JsonObject { ["tanks"] = ToJsonArray(tankOrder) },
+                });
+            }
+
+            if (burnDeltaVMS is { } deltaVMS)
+            {
+                var arguments = new JsonObject { ["delta_v_m_s"] = deltaVMS };
+                if (burnDirectionRad is { } directionRad)
+                {
+                    arguments["direction_rad"] = directionRad;
+                }
+                else
+                {
+                    arguments["preset"] = burnPreset ?? "prograde";
+                }
+
+                simulation.Submit(new Order
+                {
+                    Kind = OrderKind.Burn,
+                    Side = sideId,
+                    AtGameTimeSec = burnAtSec,
+                    Arguments = arguments,
+                });
+            }
+
+            var rejection = simulation.DrainEvents()
+                .FirstOrDefault(simEvent => simEvent.Kind == SimEventKind.OrderRejected);
+            if (rejection is not null)
+            {
+                error.WriteLine($"Приказ отклонён: {rejection.Message}");
+                return ExitUsage;
+            }
+        }
+
         foreach (var checkpoint in checkpoints)
         {
-            simulation.AdvanceTo(checkpoint);
+            AdvanceToEnd(simulation, checkpoint);
             output.Write(ReportText.FormatCheckpoint(simulation.Snapshot()));
         }
 
-        simulation.AdvanceTo(end);
+        AdvanceToEnd(simulation, runEnd);
 
         Prediction? prediction = null;
         if (predictHorizonSec is { } horizonSec)
@@ -221,7 +418,8 @@ public static class CliRunner
         }
 
         var finalSnapshot = simulation.Snapshot();
-        if (finalSnapshot.Probe is not null && (checkpoints.Count == 0 || checkpoints[^1] < runEnd))
+        if ((finalSnapshot.Probe is not null || finalSnapshot.Ships.Count > 0)
+            && (checkpoints.Count == 0 || checkpoints[^1] < runEnd))
         {
             output.Write(ReportText.FormatFinalState(finalSnapshot));
         }
@@ -235,13 +433,85 @@ public static class CliRunner
         return ExitOk;
     }
 
-    private static bool TryReadSeconds(IReadOnlyList<string> args, ref int index, out double value)
+    /// <summary>
+    /// Продвинуть мир до конца прогона. Досрочные остановки — нормальная часть шага:
+    /// приказ, ресурс. Клиент вызывает фасад снова, пока время не достигнет цели.
+    /// </summary>
+    private static void AdvanceToEnd(Simulation simulation, double endSec)
+    {
+        var lastStopSec = double.NegativeInfinity;
+        var repeats = 0;
+
+        for (var guard = 0; guard < 1_000_000; guard++)
+        {
+            var result = simulation.AdvanceTo(endSec);
+            if (result.Reason is AdvanceStop.ReachedTarget or AdvanceStop.BattleEnded
+                || result.ReachedGameTimeSec >= endSec - 1e-9)
+            {
+                return;
+            }
+
+            if (Math.Abs(result.ReachedGameTimeSec - lastStopSec) <= 1e-9)
+            {
+                repeats++;
+                if (repeats > 1000)
+                {
+                    return;
+                }
+            }
+            else
+            {
+                lastStopSec = result.ReachedGameTimeSec;
+                repeats = 0;
+            }
+        }
+    }
+
+    private static JsonArray ToJsonArray(IReadOnlyList<int> values)
+    {
+        var array = new JsonArray();
+        foreach (var value in values)
+        {
+            array.Add(value);
+        }
+
+        return array;
+    }
+
+    private static bool TryParseTankOrder(string text, out int[] order)
+    {
+        order = [];
+        var parts = text.Split(',', StringSplitOptions.TrimEntries);
+        if (parts.Length == 0)
+        {
+            return false;
+        }
+
+        var values = new int[parts.Length];
+        for (var index = 0; index < parts.Length; index++)
+        {
+            if (!int.TryParse(parts[index], NumberStyles.None, CultureInfo.InvariantCulture, out values[index])
+                || values[index] < 0)
+            {
+                return false;
+            }
+        }
+
+        order = values;
+        return true;
+    }
+
+    private static bool TryReadSeconds(
+        IReadOnlyList<string> args,
+        ref int index,
+        out double value,
+        bool positive = false)
     {
         value = 0;
         if (index + 1 >= args.Count
             || !double.TryParse(args[++index], NumberStyles.Float, CultureInfo.InvariantCulture, out value)
             || !double.IsFinite(value)
-            || value < 0)
+            || (positive ? value <= 0 : value < 0))
         {
             return false;
         }

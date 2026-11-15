@@ -29,6 +29,12 @@
     <None Include="../../content/systems/*.json"
           Link="content/systems/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../content/ships/*.json"
+          Link="content/ships/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../content/modules/*.json"
+          Link="content/modules/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

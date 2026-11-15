@@ -1,0 +1,425 @@
+namespace KosmoBoy.Sim;
+
+/// <summary>
+/// Разобранная загрузка корабля: экземпляры баков, двигатели, RCS, пусковые и правила массы.
+/// Все числа выводятся из данных: масса, Δv по Циолковскому, время работы на полной тяге,
+/// момент инерции <c>I = m·r_g²</c> и расход RCS. Порядок баков — рантайм-параметр,
+/// баки одного типа расходуются по порядку и могут сбрасываться.
+/// </summary>
+internal sealed class ShipModel
+{
+    private readonly ShipTank[] _tanks;
+    private readonly ShipEngine[] _engines;
+    private readonly ShipLauncher[] _launchers;
+    private readonly double _hullDryMassKg;
+    private readonly double _moduleDryMassKg;
+
+    public ShipModel(ShipDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+
+        Definition = definition;
+        _hullDryMassKg = definition.Hull.DryMassKg;
+
+        var tanks = new List<ShipTank>();
+        var engines = new List<ShipEngine>();
+        var launchers = new List<ShipLauncher>();
+        ShipRcs? rcs = null;
+        var moduleDryMassKg = 0.0;
+
+        foreach (var entry in definition.Loadout)
+        {
+            var module = definition.Modules[entry.ModuleId];
+            moduleDryMassKg += module.DryMassKg * entry.Count;
+
+            switch (module.Kind)
+            {
+                case ModuleKind.Tank:
+                    for (var index = 0; index < entry.Count; index++)
+                    {
+                        tanks.Add(new ShipTank(
+                            module.Id,
+                            module.Name,
+                            module.DryMassKg,
+                            module.Propellant!,
+                            module.CapacityKg!.Value,
+                            module.FillKg ?? module.CapacityKg!.Value,
+                            module.Jettisonable));
+                    }
+
+                    break;
+
+                case ModuleKind.Engine:
+                    engines.Add(new ShipEngine(
+                        module.Id,
+                        module.Propellant!,
+                        module.ThrustN!.Value,
+                        module.IspS!.Value,
+                        module.ThrottleMin ?? 0,
+                        entry.Count));
+                    break;
+
+                case ModuleKind.Rcs:
+                    rcs = rcs is null
+                        ? new ShipRcs(
+                            module.Id,
+                            module.Propellant!,
+                            module.TorqueNm!.Value * entry.Count,
+                            module.ArmM!.Value,
+                            module.IspS!.Value,
+                            module.ThrustN ?? 0,
+                            entry.Count)
+                        : rcs.Add(module, entry.Count);
+                    break;
+
+                case ModuleKind.Launcher:
+                    launchers.Add(new ShipLauncher(
+                        module.Id,
+                        module.MissileMassKg!.Value,
+                        module.MissileCapacity!.Value,
+                        entry.Count));
+                    break;
+            }
+        }
+
+        _tanks = [.. tanks];
+        _engines = [.. engines];
+        _launchers = [.. launchers];
+        _moduleDryMassKg = moduleDryMassKg;
+
+        if (_engines.Length == 0)
+        {
+            throw new ContentFormatException($"У корабля «{definition.Id}» нет маршевого двигателя.");
+        }
+
+        Rcs = rcs ?? throw new ContentFormatException($"У корабля «{definition.Id}» нет модуля RCS.");
+
+        var mainPropellant = _engines[0].Propellant;
+        foreach (var engine in _engines)
+        {
+            if (!string.Equals(engine.Propellant, mainPropellant, StringComparison.Ordinal))
+            {
+                throw new ContentFormatException(
+                    $"У корабля «{definition.Id}» двигатели с разными типами топлива: «{mainPropellant}» и «{engine.Propellant}». " +
+                    "Первая версия считает одну маршевую ступень с одним типом топлива.");
+            }
+        }
+
+        MainPropellant = mainPropellant;
+
+        if (!_tanks.Any(tank => string.Equals(tank.Propellant, MainPropellant, StringComparison.Ordinal)))
+        {
+            throw new ContentFormatException(
+                $"У корабля «{definition.Id}» нет бака с топливом «{MainPropellant}» для двигателя.");
+        }
+
+        if (!_tanks.Any(tank => string.Equals(tank.Propellant, Rcs.Propellant, StringComparison.Ordinal)))
+        {
+            throw new ContentFormatException(
+                $"У корабля «{definition.Id}» нет бака с топливом «{Rcs.Propellant}» для RCS.");
+        }
+
+        TankCount = _tanks.Length;
+        InitialTankOrder = definition.TankOrder?.ToArray() ?? [.. Enumerable.Range(0, TankCount)];
+
+        MainThrustN = _engines.Sum(engine => engine.ThrustN * engine.Count);
+        MainMassFlowKgPerSec = _engines.Sum(
+            engine => engine.ThrustN * engine.Count / (engine.IspS * PhysicsConstants.StandardGravity));
+        IspEffectiveS = MainMassFlowKgPerSec > 0
+            ? MainThrustN / (MainMassFlowKgPerSec * PhysicsConstants.StandardGravity)
+            : 0;
+        ThrottleMin = _engines.Length == 0 ? 0 : _engines.Max(engine => engine.ThrottleMin);
+
+        AmmoCount = _launchers.Sum(launcher => launcher.Capacity * launcher.Count);
+        AmmoMassKg = _launchers.Sum(
+            launcher => launcher.MissileMassKg * launcher.Capacity * launcher.Count);
+
+        var missileMasses = _launchers
+            .Select(launcher => launcher.MissileMassKg)
+            .Distinct()
+            .ToArray();
+        if (missileMasses.Length > 1)
+        {
+            throw new ContentFormatException(
+                $"У корабля «{definition.Id}» пусковые с ракетами разной массы: первая версия считает боекомплект одним типом ракет.");
+        }
+
+        AmmoMassPerMissileKg = missileMasses.Length == 1 ? missileMasses[0] : 0;
+
+        MainPropellantCapacityKg = _tanks
+            .Where(tank => string.Equals(tank.Propellant, MainPropellant, StringComparison.Ordinal))
+            .Sum(tank => tank.CapacityKg);
+        RcsPropellantCapacityKg = _tanks
+            .Where(tank => string.Equals(tank.Propellant, Rcs.Propellant, StringComparison.Ordinal))
+            .Sum(tank => tank.CapacityKg);
+    }
+
+    public ShipDefinition Definition { get; }
+
+    public int TankCount { get; }
+
+    public string MainPropellant { get; }
+
+    public double MainThrustN { get; }
+
+    public double MainMassFlowKgPerSec { get; }
+
+    public double IspEffectiveS { get; }
+
+    /// <summary>Нижняя граница тяги двигателей, доля от полной; ниже неё приказ прожига отклоняется.</summary>
+    public double ThrottleMin { get; }
+
+    public double AmmoMassKg { get; }
+
+    public double AmmoMassPerMissileKg { get; }
+
+    public int AmmoCount { get; }
+
+    public double MainPropellantCapacityKg { get; }
+
+    public double RcsPropellantCapacityKg { get; }
+
+    public ShipRcs Rcs { get; }
+
+    public int[] InitialTankOrder { get; }
+
+    /// <summary>Сухая масса — корпус, модули и сброшенные баки; без топлива, RCS-топлива и боеприпасов.</summary>
+    public double DryMassKg(ShipState state)
+    {
+        var jettisonedDryMassKg = 0.0;
+        for (var index = 0; index < _tanks.Length; index++)
+        {
+            if (state.Tanks[index].Jettisoned)
+            {
+                jettisonedDryMassKg += _tanks[index].DryMassKg;
+            }
+        }
+
+        return _hullDryMassKg + _moduleDryMassKg - jettisonedDryMassKg;
+    }
+
+    /// <summary>Текущая масса: сухая, запасы всех баков и боеприпасы.</summary>
+    public double WetMassKg(ShipState state)
+    {
+        var propellantKg = 0.0;
+        foreach (var tank in state.Tanks)
+        {
+            propellantKg += tank.FillKg;
+        }
+
+        return DryMassKg(state) + propellantKg + state.AmmoCount * AmmoMassPerMissileKg;
+    }
+
+    /// <summary>Текущий момент инерции <c>I = m·r_g²</c>, кг·м².</summary>
+    public double MomentOfInertiaKgM2(ShipState state) =>
+        WetMassKg(state) * Definition.Hull.RadiusOfGyrationM * Definition.Hull.RadiusOfGyrationM;
+
+    public double MainPropellantKg(ShipState state) => PropellantKg(state, MainPropellant);
+
+    public double RcsPropellantKg(ShipState state) => PropellantKg(state, Rcs.Propellant);
+
+    private double PropellantKg(ShipState state, string propellant)
+    {
+        var total = 0.0;
+        for (var index = 0; index < _tanks.Length; index++)
+        {
+            if (IsTankPropellant(index, state, propellant))
+            {
+                total += state.Tanks[index].FillKg;
+            }
+        }
+
+        return total;
+    }
+
+    /// <summary>Ускорение на полной тяге при текущей массе, м/с².</summary>
+    public double FullThrustAccelerationMPerS2(ShipState state) => MainThrustN / WetMassKg(state);
+
+    /// <summary>Время работы на полной тяге на остатке маршевого топлива, с.</summary>
+    public double FullThrustTimeSec(ShipState state) =>
+        MainMassFlowKgPerSec > 0 ? MainPropellantKg(state) / MainMassFlowKgPerSec : 0;
+
+    /// <summary>
+    /// Запас Δv по Циолковскому по бакам в порядке расхода. <paramref name="jettisonEmpty"/> —
+    /// считать сброс каждого сбрасываемого бака после его выработки, иначе — без сбросов.
+    /// </summary>
+    public double DeltaVMS(ShipState state, bool jettisonEmpty)
+    {
+        var massKg = WetMassKg(state);
+        var deltaVMS = 0.0;
+
+        foreach (var tankIndex in state.TankOrder)
+        {
+            var tank = state.Tanks[tankIndex];
+            if (tank.Jettisoned || !string.Equals(_tanks[tankIndex].Propellant, MainPropellant, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (tank.FillKg > 0)
+            {
+                var afterKg = massKg - tank.FillKg;
+                if (!(afterKg > 0))
+                {
+                    break;
+                }
+
+                deltaVMS += IspEffectiveS * PhysicsConstants.StandardGravity * Math.Log(massKg / afterKg);
+                massKg = afterKg;
+            }
+
+            if (jettisonEmpty && _tanks[tankIndex].Jettisonable)
+            {
+                massKg -= _tanks[tankIndex].DryMassKg;
+            }
+        }
+
+        return deltaVMS;
+    }
+
+    /// <summary>
+    /// Время прожига, за которое двигатель на <paramref name="throttle"/> израсходует заданную Δv.
+    /// Считается по Циолковскому от текущей массы, а не по линейному приближению.
+    /// </summary>
+    public double BurnTimeForDeltaVMS(ShipState state, double deltaVMS, double throttle)
+    {
+        if (!(deltaVMS > 0) || !(throttle > 0) || !(MainMassFlowKgPerSec > 0) || !(IspEffectiveS > 0))
+        {
+            return 0;
+        }
+
+        var massKg = WetMassKg(state);
+        var finalMassKg = massKg / Math.Exp(deltaVMS / (IspEffectiveS * PhysicsConstants.StandardGravity));
+        return (massKg - finalMassKg) / (MainMassFlowKgPerSec * throttle);
+    }
+
+    /// <summary>Тяга на текущем режиме, Н.</summary>
+    public double ThrustN(double throttle) => MainThrustN * throttle;
+
+    /// <summary>Расход маршевого топлива на текущем режиме, кг/с.</summary>
+    public double MainMassFlowKgPerSecAt(double throttle) => MainMassFlowKgPerSec * throttle;
+
+    /// <summary>Расход RCS-топлива на заданном моменте, кг/с.</summary>
+    public double RcsMassFlowKgPerSec(double torqueNm) =>
+        Math.Abs(torqueNm) * Rcs.MassFlowPerTorqueKgPerSecPerNm;
+
+    /// <summary>Момент RCS на полной тяге, Н·м.</summary>
+    public double RcsTorqueNm => Rcs.TorqueNm;
+
+    /// <summary>
+    /// Израсходовать маршевое топливо из баков в порядке расхода. Возвращает фактически
+    /// израсходованную массу: если топлива меньше запрошенного, баки опустеют, и расход меньше.
+    /// </summary>
+    public double ConsumeMainPropellant(ShipState state, double requestedKg, TankState[] tanks) =>
+        ConsumePropellant(state, MainPropellant, requestedKg, tanks);
+
+    /// <summary>Израсходовать RCS-топливо; возвращает фактически израсходованную массу.</summary>
+    public double ConsumeRcsPropellant(ShipState state, double requestedKg, TankState[] tanks) =>
+        ConsumePropellant(state, Rcs.Propellant, requestedKg, tanks);
+
+    private double ConsumePropellant(
+        ShipState state,
+        string propellant,
+        double requestedKg,
+        TankState[] tanks)
+    {
+        var remaining = requestedKg;
+        foreach (var tankIndex in state.TankOrder)
+        {
+            if (!(remaining > 0))
+            {
+                break;
+            }
+
+            if (!IsTankPropellant(tankIndex, tanks, propellant))
+            {
+                continue;
+            }
+
+            var taken = Math.Min(remaining, tanks[tankIndex].FillKg);
+            tanks[tankIndex] = tanks[tankIndex] with { FillKg = tanks[tankIndex].FillKg - taken };
+            remaining -= taken;
+        }
+
+        return requestedKg - remaining;
+    }
+
+    /// <summary>Состояние на старте: полные баки, боекомплект и заданный порядок расхода.</summary>
+    public ShipState CreateInitialState(SideId side, ProbeState motion, double angleRad)
+    {
+        var tanks = new TankState[_tanks.Length];
+        for (var index = 0; index < _tanks.Length; index++)
+        {
+            tanks[index] = new TankState(_tanks[index].InitialFillKg, Jettisoned: false);
+        }
+
+        return new ShipState
+        {
+            Side = side,
+            Motion = motion,
+            AngleRad = angleRad,
+            AngularVelocityRadPerSec = 0,
+            Tanks = tanks,
+            TankOrder = [.. InitialTankOrder],
+            AmmoCount = AmmoCount,
+        };
+    }
+
+    public ShipTank TankAt(int index) => _tanks[index];
+
+    private bool IsTankPropellant(int tankIndex, ShipState state, string propellant) =>
+        IsTankPropellant(tankIndex, state.Tanks, propellant);
+
+    private bool IsTankPropellant(int tankIndex, IReadOnlyList<TankState> tanks, string propellant) =>
+        !tanks[tankIndex].Jettisoned
+        && string.Equals(_tanks[tankIndex].Propellant, propellant, StringComparison.Ordinal);
+
+    /// <summary>Бак в разобранной загрузке: параметры модуля и начальный запас.</summary>
+    internal sealed record ShipTank(
+        string ModuleId,
+        string Name,
+        double DryMassKg,
+        string Propellant,
+        double CapacityKg,
+        double InitialFillKg,
+        bool Jettisonable);
+
+    private sealed record ShipEngine(
+        string ModuleId,
+        string Propellant,
+        double ThrustN,
+        double IspS,
+        double ThrottleMin,
+        int Count);
+
+    private sealed record ShipLauncher(string ModuleId, double MissileMassKg, int Capacity, int Count);
+
+    /// <summary>RCS: момент, плечо и удельный импульс; несколько модулей складываются по моменту.</summary>
+    internal sealed record ShipRcs(
+        string ModuleId,
+        string Propellant,
+        double TorqueNm,
+        double ArmM,
+        double IspS,
+        double ThrustN,
+        int Count)
+    {
+        public double MassFlowPerTorqueKgPerSecPerNm =>
+            1 / (ArmM * IspS * PhysicsConstants.StandardGravity);
+
+        public ShipRcs Add(ModuleDefinition module, int count)
+        {
+            if (!string.Equals(module.Propellant, Propellant, StringComparison.Ordinal))
+            {
+                throw new ContentFormatException(
+                    $"Модули RCS с разными типами топлива: «{Propellant}» и «{module.Propellant}».");
+            }
+
+            return this with
+            {
+                TorqueNm = TorqueNm + (module.TorqueNm!.Value * count),
+                Count = Count + count,
+            };
+        }
+    }
+}

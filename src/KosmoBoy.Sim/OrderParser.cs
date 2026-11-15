@@ -1,0 +1,365 @@
+using System.Text.Json.Nodes;
+
+namespace KosmoBoy.Sim;
+
+/// <summary>Разобранный приказ корабля: данные, проверенные до применения.</summary>
+internal abstract record ShipCommand;
+
+internal sealed record BurnCommand(
+    DirectionPreset Preset,
+    double DirectionRad,
+    double DeltaVMS,
+    double Throttle) : ShipCommand;
+
+internal sealed record AttitudeCommand(DirectionPreset Preset, double DirectionRad) : ShipCommand;
+
+internal sealed record JettisonCommand(int TankIndex) : ShipCommand;
+
+internal sealed record TankOrderCommand(int[] Tanks) : ShipCommand;
+
+/// <summary>
+/// Разбор аргументов приказа. Приказ — данные, поэтому ошибка в имени или типе аргумента
+/// отклоняет его с понятным сообщением, а не молча даёт значение по умолчанию.
+/// </summary>
+internal static class OrderParser
+{
+    private static readonly string[] BurnKeys = ["delta_v_m_s", "direction_rad", "preset", "throttle"];
+    private static readonly string[] AttitudeKeys = ["direction_rad", "preset"];
+    private static readonly string[] JettisonKeys = ["tank"];
+    private static readonly string[] TankOrderKeys = ["tanks"];
+
+    public static bool TryParse(Order order, ShipModel model, ShipState state, out ShipCommand command, out string error)
+    {
+        ArgumentNullException.ThrowIfNull(order);
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(state);
+
+        command = null!;
+        error = string.Empty;
+
+        try
+        {
+            switch (order.Kind)
+            {
+                case OrderKind.Burn:
+                    return TryParseBurn(order.Arguments, model, out command, out error);
+
+                case OrderKind.Attitude:
+                    return TryParseAttitude(order.Arguments, out command, out error);
+
+                case OrderKind.Jettison:
+                    return TryParseJettison(order.Arguments, model, out command, out error);
+
+                case OrderKind.TankOrder:
+                    return TryParseTankOrder(order.Arguments, model, out command, out error);
+
+                default:
+                    error = $"Приказ «{DataNames.Of(order.Kind)}» не поддерживается на этом этапе.";
+                    return false;
+            }
+        }
+        catch (InvalidOperationException exception)
+        {
+            error = exception.Message;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Приказы, которые копятся: каждый называет свой предмет (бак) и не заменяет другой.
+    /// Остальные виды конфликтуют, и побеждает последний поданный. Ловушки и будильники
+    /// добавятся сюда вместе со своими подсистемами.
+    /// </summary>
+    public static bool Accumulates(OrderKind kind) => kind is OrderKind.Jettison;
+
+    private static bool TryParseBurn(
+        JsonObject? arguments,
+        ShipModel model,
+        out ShipCommand command,
+        out string error)
+    {
+        command = null!;
+        error = string.Empty;
+
+        if (!EnsureOnly(arguments, BurnKeys, out error))
+        {
+            return false;
+        }
+
+        if (!TryDirection(arguments, required: false, out var preset, out var direction, out error))
+        {
+            return false;
+        }
+
+        if (!TryPositiveDouble(arguments, "delta_v_m_s", out var deltaV, out error))
+        {
+            return false;
+        }
+
+        var throttle = 1.0;
+        if (arguments?["throttle"] is { } throttleNode)
+        {
+            if (!TryDouble(throttleNode, out throttle) || !(throttle > 0) || throttle > 1)
+            {
+                error = "Аргумент throttle должен быть числом в пределах (0; 1].";
+                return false;
+            }
+        }
+
+        if (throttle < model.ThrottleMin - 1e-12)
+        {
+            error = $"Тяга {throttle:0.###} ниже минимальной тяги двигателя {model.ThrottleMin:0.###}: приказ отклонён.";
+            return false;
+        }
+
+        command = new BurnCommand(preset, direction, deltaV, throttle);
+        return true;
+    }
+
+    private static bool TryParseAttitude(JsonObject? arguments, out ShipCommand command, out string error)
+    {
+        command = null!;
+        error = string.Empty;
+
+        if (!EnsureOnly(arguments, AttitudeKeys, out error))
+        {
+            return false;
+        }
+
+        if (!TryDirection(arguments, required: false, out var preset, out var direction, out error))
+        {
+            return false;
+        }
+
+        command = new AttitudeCommand(preset, direction);
+        return true;
+    }
+
+    private static bool TryParseJettison(
+        JsonObject? arguments,
+        ShipModel model,
+        out ShipCommand command,
+        out string error)
+    {
+        command = null!;
+        error = string.Empty;
+
+        if (!EnsureOnly(arguments, JettisonKeys, out error))
+        {
+            return false;
+        }
+
+        if (!TryInt(arguments, "tank", out var tankIndex, out error))
+        {
+            return false;
+        }
+
+        if (tankIndex < 0 || tankIndex >= model.TankCount)
+        {
+            error = $"Бак с индексом {tankIndex} не найден: в загрузке {model.TankCount} баков.";
+            return false;
+        }
+
+        command = new JettisonCommand(tankIndex);
+        return true;
+    }
+
+    private static bool TryParseTankOrder(
+        JsonObject? arguments,
+        ShipModel model,
+        out ShipCommand command,
+        out string error)
+    {
+        command = null!;
+        error = string.Empty;
+
+        if (!EnsureOnly(arguments, TankOrderKeys, out error))
+        {
+            return false;
+        }
+
+        if (arguments?["tanks"] is not JsonArray array)
+        {
+            error = "Аргумент tanks должен быть массивом индексов баков.";
+            return false;
+        }
+
+        var tanks = new int[array.Count];
+        for (var index = 0; index < array.Count; index++)
+        {
+            if (array[index] is not { } node || !TryInt(node, out tanks[index]))
+            {
+                error = "Аргумент tanks должен содержать целые индексы баков.";
+                return false;
+            }
+        }
+
+        if (tanks.Length != model.TankCount)
+        {
+            error = $"В порядке баков {tanks.Length} индексов, а в загрузке {model.TankCount} баков.";
+            return false;
+        }
+
+        var seen = new HashSet<int>();
+        foreach (var tankIndex in tanks)
+        {
+            if (tankIndex < 0 || tankIndex >= model.TankCount)
+            {
+                error = $"Бак с индексом {tankIndex} не найден: в загрузке {model.TankCount} баков.";
+                return false;
+            }
+
+            if (!seen.Add(tankIndex))
+            {
+                error = $"Индекс бака {tankIndex} повторяется в порядке расхода.";
+                return false;
+            }
+        }
+
+        command = new TankOrderCommand(tanks);
+        return true;
+    }
+
+    private static bool TryDirection(
+        JsonObject? arguments,
+        bool required,
+        out DirectionPreset preset,
+        out double directionRad,
+        out string error)
+    {
+        preset = DirectionPreset.Prograde;
+        directionRad = 0;
+        error = string.Empty;
+
+        JsonNode? directionNode = null;
+        JsonNode? presetNode = null;
+        if (arguments is not null)
+        {
+            arguments.TryGetPropertyValue("direction_rad", out directionNode);
+            arguments.TryGetPropertyValue("preset", out presetNode);
+        }
+
+        var hasDirection = directionNode is not null;
+        var hasPreset = presetNode is not null;
+
+        if (hasDirection && hasPreset)
+        {
+            error = "Заданы и direction_rad, и preset: нужно ровно одно.";
+            return false;
+        }
+
+        if (!hasDirection && !hasPreset && required)
+        {
+            error = "Не задано направление: нужен direction_rad или preset.";
+            return false;
+        }
+
+        if (hasDirection)
+        {
+            if (!TryDouble(directionNode!, out directionRad) || !double.IsFinite(directionRad))
+            {
+                error = "Аргумент direction_rad должен быть конечным числом.";
+                return false;
+            }
+
+            preset = DirectionPreset.Fixed;
+            return true;
+        }
+
+        if (hasPreset)
+        {
+            if (presetNode is not JsonValue value || !value.TryGetValue<string>(out var name))
+            {
+                error = "Аргумент preset должен быть строкой: prograde или retrograde.";
+                return false;
+            }
+
+            preset = name switch
+            {
+                "prograde" => DirectionPreset.Prograde,
+                "retrograde" => DirectionPreset.Retrograde,
+                _ => DirectionPreset.Fixed,
+            };
+
+            if (preset == DirectionPreset.Fixed)
+            {
+                error = $"Неизвестный пресет направления «{name}»: поддерживаются prograde и retrograde.";
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool EnsureOnly(JsonObject? arguments, string[] allowed, out string error)
+    {
+        error = string.Empty;
+        if (arguments is null)
+        {
+            return true;
+        }
+
+        foreach (var pair in arguments)
+        {
+            if (!allowed.Contains(pair.Key, StringComparer.Ordinal))
+            {
+                error = $"Неизвестный аргумент приказа: {pair.Key}.";
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryPositiveDouble(JsonObject? arguments, string key, out double value, out string error)
+    {
+        error = string.Empty;
+        value = 0;
+
+        if (arguments?[key] is not { } node)
+        {
+            error = $"Не задан аргумент {key}.";
+            return false;
+        }
+
+        if (!TryDouble(node, out value) || !(value > 0) || !double.IsFinite(value))
+        {
+            error = $"Аргумент {key} должен быть положительным конечным числом.";
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryDouble(JsonNode node, out double value)
+    {
+        value = 0;
+        return node is JsonValue jsonValue && jsonValue.TryGetValue(out value);
+    }
+
+    private static bool TryInt(JsonObject? arguments, string key, out int value, out string error)
+    {
+        error = string.Empty;
+        value = 0;
+
+        if (arguments?[key] is not { } node)
+        {
+            error = $"Не задан аргумент {key}.";
+            return false;
+        }
+
+        if (!TryInt(node, out value))
+        {
+            error = $"Аргумент {key} должен быть целым числом.";
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryInt(JsonNode node, out int value)
+    {
+        value = 0;
+        return node is JsonValue jsonValue && jsonValue.TryGetValue(out value);
+    }
+}

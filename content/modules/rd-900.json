@@ -1,0 +1,15 @@
+{
+  "format_version": 1,
+  "id": "rd-900",
+  "name": "РД-900",
+  "kind": "engine",
+  "dry_mass_kg": 10000,
+  "propellant": "lh2",
+  "thrust_n": 1000000,
+  "isp_s": 900,
+  "engine_max_continuous_s": 1800,
+  "engine_life_s": 20000,
+  "thermal_mass_j_per_k": 5000000,
+  "max_temperature_k": 1200,
+  "heat_rejection_w": 2000000
+}

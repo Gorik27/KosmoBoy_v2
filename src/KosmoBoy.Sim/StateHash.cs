@@ -21,6 +21,10 @@ internal static class StateHash
         ProbeState? probe,
         double stepBoundaryTimeSec,
         ProbeState? stepBoundaryProbe,
+        IReadOnlyList<ShipState> ships,
+        IReadOnlyList<string> shipFingerprints,
+        IReadOnlyList<ShipState> stepBoundaryShips,
+        IReadOnlyList<PendingOrderSnapshot> pendingOrders,
         double stepSec,
         SimulationConfig config)
     {
@@ -38,11 +42,22 @@ internal static class StateHash
             sides = sides.Select(side => side.Value).ToArray(),
             probe = Canonical(probe),
             step_boundary_probe = Canonical(stepBoundaryProbe),
+            ships = CanonicalShips(ships, shipFingerprints),
+            step_boundary_ships = CanonicalShips(stepBoundaryShips, shipFingerprints),
+            pending_orders = pendingOrders.Select(order => new
+            {
+                kind = DataNames.Of(order.Kind),
+                side = order.Side.Value,
+                due_game_time_s = order.DueGameTimeSec,
+                arguments = order.ArgumentsJson,
+            }).ToArray(),
             physics = new
             {
                 kappa = config.Kappa,
                 max_step_s = config.MaxStepSec,
                 acceleration_budget_m_s2 = config.AccelerationBudgetMPerS2,
+                minimum_step_s = config.MinimumStepSec,
+                attitude_quantum_s = config.AttitudeQuantumSec,
             },
             ended,
         });
@@ -55,6 +70,54 @@ internal static class StateHash
         {
             position_m = new[] { value.PositionM.X, value.PositionM.Y },
             velocity_m_s = new[] { value.VelocityMS.X, value.VelocityMS.Y },
+        }
+        : null;
+
+    private static object[] CanonicalShips(
+        IReadOnlyList<ShipState> ships,
+        IReadOnlyList<string> fingerprints)
+    {
+        var result = new object[ships.Count];
+        for (var index = 0; index < ships.Count; index++)
+        {
+            var state = ships[index];
+            result[index] = new
+            {
+                side = state.Side.Value,
+                definition = fingerprints[index],
+                position_m = new[] { state.Motion.PositionM.X, state.Motion.PositionM.Y },
+                velocity_m_s = new[] { state.Motion.VelocityMS.X, state.Motion.VelocityMS.Y },
+                angle_rad = state.AngleRad,
+                angular_velocity_rad_s = state.AngularVelocityRadPerSec,
+                tanks = state.Tanks.Select(tank => new
+                {
+                    fill_kg = tank.FillKg,
+                    jettisoned = tank.Jettisoned,
+                }).ToArray(),
+                tank_order = state.TankOrder.ToArray(),
+                ammo_count = state.AmmoCount,
+                maneuver = Canonical(state.Maneuver),
+            };
+        }
+
+        return result;
+    }
+
+    private static object? Canonical(ShipManeuver? maneuver) => maneuver is { } value
+        ? new
+        {
+            kind = DataNames.Of(value.Kind),
+            preset = DataNames.Of(value.Preset),
+            direction_rad = value.DirectionRad,
+            delta_v_target_m_s = value.DeltaVTargetMS,
+            delta_v_remaining_m_s = value.DeltaVRemainingMS,
+            throttle = value.Throttle,
+            order_time_s = value.OrderTimeSec,
+            has_deadline = value.HasDeadline,
+            turn_start_time_s = value.TurnStartTimeSec,
+            start_time_s = value.StartTimeSec,
+            phase = DataNames.Of(value.Phase),
+            warned_late = value.WarnedLate,
         }
         : null;
 }

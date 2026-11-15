@@ -11,6 +11,36 @@ public enum SimEventKind
 
     /// <summary>Приказ отклонён и мир не изменён.</summary>
     OrderRejected = 2,
+
+    /// <summary>Приказ применён: пришло его игровое время.</summary>
+    OrderApplied = 3,
+
+    /// <summary>Приказ того же вида заменён последним поданным.</summary>
+    OrderReplaced = 4,
+
+    /// <summary>Бак сброшен: масса упала скачком, Δv пересчитан.</summary>
+    TankJettisoned = 5,
+
+    /// <summary>Автопилот начал разворот корпуса.</summary>
+    AttitudeTurnStarted = 6,
+
+    /// <summary>Автопилот довернул корпус и держит направление.</summary>
+    AttitudeTurnCompleted = 7,
+
+    /// <summary>Маршевый двигатель включён.</summary>
+    BurnStarted = 8,
+
+    /// <summary>Прожиг окончен.</summary>
+    BurnCompleted = 9,
+
+    /// <summary>Отсечка по Δv оставила недожжённый остаток.</summary>
+    BurnCutoffError = 10,
+
+    /// <summary>Кончился ресурс: маршевое топливо или RCS-топливо.</summary>
+    ResourceExhausted = 11,
+
+    /// <summary>Автопилот не успевает довернуть корпус к заданному времени.</summary>
+    AutopilotLate = 12,
 }
 
 /// <summary>

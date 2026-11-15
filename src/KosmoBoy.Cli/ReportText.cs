@@ -86,14 +86,111 @@ internal static class ReportText
                     .Append(Kilometers(body.PositionM.DistanceTo(probe.PositionM))).Append('\n');
             }
         }
-        else
+        else if (snapshot.Ships.Count == 0)
         {
             text.Append("  Пробного тела нет: интегрировать нечего\n");
+        }
+
+        foreach (var ship in snapshot.Ships)
+        {
+            AppendShip(text, ship);
         }
 
         text.Append("  Шаг: ").Append(Seconds(snapshot.StepSec)).Append(" с\n");
         return text.ToString();
     }
+
+    /// <summary>
+    /// Корабль в отчёте: масса, запасы, Δv, тяга, момент инерции, баки, маневр и орбита вокруг
+    /// доминирующего тела. Числа — в СИ с тремя значащими цифрами после запятой, инвариантная культура.
+    /// </summary>
+    private static void AppendShip(StringBuilder text, ShipSnapshot ship)
+    {
+        var performance = ship.Performance;
+        var state = ship.State;
+
+        text.Append("  Корабль ").Append(state.Side.Value).Append(": ").Append(ship.ShipName)
+            .Append(" (").Append(ship.ShipId).Append(", отпечаток ").Append(ship.DefinitionFingerprint).Append(")\n");
+        text.Append("    Масса: ").Append(Kilograms(performance.WetMassKg))
+            .Append(" (сухая ").Append(Kilograms(performance.DryMassKg))
+            .Append("), маршевое топливо ").Append(Kilograms(performance.MainPropellantKg))
+            .Append('/').Append(Kilograms(performance.MainPropellantCapacityKg))
+            .Append(", RCS-топливо ").Append(Kilograms(performance.RcsPropellantKg))
+            .Append('/').Append(Kilograms(performance.RcsPropellantCapacityKg))
+            .Append(", боекомплект ").Append(state.AmmoCount.ToString(CultureInfo.InvariantCulture))
+            .Append(" (").Append(Kilograms(performance.AmmoMassKg)).Append(")\n");
+        text.Append("    Δv: ").Append(MetersPerSecond(performance.DeltaVWithJettisonMS))
+            .Append(" со сбросом, ").Append(MetersPerSecond(performance.DeltaVWithoutJettisonMS))
+            .Append(" без сброса; на полной тяге ").Append(Seconds(performance.FullThrustTimeSec)).Append(" с\n");
+        text.Append("    Тяга: ").Append(Seconds(performance.ThrustN)).Append(" Н, ускорение ")
+            .Append(Seconds(performance.FullThrustAccelerationMPerS2)).Append(" м/с², перегрузка ")
+            .Append(performance.LoadFactor.ToString("0.####", CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("    Момент инерции: ").Append(Seconds(performance.MomentOfInertiaKgM2)).Append(" кг·м²; угол ")
+            .Append(Precise(state.AngleRad)).Append(" рад, угловая скорость ")
+            .Append(Precise(state.AngularVelocityRadPerSec)).Append(" рад/с\n");
+
+        text.Append("    Баки: ");
+        text.Append(string.Join(
+            "; ",
+            ship.Tanks.Select(tank =>
+                $"{tank.Index} — {tank.Name} ({tank.Propellant}) {Seconds(tank.FillKg)}/{Seconds(tank.CapacityKg)} кг" +
+                (tank.Jettisonable ? ", сбрасываемый" : string.Empty) +
+                (tank.Jettisoned ? ", сброшен" : string.Empty))));
+        text.Append('\n');
+        text.Append("    Порядок баков: ").Append(string.Join(", ", state.TankOrder)).Append('\n');
+
+        if (state.Maneuver is { } maneuver)
+        {
+            text.Append("    Маневр: ").Append(DescribeManeuverKind(maneuver.Kind))
+                .Append(", задано ").Append(MetersPerSecond(maneuver.DeltaVTargetMS))
+                .Append(", остаток ").Append(MetersPerSecond(maneuver.DeltaVRemainingMS))
+                .Append(", фаза ").Append(DescribePhase(maneuver.Phase));
+            if (maneuver.Kind == ManeuverKind.Burn && maneuver.Phase == ManeuverPhase.Completed
+                && maneuver.DeltaVRemainingMS > 0)
+            {
+                text.Append(" (ошибка отсечки)");
+            }
+
+            text.Append('\n');
+        }
+
+        var orbit = ship.Orbit;
+        text.Append("    Орбита вокруг ").Append(orbit.BodyId).Append(": ");
+        if (orbit.IsClosed)
+        {
+            text.Append("a = ").Append(Kilometers(orbit.SemiMajorAxisM))
+                .Append(", e = ").Append(orbit.Eccentricity.ToString("0.######", CultureInfo.InvariantCulture))
+                .Append(", перицентр ").Append(Kilometers(orbit.PeriapsisRadiusM));
+            if (orbit.ApoapsisRadiusM is { } apoapsis)
+            {
+                text.Append(", апоцентр ").Append(Kilometers(apoapsis));
+            }
+        }
+        else
+        {
+            text.Append("незамкнутая, e = ").Append(orbit.Eccentricity.ToString("0.######", CultureInfo.InvariantCulture))
+                .Append(", перицентр ").Append(Kilometers(orbit.PeriapsisRadiusM));
+        }
+
+        text.Append('\n');
+    }
+
+    private static string DescribeManeuverKind(ManeuverKind kind) => kind switch
+    {
+        ManeuverKind.Burn => "прожиг",
+        ManeuverKind.Attitude => "доворот",
+        _ => "маневр",
+    };
+
+    private static string DescribePhase(ManeuverPhase phase) => phase switch
+    {
+        ManeuverPhase.Waiting => "ожидание",
+        ManeuverPhase.Turning => "разворот",
+        ManeuverPhase.Holding => "удержание",
+        ManeuverPhase.Burning => "прожиг",
+        ManeuverPhase.Completed => "закончен",
+        _ => "неизвестно",
+    };
 
     /// <summary>
     /// Прогноз траектории: от какого момента и на какой горизонт он посчитан, сколько узлов,
@@ -150,6 +247,20 @@ internal static class ReportText
     private static string Kilometers(double meters) =>
         (meters / 1000).ToString("0.###", CultureInfo.InvariantCulture) + " км";
 
+    private static string Kilograms(double kilograms) =>
+        kilograms.ToString("0.###", CultureInfo.InvariantCulture) + " кг";
+
+    private static string MetersPerSecond(double value) =>
+        SmallNumber(value) + " м/с";
+
+    private static string SmallNumber(double value)
+    {
+        var magnitude = Math.Abs(value);
+        return magnitude is > 0 and < 1e-4
+            ? value.ToString("0.###e+0", CultureInfo.InvariantCulture)
+            : value.ToString("0.######", CultureInfo.InvariantCulture);
+    }
+
     private static BodySnapshot? NearestBody(WorldSnapshot snapshot, ProbeState probe)
     {
         BodySnapshot? nearest = null;
@@ -168,5 +279,10 @@ internal static class ReportText
         return nearest;
     }
 
-    private static string Seconds(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
+    private static string Seconds(double value) =>
+        (Math.Abs(value) < 1e-9 ? 0 : value).ToString("0.###", CultureInfo.InvariantCulture);
+
+    /// <summary>Углы и угловые скорости: шесть знаков после запятой, чтобы малые значения не читались как «-0».</summary>
+    private static string Precise(double value) =>
+        (Math.Abs(value) < 1e-9 ? 0 : value).ToString("0.######", CultureInfo.InvariantCulture);
 }

@@ -1,0 +1,9 @@
+{
+  "format_version": 1,
+  "id": "pu-4",
+  "name": "Пусковая ПУ-4",
+  "kind": "launcher",
+  "dry_mass_kg": 2000,
+  "missile_mass_kg": 1500,
+  "missile_capacity": 4
+}

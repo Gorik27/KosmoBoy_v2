@@ -3,7 +3,7 @@ namespace KosmoBoy.Sim;
 /// <summary>Истинное состояние мира: источник сохранения, тестов и отладочного слоя показа.</summary>
 public sealed record WorldSnapshot
 {
-    public const int CurrentFormatVersion = 1;
+    public const int CurrentFormatVersion = 2;
 
     public required int FormatVersion { get; init; }
 
@@ -22,8 +22,11 @@ public sealed record WorldSnapshot
 
     public required IReadOnlyList<SideId> Sides { get; init; }
 
-    /// <summary>Пробное тело на момент снимка; null — интегрировать нечего.</summary>
+    /// <summary>Пробное тело на момент снимка; null — в мире нет пробного тела.</summary>
     public required ProbeState? Probe { get; init; }
+
+    /// <summary>Корабли сторон на момент снимка; порядок совпадает с порядком сторон.</summary>
+    public required IReadOnlyList<ShipSnapshot> Ships { get; init; }
 
     /// <summary>
     /// Время последней границы полного шага — якорь расчёта. Следующий шаг движок делает
@@ -33,6 +36,12 @@ public sealed record WorldSnapshot
 
     /// <summary>Состояние пробного тела на границе полного шага: то, с чего начнётся следующий шаг.</summary>
     public required ProbeState? StepBoundaryProbe { get; init; }
+
+    /// <summary>Состояние кораблей на границе полного шага, без производных величин.</summary>
+    public required IReadOnlyList<ShipState> StepBoundaryShips { get; init; }
+
+    /// <summary>Приказы, ждущие своего момента; порядок — по времени применения, затем по подаче.</summary>
+    public required IReadOnlyList<PendingOrderSnapshot> PendingOrders { get; init; }
 
     /// <summary>Шаг, с которым движок сделает следующий шаг от границы; 0 — интегрировать нечего.</summary>
     public required double StepSec { get; init; }

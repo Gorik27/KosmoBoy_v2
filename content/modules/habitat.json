@@ -1,0 +1,7 @@
+{
+  "format_version": 1,
+  "id": "habitat",
+  "name": "Жилой отсек",
+  "kind": "habitat",
+  "dry_mass_kg": 4000
+}

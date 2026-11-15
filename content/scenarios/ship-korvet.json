@@ -1,0 +1,25 @@
+{
+  "format_version": 2,
+  "id": "ship-korvet",
+  "name": "Корвет на околоземной орбите",
+  "system": "sol",
+  "epoch_unix_s": 4102444800,
+  "time_limit_s": 86400,
+  "sides": [
+    {
+      "id": "player",
+      "name": "Игрок",
+      "ship": "korvet",
+      "start": {
+        "around": "earth",
+        "angle_rad": 0,
+        "orbit": {
+          "semi_major_axis_m": 6678000,
+          "eccentricity": 0,
+          "periapsis_longitude_rad": 0,
+          "mean_anomaly_rad": 0
+        }
+      }
+    }
+  ]
+}

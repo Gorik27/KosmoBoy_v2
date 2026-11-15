@@ -16,6 +16,8 @@ internal static class StrictJson
         ReadCommentHandling = JsonCommentHandling.Disallow,
         PropertyNameCaseInsensitive = false,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        // Перечисления в контенте пишутся snake_case, как и имена полей: "engine", "rcs".
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower) },
     };
 
     public static T Parse<T>(Func<T?> deserialize, string what)

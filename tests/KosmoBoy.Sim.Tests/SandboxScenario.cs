@@ -31,7 +31,46 @@ internal static class SandboxScenario
     public static BattleReport Run(WorldDefinition world, double? until = null, ulong seed = Seed)
     {
         var simulation = Simulation.Create(world, seed);
-        simulation.AdvanceTo(until ?? world.TimeLimitSeconds);
+        AdvanceThrough(simulation, until ?? world.TimeLimitSeconds);
         return simulation.Report();
+    }
+
+    /// <summary>
+    /// Продвинуть мир до времени, переживая досрочные остановки: приказ, ресурс, конец боя.
+    /// Клиент фасада обязан вызывать <c>AdvanceTo</c> снова, пока время не достигнет цели.
+    /// </summary>
+    public static AdvanceResult AdvanceThrough(Simulation simulation, double untilSec)
+    {
+        ArgumentNullException.ThrowIfNull(simulation);
+
+        for (var guard = 0; guard < 1_000_000; guard++)
+        {
+            var result = simulation.AdvanceTo(untilSec);
+            if (result.Reason is AdvanceStop.ReachedTarget or AdvanceStop.BattleEnded
+                || result.ReachedGameTimeSec >= untilSec - 1e-9)
+            {
+                return result;
+            }
+        }
+
+        throw new InvalidOperationException("Прогон не продвигается: остановки повторяются на одном времени.");
+    }
+
+    /// <summary>Моменты и причины всех остановок на пути до указанного времени.</summary>
+    public static IReadOnlyList<AdvanceResult> AdvanceWithStops(Simulation simulation, double untilSec)
+    {
+        var results = new List<AdvanceResult>();
+        for (var guard = 0; guard < 1_000_000; guard++)
+        {
+            var result = simulation.AdvanceTo(untilSec);
+            results.Add(result);
+            if (result.Reason is AdvanceStop.ReachedTarget or AdvanceStop.BattleEnded
+                || result.ReachedGameTimeSec >= untilSec - 1e-9)
+            {
+                return results;
+            }
+        }
+
+        throw new InvalidOperationException("Прогон не продвигается: остановки повторяются на одном времени.");
     }
 }

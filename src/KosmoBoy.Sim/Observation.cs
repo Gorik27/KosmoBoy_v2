@@ -2,11 +2,15 @@ namespace KosmoBoy.Sim;
 
 /// <summary>
 /// Сенсорная картина стороны — единственное, что видят интерфейс, ИИ и скрипты.
-/// Истинного состояния чужих объектов она не содержит по построению.
+/// Истинного состояния чужих объектов она не содержит по построению. Свой корабль точный:
+/// его состояние, загрузка и производные величины известны борту без сенсоров.
 /// </summary>
 public sealed record Observation
 {
     public required SideId Side { get; init; }
 
     public required double GameTimeSec { get; init; }
+
+    /// <summary>Свой корабль стороны; null — у стороны нет корабля.</summary>
+    public ShipSnapshot? OwnShip { get; init; }
 }

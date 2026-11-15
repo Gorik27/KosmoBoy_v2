@@ -1,0 +1,11 @@
+{
+  "format_version": 1,
+  "id": "b-rcs-5",
+  "name": "Бак RCS Б-5",
+  "kind": "tank",
+  "dry_mass_kg": 500,
+  "propellant": "hydrazine",
+  "capacity_kg": 5000,
+  "fill_kg": 5000,
+  "jettisonable": false
+}

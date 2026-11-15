@@ -1,0 +1,7 @@
+{
+  "format_version": 1,
+  "id": "navigation",
+  "name": "Навигационный модуль",
+  "kind": "navigation",
+  "dry_mass_kg": 1000
+}

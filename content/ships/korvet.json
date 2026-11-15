@@ -1,0 +1,24 @@
+{
+  "format_version": 1,
+  "id": "korvet",
+  "name": "Корвет",
+  "hull": {
+    "id": "korvet-hull",
+    "name": "Корпус «Корвет»",
+    "dry_mass_kg": 45000,
+    "radius_of_gyration_m": 10,
+    "structural_g_limit": 12,
+    "crew_g_limit": 9
+  },
+  "loadout": [
+    { "module": "rd-900", "count": 1 },
+    { "module": "b-160", "count": 2 },
+    { "module": "rsu-150", "count": 1 },
+    { "module": "b-rcs-5", "count": 1 },
+    { "module": "pu-4", "count": 2 },
+    { "module": "sensor", "count": 1 },
+    { "module": "navigation", "count": 1 },
+    { "module": "habitat", "count": 1 }
+  ],
+  "tank_order": [0, 1, 2]
+}

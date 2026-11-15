@@ -1,0 +1,23 @@
+{
+  "format_version": 2,
+  "id": "missing-ship",
+  "name": "Сценарий с отсутствующим файлом корабля",
+  "system": "sol",
+  "time_limit_s": 60,
+  "sides": [
+    {
+      "id": "player",
+      "name": "Игрок",
+      "ship": "nonexistent",
+      "start": {
+        "around": "earth",
+        "orbit": {
+          "semi_major_axis_m": 6678000,
+          "eccentricity": 0,
+          "periapsis_longitude_rad": 0,
+          "mean_anomaly_rad": 0
+        }
+      }
+    }
+  ]
+}

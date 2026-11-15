@@ -1,0 +1,11 @@
+{
+  "format_version": 1,
+  "id": "b-160",
+  "name": "Б-160",
+  "kind": "tank",
+  "dry_mass_kg": 6000,
+  "propellant": "lh2",
+  "capacity_kg": 160000,
+  "fill_kg": 160000,
+  "jettisonable": true
+}

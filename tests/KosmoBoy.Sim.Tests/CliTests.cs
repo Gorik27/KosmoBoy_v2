@@ -221,6 +221,79 @@ public sealed class CliTests
         Assert.Contains("пробного тела", result.Error, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Burn_from_the_cli_prints_the_new_orbit_mass_and_fuel() // тикет 18
+    {
+        var scenarioPath = Path.Combine(SandboxScenario.ContentRoot, "scenarios", "ship-korvet.json");
+
+        var result = CliHarness.Run(scenarioPath, "--burn", "500", "--until", "600");
+
+        Assert.Equal(CliRunner.ExitOk, result.ExitCode);
+        Assert.Equal(string.Empty, result.Error);
+        Assert.Contains("Корабль player: Корвет", result.Output, StringComparison.Ordinal);
+        Assert.Contains("Масса:", result.Output, StringComparison.Ordinal);
+        Assert.Contains("Δv:", result.Output, StringComparison.Ordinal);
+        Assert.Contains("Орбита вокруг earth", result.Output, StringComparison.Ordinal);
+        Assert.Contains("attitude_turn_started", result.Output, StringComparison.Ordinal);
+        Assert.Contains("burn_completed", result.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("Масса: 416000 кг", result.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Jettison_from_the_cli_prints_the_mass_drop() // тикет 18
+    {
+        var scenarioPath = Path.Combine(SandboxScenario.ContentRoot, "scenarios", "ship-korvet.json");
+
+        var result = CliHarness.Run(scenarioPath, "--jettison", "0", "--until", "0");
+
+        Assert.Equal(CliRunner.ExitOk, result.ExitCode);
+        Assert.Equal(string.Empty, result.Error);
+        Assert.Contains("Масса: 250000 кг", result.Output, StringComparison.Ordinal);
+        Assert.Contains("сброшен", result.Output, StringComparison.Ordinal);
+        Assert.Contains("tank_jettisoned", result.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Burn_on_a_scenario_without_a_ship_is_usage_error() // тикет 18
+    {
+        var result = CliHarness.Run(MapPath("orbit-earth-low"), "--burn", "100");
+
+        Assert.Equal(CliRunner.ExitUsage, result.ExitCode);
+        Assert.Contains("нет ни одного корабля", result.Error, StringComparison.Ordinal);
+        Assert.Equal(string.Empty, result.Output);
+    }
+
+    [Fact]
+    public void Burn_arguments_require_a_burn() // тикет 18
+    {
+        var result = CliHarness.Run(SandboxScenario.FilePath, "--burn-at", "10");
+
+        Assert.Equal(CliRunner.ExitUsage, result.ExitCode);
+        Assert.Contains("только вместе с --burn", result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Non_positive_burn_is_usage_error() // тикет 18
+    {
+        var result = CliHarness.Run(SandboxScenario.FilePath, "--burn", "0");
+
+        Assert.Equal(CliRunner.ExitUsage, result.ExitCode);
+        Assert.Contains("положительное", result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Missing_ship_file_is_reported_without_run() // тикет 18
+    {
+        var scenarioPath = Path.Combine(Path.GetDirectoryName(SandboxScenario.InvalidFilePath)!, "missing-ship.json");
+
+        var result = CliHarness.Run(scenarioPath);
+
+        Assert.Equal(CliRunner.ExitUsage, result.ExitCode);
+        Assert.Contains("Ошибка сценария", result.Error, StringComparison.Ordinal);
+        Assert.Contains("nonexistent", result.Error, StringComparison.Ordinal);
+        Assert.Equal(string.Empty, result.Output);
+    }
+
     private static string MapPath(string scenarioId) =>
         Path.Combine(SandboxScenario.ContentRoot, "scenarios", scenarioId + ".json");
 

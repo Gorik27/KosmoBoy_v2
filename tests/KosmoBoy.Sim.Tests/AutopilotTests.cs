@@ -1,0 +1,135 @@
+using KosmoBoy.Sim;
+
+namespace KosmoBoy.Sim.Tests;
+
+/// <summary>
+/// Автопилот разворота и прожиг: доворот с упреждением по времени разворота, расход RCS-топлива,
+/// отсечка по Δv с остатком меньше минимального импульса шага, исчерпание ресурса.
+/// </summary>
+public sealed class AutopilotTests
+{
+    private static WorldDefinition KorvetWorld => SandboxScenario.Load("ship-korvet");
+
+    [Fact]
+    public void Autopilot_turns_before_the_burn_with_lead_and_spends_rcs()
+    {
+        var simulation = Simulation.Create(KorvetWorld, SandboxScenario.Seed);
+        var rcsBeforeKg = simulation.Snapshot().Ships[0].Performance.RcsPropellantKg;
+        simulation.DrainEvents();
+
+        simulation.Submit(ShipOrders.Burn(100, atGameTimeSec: 600));
+        var result = simulation.AdvanceTo(700);
+
+        Assert.Equal(AdvanceStop.Order, result.Reason);
+        Assert.Equal(600, result.ReachedGameTimeSec, 6);
+
+        var events = simulation.DrainEvents();
+        var turnStarted = Assert.Single(events, item => item.Kind == SimEventKind.AttitudeTurnStarted);
+        var burnStarted = Assert.Single(events, item => item.Kind == SimEventKind.BurnStarted);
+
+        Assert.True(
+            turnStarted.GameTimeSec <= 600 - 20,
+            $"Разворот начался в {turnStarted.GameTimeSec:0.###} с — без упреждения к прожигу в 600 с.");
+        Assert.Equal(600, burnStarted.GameTimeSec, 3);
+
+        var ship = simulation.Snapshot().Ships[0];
+        Assert.Equal(ManeuverPhase.Burning, ship.State.Maneuver!.Phase);
+        Assert.True(
+            Math.Abs(NormalizeAngle(ship.State.AngleRad - ship.State.Maneuver.DirectionRad)) <= 0.01,
+            "Корпус должен быть довёрнут к направлению прожига.");
+        Assert.True(
+            ship.Performance.RcsPropellantKg < rcsBeforeKg,
+            "Автопилот должен израсходовать RCS-топливо.");
+    }
+
+    [Fact]
+    public void Immediate_burn_turns_first_and_burns_after_alignment()
+    {
+        var simulation = Simulation.Create(KorvetWorld, SandboxScenario.Seed);
+        simulation.DrainEvents();
+
+        simulation.Submit(ShipOrders.Burn(100));
+        var result = SandboxScenario.AdvanceThrough(simulation, 300);
+
+        Assert.Equal(AdvanceStop.ReachedTarget, result.Reason);
+
+        var events = simulation.DrainEvents();
+        var turnStarted = Assert.Single(events, item => item.Kind == SimEventKind.AttitudeTurnStarted);
+        var burnStarted = Assert.Single(events, item => item.Kind == SimEventKind.BurnStarted);
+        var burnCompleted = Assert.Single(events, item => item.Kind == SimEventKind.BurnCompleted);
+
+        Assert.Equal(0, turnStarted.GameTimeSec, 6);
+        Assert.True(burnStarted.GameTimeSec > turnStarted.GameTimeSec, "Прожиг должен начаться после доворота.");
+        Assert.True(burnCompleted.GameTimeSec > burnStarted.GameTimeSec);
+        Assert.DoesNotContain(events, item => item.Kind == SimEventKind.AutopilotLate);
+        Assert.True(simulation.Snapshot().Ships[0].Performance.RcsPropellantKg < 5_000);
+    }
+
+    [Fact]
+    public void Burn_cutoff_leaves_a_residual_below_the_minimum_step_impulse_and_warns()
+    {
+        var simulation = Simulation.Create(KorvetWorld, SandboxScenario.Seed);
+        simulation.DrainEvents();
+
+        simulation.Submit(ShipOrders.Burn(1_000.123));
+        SandboxScenario.AdvanceThrough(simulation, 1_500);
+
+        var events = simulation.DrainEvents();
+        var cutoff = Assert.Single(events, item => item.Kind == SimEventKind.BurnCutoffError);
+        Assert.NotNull(cutoff.Message);
+        Assert.Contains("Отсечка", cutoff.Message ?? string.Empty, StringComparison.Ordinal);
+
+        var ship = simulation.Snapshot().Ships[0];
+        Assert.Equal(ManeuverPhase.Completed, ship.State.Maneuver!.Phase);
+        var residualMS = ship.State.Maneuver.DeltaVRemainingMS;
+        var minimumImpulseMS = ship.Performance.FullThrustAccelerationMPerS2 * SimulationConfig.Default.MinimumStepSec;
+
+        Assert.True(residualMS > 0, "Отсечка должна оставить ненулевой остаток, иначе не о чем предупреждать.");
+        Assert.True(
+            residualMS <= minimumImpulseMS,
+            $"Остаток {residualMS:0.######e+0} м/с больше минимального импульса шага {minimumImpulseMS:0.######e+0} м/с.");
+    }
+
+    [Fact]
+    public void Burn_exhausts_fuel_and_stops_the_run_with_a_resource_event()
+    {
+        var simulation = Simulation.Create(KorvetWorld, SandboxScenario.Seed);
+        simulation.DrainEvents();
+
+        simulation.Submit(ShipOrders.Burn(20_000));
+        var stops = SandboxScenario.AdvanceWithStops(simulation, 4_000);
+
+        Assert.Contains(stops, stop => stop.Reason == AdvanceStop.Resource);
+
+        var events = simulation.DrainEvents();
+        Assert.Contains(events, item => item.Kind == SimEventKind.ResourceExhausted);
+
+        var ship = simulation.Snapshot().Ships[0];
+        Assert.Equal(0, ship.Performance.MainPropellantKg, 3);
+        Assert.Equal(ManeuverPhase.Completed, ship.State.Maneuver!.Phase);
+        Assert.True(ship.State.Maneuver.DeltaVRemainingMS > 0);
+    }
+
+    [Fact]
+    public void Attitude_order_turns_the_hull_and_holds()
+    {
+        var simulation = Simulation.Create(KorvetWorld, SandboxScenario.Seed);
+        simulation.DrainEvents();
+
+        simulation.Submit(ShipOrders.Attitude(Math.PI));
+        SandboxScenario.AdvanceThrough(simulation, 200);
+
+        var events = simulation.DrainEvents();
+        Assert.Contains(events, item => item.Kind == SimEventKind.AttitudeTurnCompleted);
+        Assert.DoesNotContain(events, item => item.Kind == SimEventKind.BurnStarted);
+
+        var ship = simulation.Snapshot().Ships[0];
+        Assert.Equal(ManeuverPhase.Holding, ship.State.Maneuver!.Phase);
+        Assert.True(
+            Math.Abs(NormalizeAngle(ship.State.AngleRad - Math.PI)) <= 0.01,
+            $"Корпус должен быть довёрнут к π, а стоит на {ship.State.AngleRad:0.######} рад.");
+        Assert.True(ship.Performance.RcsPropellantKg < 5_000);
+    }
+
+    private static double NormalizeAngle(double angleRad) => Math.IEEERemainder(angleRad, 2 * Math.PI);
+}

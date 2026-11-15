@@ -1,0 +1,70 @@
+using System.Text.Json.Nodes;
+using KosmoBoy.Sim;
+
+namespace KosmoBoy.Sim.Tests;
+
+/// <summary>Приказы корабля для тестов: те же данные, что отдаёт интерфейс или скрипт.</summary>
+internal static class ShipOrders
+{
+    public static readonly SideId Player = new("player");
+
+    public static Order Burn(
+        double deltaVMS,
+        double? atGameTimeSec = null,
+        string preset = "prograde",
+        SideId? side = null) =>
+        new()
+        {
+            Kind = OrderKind.Burn,
+            Side = side ?? Player,
+            AtGameTimeSec = atGameTimeSec,
+            Arguments = new JsonObject { ["delta_v_m_s"] = deltaVMS, ["preset"] = preset },
+        };
+
+    public static Order BurnToDirection(double deltaVMS, double directionRad, double? atGameTimeSec = null) =>
+        new()
+        {
+            Kind = OrderKind.Burn,
+            Side = Player,
+            AtGameTimeSec = atGameTimeSec,
+            Arguments = new JsonObject
+            {
+                ["delta_v_m_s"] = deltaVMS,
+                ["direction_rad"] = directionRad,
+            },
+        };
+
+    public static Order Attitude(double directionRad, double? atGameTimeSec = null) =>
+        new()
+        {
+            Kind = OrderKind.Attitude,
+            Side = Player,
+            AtGameTimeSec = atGameTimeSec,
+            Arguments = new JsonObject { ["direction_rad"] = directionRad },
+        };
+
+    public static Order Jettison(int tankIndex, double? atGameTimeSec = null) =>
+        new()
+        {
+            Kind = OrderKind.Jettison,
+            Side = Player,
+            AtGameTimeSec = atGameTimeSec,
+            Arguments = new JsonObject { ["tank"] = tankIndex },
+        };
+
+    public static Order TankOrder(int[] tanks)
+    {
+        var array = new JsonArray();
+        foreach (var tank in tanks)
+        {
+            array.Add(tank);
+        }
+
+        return new Order
+        {
+            Kind = OrderKind.TankOrder,
+            Side = Player,
+            Arguments = new JsonObject { ["tanks"] = array },
+        };
+    }
+}
