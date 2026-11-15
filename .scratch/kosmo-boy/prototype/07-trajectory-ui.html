@@ -1,0 +1,1391 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Макет: борткомпьютер выбора траектории · KosmoBoy · тикет 07</title>
+<style>
+  :root{
+    --bg:#070c12; --panel:#0d141d; --panel2:#111a25; --line:#1e2c3b;
+    --text:#d8e3ef; --dim:#8194a8; --accent:#4cc2ff;
+    --good:#54d07f; --warn:#f0b23a; --bad:#ef5a67; --proto:#a78bfa;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;background:var(--bg);color:var(--text);
+    font:13.5px/1.45 "Segoe UI",system-ui,-apple-system,sans-serif;
+    display:flex;flex-direction:column;overflow:hidden;
+  }
+  .top{display:flex;align-items:center;gap:12px;padding:7px 14px;background:#0b111a;border-bottom:1px solid var(--line)}
+  .brand{font-weight:700;letter-spacing:.12em;font-size:12px;color:var(--accent)}
+  .proto-tag{font-size:11px;letter-spacing:.1em;color:#d9d0ff;background:#241a44;border:1px solid #5b4bb0;border-radius:4px;padding:2px 7px}
+  .scenarios{display:flex;gap:6px;margin-left:8px}
+  .scenarios button{background:#101a26;color:var(--dim);border:1px solid var(--line);border-radius:5px;padding:5px 10px;font:inherit;cursor:pointer}
+  .scenarios button:hover{color:var(--text)}
+  .scenarios button.on{background:#12303f;color:#c9f0ff;border-color:#2b6c86}
+  .top .spacer{flex:1}
+  .top .hint{color:#63788d;font-size:12px}
+  main{flex:1;display:grid;grid-template-rows:minmax(0,1fr) auto;min-height:0}
+  .map{position:relative;min-height:0;overflow:hidden;background:#060b11}
+  .map svg{width:100%;height:100%;display:block}
+  .map svg text{font-family:inherit}
+  .panel{background:var(--panel);border-top:1px solid #2a3a4d;padding:9px 16px 40px;max-height:60vh;overflow:auto}
+  .pc-head{display:flex;align-items:baseline;gap:14px;margin-bottom:7px;flex-wrap:wrap}
+  .pc-title{font-size:11.5px;letter-spacing:.14em;color:var(--accent)}
+  .pc-sub{font-size:12px;color:var(--dim)}
+  .pc-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:20px;align-items:start}
+  .chartbox{min-width:0;max-width:560px}
+  .chart-cap{font-size:12px;color:var(--text);margin-bottom:3px}
+  .chart-cap span{color:var(--dim)}
+  .chart-cap .ck{display:inline-flex;align-items:center;gap:4px;margin-left:12px;font-size:11px;color:var(--dim)}
+  .chart-cap .ck i{width:9px;height:9px;border-radius:2px;display:inline-block}
+  .chart-cap .ck .ka{background:#4cc2ff}
+  .chart-cap .ck .ku{background:#54d07f}
+  .chart-cap .ck .kr{background:#f0b23a}
+  .chart-cap .ck .kb{background:rgba(84,208,127,.10);border:1px solid #54d07f}
+  svg.chart{width:100%;height:auto;display:block}
+  .sliders{display:grid;grid-template-columns:1fr;gap:8px;margin-top:7px}
+  .sliders label{display:grid;gap:1px;font-size:12px;color:var(--dim)}
+  .sliders label b{color:var(--text);font-weight:600;font-size:13px;font-variant-numeric:tabular-nums}
+  input[type=range]{width:100%;accent-color:var(--accent);margin:2px 0 0}
+  .readout{min-width:0}
+  .rows{display:grid}
+  .row{display:flex;justify-content:space-between;gap:14px;padding:4px 0;border-bottom:1px solid #16222f;font-size:12.5px}
+  .row .k{color:var(--dim)}
+  .row .v{font-variant-numeric:tabular-nums;text-align:right}
+  .rows.inline{grid-template-columns:repeat(3,minmax(0,1fr));gap:0 22px;margin-top:9px}
+  .verdict{display:flex;flex-direction:column;gap:3px;padding:7px 10px;border-left:3px solid var(--dim);background:#0b131c;margin-bottom:8px;border-radius:0 4px 4px 0}
+  .verdict b{font-size:13.5px}
+  .verdict span{font-size:12px;color:var(--dim)}
+  .verdict.ok{border-color:var(--good)} .verdict.ok b{color:var(--good)}
+  .verdict.warn{border-color:var(--warn)} .verdict.warn b{color:var(--warn)}
+  .verdict.bad{border-color:var(--bad)} .verdict.bad b{color:var(--bad)}
+  .footnote{font-size:11.5px;color:#5f7285;margin-top:7px}
+  /* таймлайн */
+  .timeline{display:grid;grid-template-columns:42px minmax(0,1fr) auto;gap:12px;align-items:center;
+    padding:7px 10px;margin-bottom:9px;background:#0b131c;border:1px solid var(--line);border-radius:6px}
+  .play{width:36px;height:36px;border-radius:50%;border:1px solid #2b6c86;background:#12303f;color:#c9f0ff;
+    font-size:15px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center}
+  .play:hover{border-color:var(--accent)}
+  .tl-main{display:grid;gap:1px;min-width:0}
+  .tl-head{display:flex;justify-content:space-between;gap:12px;font-size:11.5px;color:var(--dim)}
+  .tl-head #tl-phase{color:var(--text)}
+  .tl-main input[type=range]{margin:0}
+  .tanks{display:flex;gap:14px;flex-wrap:wrap}
+  .tank{width:124px;font-size:10.5px;color:var(--dim)}
+  .tank b{display:block;color:var(--text);font-size:11.5px;font-variant-numeric:tabular-nums}
+  .tbar{display:block;height:4px;background:#1b2634;border-radius:2px;margin-top:3px;overflow:hidden}
+  .tbar span{display:block;height:100%;width:100%;background:var(--accent)}
+  .tank.boost .tbar span{background:var(--warn)}
+  .tank.p1 .tbar span{background:var(--warn)}
+  .tank.p2 .tbar span{background:var(--good)}
+  /* блок пуска */
+  .planblock{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:start;
+    padding:8px 11px;margin-bottom:9px;background:#0b131c;border:1px solid var(--line);border-radius:6px}
+  .pb-launch{display:grid;gap:3px;min-width:0}
+  .lb-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+  .lb-head > span:first-child{color:var(--dim);font-size:12px}
+  .lb-head b{font-size:15px;font-variant-numeric:tabular-nums}
+  .lb-head .clock{color:var(--dim);font-size:11px;margin-left:auto}
+  .lb-foot{display:flex;justify-content:space-between;font-size:10.5px;color:#5f7285}
+  .lb-tof{display:flex;justify-content:space-between;align-items:baseline;font-size:11.5px;color:var(--dim);margin-top:3px}
+  .lb-tof b{color:var(--text);font-size:13px;font-variant-numeric:tabular-nums}
+  .recline{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--dim);margin-top:2px}
+  .recline b{color:var(--good);font-weight:600}
+  .mini{background:#101a26;color:var(--dim);border:1px solid var(--line);border-radius:4px;padding:2px 7px;font:inherit;font-size:11px;cursor:pointer}
+  .mini:hover{color:var(--text);border-color:#38526b}
+  .pb-fire{display:flex;flex-direction:column;gap:5px;align-items:flex-end;font-size:11.5px;color:var(--dim)}
+  .pb-fire label{display:flex;align-items:center;gap:6px}
+  .pb-fire select{background:#101a26;color:var(--text);border:1px solid var(--line);border-radius:4px;padding:3px 6px;font:inherit;font-size:12px}
+  .pb-fire button{background:#12303f;color:#c9f0ff;border:1px solid #2b6c86;border-radius:5px;padding:6px 18px;font:inherit;font-weight:600;letter-spacing:.1em;cursor:pointer}
+  .pb-fire button:hover{border-color:var(--accent)}
+  .firemsg{font-size:11px;color:var(--warn);max-width:330px;text-align:right}
+  /* топливная полоса */
+  .fuel-title{font-size:12px;color:var(--dim);margin-bottom:3px}
+  .fuelbar{position:relative;display:flex;height:22px;border:1px solid var(--line);border-radius:4px;overflow:hidden;background:#0a1119}
+  .fuelbar .seg{display:block;height:100%}
+  .seg.used{background:#7a6cff}
+  .seg.usable{background:var(--good)}
+  .seg.ballast{background:#3a4452}
+  .reqmark{position:absolute;top:-3px;width:2px;height:28px;background:var(--warn);box-shadow:0 0 5px #f0b23a}
+  .reqmark.bad{background:var(--bad);box-shadow:0 0 5px #ef5a67}
+  .fuel-legend{display:flex;gap:14px;font-size:11px;color:var(--dim);margin-top:3px;flex-wrap:wrap}
+  .fuel-legend .lg::before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;vertical-align:1px}
+  .lg.used::before{background:#7a6cff} .lg.usable::before{background:var(--good)} .lg.ballast::before{background:#3a4452}
+  .lg.req::before{background:var(--warn)}
+  .btns{display:flex;gap:8px;margin-top:9px}
+  .btns button{background:#101a26;color:var(--text);border:1px solid var(--line);border-radius:5px;padding:5px 10px;font:inherit;cursor:pointer}
+  .btns button:hover{border-color:#38526b}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">KosmoBoy</div>
+  <div class="proto-tag">МАКЕТ · тикет 07</div>
+  <nav class="scenarios" id="scenarios">
+    <button data-sc="far" class="on">Дальняя ракета</button>
+    <button data-sc="near">Ближняя ракета</button>
+    <button data-sc="flight">В полёте</button>
+  </nav>
+  <div class="spacer"></div>
+  <div class="hint">время — ручка, топливо — следствие · числа условные</div>
+</header>
+<main>
+  <section class="map" id="map" aria-label="тактическая карта (схема)"></section>
+  <section class="panel" id="panel"></section>
+</main>
+<noscript>Для макета нужен JavaScript.</noscript>
+
+<script>
+/* ===== MODEL START — чистая модель макета, без DOM ===== */
+/* Числа условные: проверка связности поведения, не баланс. */
+
+const FAR = {
+  boosterDv: 2.7,
+  busDv: 3.2,
+  boosterPropKg: 900,
+  busPropKg: 350,
+  busDryKg: 190,
+  thrustN: 20000,
+  tofMin: 8,
+  tofMax: 160,
+  launchMax: 120,
+  killM: 30,
+  acqKm: 150,
+  transferDv(t) { return 0.5 + 130 / t; },
+  midDv(t) { return 0.25 + 0.008 * t; },
+  terminalDv(t) { return 0.30 + 0.0075 * t; },
+  sigmaM(t) { return 4 + 0.20 * t; },
+  closeKmS(t) { return 6 + 120 / t; },
+  tTermS(t) { return FAR.acqKm / FAR.closeKmS(t); },
+};
+
+/* геометрия перехвата медленно меняется с абсолютным временем */
+function phaseK(interceptH) {
+  return 1 + 0.22 * Math.sin((interceptH - 40) / 720 * 2 * Math.PI);
+}
+
+function evalFar(tofH, launchH) {
+  const k = phaseK(launchH + tofH);
+  const transfer = FAR.transferDv(tofH) * k;
+  const mid = FAR.midDv(tofH);
+  const required = transfer + mid;
+  const totalDv = FAR.boosterDv + FAR.busDv;
+  const spent = Math.max(0, required - FAR.boosterDv);
+  const actual = Math.max(0, FAR.busDv - spent);
+  const actualShare = actual / FAR.busDv;
+  const propLeft = FAR.busPropKg * actualShare;
+  const mEnd = FAR.busDryKg + propLeft;
+  const accel = FAR.thrustN / mEnd;
+  const tTerm = FAR.tTermS(tofH);
+  const usable = Math.min(actual, accel * tTerm / 1000);
+  const requirement = FAR.terminalDv(tofH);
+  const ballast = Math.max(0, actual - usable);
+  const checks = {
+    dv: required <= totalDv + 1e-9,
+    terminal: usable >= requirement - 1e-9,
+  };
+  const feasible = checks.dv && checks.terminal;
+  const ratio = usable / requirement;
+  const sigma = FAR.sigmaM(tofH);
+  let penalty = 1 + 1.5 * Math.max(0, (1.3 - ratio) / 0.3);
+  penalty = Math.min(penalty, 6);
+  let miss = sigma * penalty;
+  if (!feasible) miss = Math.max(miss, sigma * 2.5);
+  const missRisk = miss <= 0.6 * FAR.killM ? 'низкий' : miss <= FAR.killM ? 'средний' : 'высокий';
+  const counter = tofH < 45 ? 'низкая' : tofH < 85 ? 'средняя' : 'высокая';
+  const reasons = [];
+  if (!checks.dv) {
+    reasons.push('Не хватает Δv: перелёт и коррекции требуют ' + f2(required) +
+      ' км/с, у ракеты ' + f2(totalDv) + '.');
+  }
+  if (!checks.terminal) {
+    reasons.push('Конечный участок не обеспечен: в окне ' + fmt(tTerm, 1) +
+      ' с можно сжечь ' + f2(usable) + ' км/с, а нужно ' + f2(requirement) + '.');
+  }
+  let verdictText;
+  if (!feasible) verdictText = 'План неосуществим';
+  else if (miss <= 0.6 * FAR.killM) verdictText = 'План осуществим';
+  else if (miss <= FAR.killM) verdictText = 'План осуществим, но промах на грани';
+  else verdictText = 'План осуществим, но промах больше радиуса';
+  return {
+    tofH, launchH, k, transfer, mid, required, totalDv, spent, actual, actualShare, propLeft,
+    mEnd, accel, tTerm, usable, requirement, ballast, checks, feasible, ratio,
+    sigma, miss, missRisk, counter, reasons,
+    verdict: feasible ? (miss <= 0.6 * FAR.killM ? 'ok' : 'warn') : 'bad',
+    verdictText,
+  };
+}
+
+/* полёт: что в баках на моменте tau (tau — часы от «сейчас») */
+function fuelFar(tofH, launchH, tau, nowH) {
+  const ev = evalFar(tofH, launchH);
+  const delay = Math.max(0, launchH - nowH);
+  const flown = Math.max(0, Math.min(tofH, tau - delay));
+  const f1 = Math.max(0, Math.min(1, flown / 0.03));
+  const f2 = Math.max(0, Math.min(1, flown / (0.9 * tofH)));
+  const termStart = 0.95 * tofH;
+  const f3 = Math.max(0, Math.min(1, (flown - termStart) / Math.max(1e-6, tofH - termStart)));
+  const busTransfer = Math.max(0, ev.transfer - FAR.boosterDv);
+  const spentDv = busTransfer * f1 + ev.mid * f2 + ev.usable * f3;
+  const busKg = Math.max(0, FAR.busPropKg * (1 - spentDv / FAR.busDv));
+  const boosterKg = FAR.boosterPropKg * (1 - Math.max(0, Math.min(1, flown / 0.02)));
+  let phase;
+  if (tau < delay - 1e-9) phase = 'Ожидание пуска';
+  else if (flown <= 0.001) phase = 'Пуск';
+  else if (flown < 0.02) phase = 'Бустер';
+  else if (flown < termStart) phase = 'Средний участок';
+  else if (flown < tofH - 1e-9) phase = 'Конечный участок';
+  else phase = 'Встреча';
+  return { ev, delay, flown, busKg, boosterKg, spentDv, phase };
+}
+
+/* рекомендация: самый быстрый перехват с промахом ≤ 0,6 радиуса */
+let recCache = { now: null, rec: null };
+function recommendedFar(nowH) {
+  if (recCache.now === nowH) return recCache.rec;
+  let best = null;
+  for (let L = 0; L <= FAR.launchMax; L += 1) {
+    for (let t = FAR.tofMin; t <= FAR.tofMax; t += 1) {
+      const e = evalFar(t, nowH + L);
+      if (!e.feasible || e.miss > 0.6 * FAR.killM) continue;
+      const total = L + t;
+      if (!best || total < best.total) best = { L, tof: t, abs: nowH + L, total };
+    }
+  }
+  recCache = { now: nowH, rec: best };
+  return best;
+}
+
+function launchBounds(nowH, tofH) {
+  let lo = null, hi = null, rlo = null, rhi = null;
+  for (let L = 0; L <= FAR.launchMax; L += 0.5) {
+    const e = evalFar(tofH, nowH + L);
+    if (e.feasible) { if (lo === null) lo = L; hi = L; }
+    if (e.feasible && e.miss <= 0.6 * FAR.killM) { if (rlo === null) rlo = L; rhi = L; }
+  }
+  return { feasible: [lo, hi], low: [rlo, rhi] };
+}
+
+function tofBounds(launchH) {
+  let lo = null, hi = null, rlo = null, rhi = null;
+  for (let t = FAR.tofMin; t <= FAR.tofMax; t += 0.5) {
+    const e = evalFar(t, launchH);
+    if (e.feasible) { if (lo === null) lo = t; hi = t; }
+    if (e.feasible && e.miss <= 0.6 * FAR.killM) { if (rlo === null) rlo = t; rhi = t; }
+  }
+  return { feasible: [lo, hi], low: [rlo, rhi] };
+}
+
+const NEAR = {
+  range0Km: 52,
+  closingKmS: 3.2,
+  windowKm: [11.2, 34],
+  tgoMinS: 3.5,
+  pulse1Kg: 55,
+  pulse2Kg: 20,
+  killM: 15,
+  horizonS: 40,
+};
+
+function evalNear(tS) {
+  const clampT = Math.max(0, Math.min(NEAR.horizonS, tS));
+  const range = Math.max(0, NEAR.range0Km - NEAR.closingKmS * clampT);
+  const tgo = range / NEAR.closingKmS;
+  const tooFar = range > NEAR.windowKm[1];
+  const tooClose = range < NEAR.windowKm[0];
+  const feasible = !tooFar && !tooClose;
+  const windowT0 = (NEAR.range0Km - NEAR.windowKm[1]) / NEAR.closingKmS;
+  const windowT1 = (NEAR.range0Km - NEAR.windowKm[0]) / NEAR.closingKmS;
+  const reasons = [];
+  if (tooFar) {
+    reasons.push('Слишком рано: до встречи ' + fmt(tgo, 1) +
+      ' с, второй пульс израсходуется на подлёт — попадание маловероятно.');
+  }
+  if (tooClose) {
+    reasons.push('Слишком поздно: до встречи ' + fmt(tgo, 1) +
+      ' с, второму пульсу нужно ' + fmt(NEAR.tgoMinS, 1) + ' с на доворот.');
+  }
+  return {
+    t: clampT, range, tgo, feasible, tooFar, tooClose, windowT0, windowT1,
+    miss: feasible ? 6 : 45,
+    aspect: 18 + 0.45 * clampT,
+    g: 15,
+    pulse2: feasible ? '3 с · успевает' : (tooClose ? 'не успевает' : 'тратится на подлёт'),
+    reasons, verdict: feasible ? 'ok' : 'bad',
+    verdictText: feasible ? 'Окно пуска открыто' : 'Вне окна пуска',
+  };
+}
+
+function fuelNear(tS, tau) {
+  const ev = evalNear(tS);
+  const total = tS + ev.tgo;
+  const flight = Math.max(0, Math.min(1, (tau - tS) / Math.max(ev.tgo, 1e-6)));
+  const p1 = NEAR.pulse1Kg * (1 - Math.max(0, Math.min(1, flight / 0.25)));
+  const p2 = NEAR.pulse2Kg * (1 - Math.max(0, Math.min(1, (flight - 0.75) / 0.25)));
+  let phase;
+  if (tau < tS - 1e-9) phase = 'Ожидание пуска';
+  else if (flight < 0.25) phase = 'Первый пульс';
+  else if (flight < 0.75) phase = 'Средний участок';
+  else if (flight < 1 - 1e-9) phase = 'Второй пульс';
+  else phase = 'Встреча';
+  return { ev, total, flight, p1, p2, phase };
+}
+
+function flightUncertainty(tofH, frac, trackAgeMin, trackLost) {
+  const sigma = FAR.sigmaM(tofH);
+  return sigma * (0.55 + 0.6 * Math.max(0, Math.min(1, frac))) +
+    (trackLost ? 140 : trackAgeMin * 0.8);
+}
+/* ===== MODEL END ===== */
+
+/* ---------- помощники ---------- */
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const fmt = (n, d = 1) => n.toFixed(d).replace('.', ',');
+const f2 = n => fmt(n, 2);
+const pct = n => Math.round(n * 100) + ' %';
+const DEG = Math.PI / 180;
+
+const CH = { W: 480, H: 250, L: 46, R: 16, T: 16, B: 30 };
+const FCH = { ymax: 3.2 };
+const EPOCH_MS = Date.UTC(2100, 0, 1, 0, 0, 0);
+
+function fmtClock(hoursAbs) {
+  const d = new Date(EPOCH_MS + hoursAbs * 3600e3);
+  const p2 = n => String(n).padStart(2, '0');
+  return p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) + ' ' +
+    p2(d.getUTCDate()) + '-' + p2(d.getUTCMonth() + 1) + '-' + d.getUTCFullYear();
+}
+
+/* ---------- состояние ---------- */
+const state = {
+  scenario: 'far',
+  tofH: 40,
+  launchAbs: 0,
+  nowH: 0,
+  nearT: 9,
+  tau: 0,
+  playing: false,
+  trackAgeMin: 4,
+  trackLost: false,
+  missile: 'Дальний-2',
+  guidance: 'автономное',
+  fireMsg: '',
+};
+
+const MISSILES = {
+  far: ['Дальний-2', 'Дальний-3'],
+  near: ['Ближний-1', 'Перехватчик'],
+};
+const GUIDANCE = ['автономное', 'командное'];
+
+function launchDelay() { return Math.max(0, state.launchAbs - state.nowH); }
+function nearRec() { return evalNear(0).windowT0; }
+
+function totalTau() {
+  if (state.scenario === 'near') {
+    const ev = evalNear(state.nearT);
+    return state.nearT + ev.tgo;
+  }
+  return launchDelay() + state.tofH;
+}
+
+/* ---------- значения полей ---------- */
+function farFields(ev) {
+  return {
+    tof: fmt(ev.tofH, 1) + ' ч',
+    transfer: f2(ev.required) + ' / ' + f2(ev.totalDv) + ' км/с',
+    actual: f2(ev.actual) + ' км/с · ' + Math.round(ev.actualShare * 100) + ' % · ' + Math.round(ev.propLeft) + ' кг',
+    need: f2(ev.requirement) + ' км/с · ' + Math.round(ev.requirement / FAR.busDv * 100) + ' %',
+    window: f2(ev.usable) + ' км/с · ' + fmt(ev.tTerm, 1) + ' с',
+    ballast: f2(ev.ballast) + ' км/с · ' + Math.round(ev.ballast / FAR.busDv * FAR.busPropKg) + ' кг',
+    miss: Math.round(ev.miss) + ' м',
+    kill: FAR.killM + ' м',
+    risk: ev.missRisk,
+    counter: ev.counter,
+  };
+}
+function nearFields(ev) {
+  return {
+    moment: ev.t <= 0 ? 'сейчас' : 'через ' + fmt(ev.t, 1) + ' с',
+    range: fmt(ev.range, 1) + ' км',
+    tgo: fmt(ev.tgo, 1) + ' с',
+    window: fmt(ev.windowT0, 1) + '–' + fmt(ev.windowT1, 1) + ' с',
+    pulse1: '9 с · успевает',
+    pulse2: ev.pulse2,
+    aspect: Math.round(ev.aspect) + '°',
+    overload: Math.round(ev.g) + ' g',
+    missNear: Math.round(ev.miss) + ' м',
+    killNear: NEAR.killM + ' м',
+  };
+}
+function flightNow() {
+  const tof = state.tofH;
+  const delay = launchDelay();
+  const flown = clamp(state.tau - delay, 0, tof);
+  const uncertainty = flightUncertainty(tof, flown / tof, state.trackAgeMin, state.trackLost);
+  const warning = uncertainty > FAR.killM;
+  const fuel = fuelFar(tof, state.launchAbs, state.tau, state.nowH);
+  const mode = state.trackLost ? 'ИК · поиск' : (fuel.phase === 'Конечный участок' ? 'радар · конечный' : 'ИК · средний');
+  return {
+    tof, delay, flown, uncertainty, warning, fuel, mode,
+    reasons: warning ? ['Неопределённость ' + Math.round(uncertainty) + ' м больше радиуса поражения ' + FAR.killM + ' м.'] : [],
+    verdict: warning ? 'bad' : 'ok',
+    verdictText: warning ? 'Перехват под угрозой' : 'Ракета в норме',
+  };
+}
+function flightFields(f) {
+  return {
+    flown: fmt(f.flown, 1) + ' ч из ' + fmt(f.tof, 1),
+    fuel: Math.round(f.fuel.busKg) + ' кг',
+    remain: f2(Math.max(0, FAR.busDv - f.fuel.spentDv)) + ' км/с',
+    mode: f.mode,
+    uncertainty: Math.round(f.uncertainty) + ' м',
+    killF: FAR.killM + ' м',
+    track: state.trackLost ? 'потерян' : 'есть · ' + Math.round(state.trackAgeMin) + ' мин',
+    riskF: f.warning ? 'высокий' : 'низкий',
+  };
+}
+function applyFields(root, values) {
+  Object.entries(values).forEach(([k, v]) => {
+    $$('[data-f="' + k + '"]', root).forEach(el => { el.textContent = v; });
+  });
+}
+const row = (f, label) =>
+  '<div class="row"><span class="k">' + label + '</span><span class="v" data-f="' + f + '">—</span></div>';
+
+function farRows() {
+  return row('transfer', 'Перелёт и коррекции: нужно / есть') +
+    row('actual', 'Остаток в баке') +
+    row('need', 'Нужно на конечный участок') +
+    row('window', 'Можно сжечь в окне') +
+    row('ballast', 'Балласт (не сжечь)') +
+    row('miss', 'Ожидаемый промах') +
+    row('kill', 'Радиус поражения') +
+    row('risk', 'Риск промаха') +
+    row('counter', 'Подверженность перехвату');
+}
+function nearRows() {
+  return row('range', 'Дальность до цели') +
+    row('tgo', 'Время до встречи') +
+    row('window', 'Окно пуска') +
+    row('pulse1', 'Первый пульс') +
+    row('pulse2', 'Второй пульс') +
+    row('aspect', 'Ракурс') +
+    row('overload', 'Перегрузка') +
+    row('missNear', 'Ожидаемый промах') +
+    row('killNear', 'Радиус поражения');
+}
+function flightRows() {
+  return row('flown', 'Прошло') +
+    row('fuel', 'Остаток ББ') +
+    row('remain', 'Остаток Δv') +
+    row('mode', 'Режим ГСН') +
+    row('uncertainty', 'Неопределённость') +
+    row('killF', 'Радиус поражения') +
+    row('track', 'Трек') +
+    row('riskF', 'Риск');
+}
+
+function targetLine() {
+  if (state.scenario === 'flight') return 'ракета «Дальний-2» · цель: фрегат «Ясень» · 0,10 а.е.';
+  if (state.scenario === 'near') {
+    const ev = evalNear(state.nearT);
+    return 'цель: фрегат «Ясень» · ' + fmt(ev.range, 1) + ' км · сближение 3,2 км/с · трек 2 с';
+  }
+  return 'цель: фрегат «Ясень» · 0,10 а.е. · сближение 3,1 км/с · трек 4 мин';
+}
+
+/* ---------- таймлайн ---------- */
+function timelineHTML() {
+  const total = totalTau();
+  const unit = state.scenario === 'near' ? 'с' : 'ч';
+  const step = state.scenario === 'near' ? 0.1 : 0.05;
+  const tanks = state.scenario === 'near'
+    ? [['Пульс 1', 'p1', NEAR.pulse1Kg], ['Пульс 2', 'p2', NEAR.pulse2Kg]]
+    : [['Бустер', 'boost', FAR.boosterPropKg], ['Боевой блок', 'bus', FAR.busPropKg]];
+  return '<div class="timeline">' +
+    '<button id="play" class="play" title="проиграть полёт">▶</button>' +
+    '<div class="tl-main">' +
+      '<div class="tl-head"><span id="tl-phase">—</span><span id="tl-time">0 / ' + fmt(total, 1) + ' ' + unit + '</span></div>' +
+      '<input id="tau" type="range" min="0" max="' + total + '" step="' + step + '" value="' + state.tau + '">' +
+    '</div>' +
+    '<div class="tanks">' + tanks.map(([label, id, max]) =>
+      '<div class="tank ' + id + '"><span>' + label + '</span><b id="tk-' + id + '">' + max + ' кг</b>' +
+      '<i class="tbar"><span id="tkb-' + id + '"></span></i></div>').join('') +
+    '</div></div>';
+}
+
+function setTank(id, kg, max) {
+  const v = $('#tk-' + id);
+  const bar = $('#tkb-' + id);
+  if (v) v.textContent = Math.max(0, Math.round(kg)) + ' кг';
+  if (bar) bar.style.width = clamp(kg / max * 100, 0, 100) + '%';
+}
+function setPlayBtn() {
+  const b = $('#play');
+  if (!b) return;
+  b.textContent = state.playing ? '⏸' : '▶';
+  b.title = state.playing ? 'пауза' : 'проиграть полёт';
+}
+function paintTimeline() {
+  const p = $('#panel');
+  const total = totalTau();
+  const tau = clamp(state.tau, 0, total);
+  const unit = state.scenario === 'near' ? ' с' : ' ч';
+  const input = $('#tau', p);
+  if (input) {
+    input.max = total;
+    input.step = state.scenario === 'near' ? 0.1 : 0.05;
+    input.value = tau;
+  }
+  const tEl = $('#tl-time', p);
+  if (tEl) tEl.textContent = fmt(tau, 1) + unit + ' / ' + fmt(total, 1) + unit;
+  let phase = '—';
+  if (state.scenario === 'near') {
+    const f = fuelNear(state.nearT, tau);
+    phase = f.phase;
+    setTank('p1', f.p1, NEAR.pulse1Kg);
+    setTank('p2', f.p2, NEAR.pulse2Kg);
+  } else {
+    const f = fuelFar(state.tofH, state.launchAbs, tau, state.nowH);
+    phase = f.phase;
+    setTank('boost', f.boosterKg, FAR.boosterPropKg);
+    setTank('bus', f.busKg, FAR.busPropKg);
+  }
+  const ph = $('#tl-phase', p);
+  if (ph) ph.textContent = phase;
+  setPlayBtn();
+}
+
+/* ---------- блок пуска ---------- */
+function planBlock() {
+  const near = state.scenario === 'near';
+  const label = near ? 'Момент пуска' : 'Время пуска';
+  const max = near ? NEAR.horizonS : FAR.launchMax;
+  const step = near ? 0.5 : 0.5;
+  const value = near ? state.nearT : launchDelay();
+  const unit = near ? ' с' : ' ч';
+  const options = MISSILES[near ? 'near' : 'far'].map(m =>
+    '<option value="' + m + '"' + (m === state.missile ? ' selected' : '') + '>' + m + '</option>').join('');
+  const gopts = GUIDANCE.map(g =>
+    '<option value="' + g + '"' + (g === state.guidance ? ' selected' : '') + '>' + g + '</option>').join('');
+  return '<div class="planblock">' +
+    '<div class="pb-launch">' +
+      '<div class="lb-head"><span>' + label + '</span><b data-f="launchTxt">—</b>' +
+        '<span class="clock" data-f="clock">—</span>' +
+        (near ? '' : '<button id="clockPlus" class="mini" title="промотать время">+6 ч</button>') +
+      '</div>' +
+      '<input id="s-launch" type="range" min="0" max="' + max + '" step="' + step + '" value="' + value + '">' +
+      '<div class="lb-foot"><span>сейчас</span><span>через ' + max + unit + '</span></div>' +
+      (near ? '' :
+        '<div class="lb-tof"><span>Время сближения</span><b data-f="tof">' + fmt(state.tofH, 1) + ' ч</b></div>' +
+        '<input id="s-tof" type="range" min="8" max="160" step="0.5" value="' + state.tofH + '">') +
+      '<div class="recline"><span data-f="rec">рекомендация: —</span><button id="takeRec" class="mini">взять</button></div>' +
+    '</div>' +
+    '<div class="pb-fire">' +
+      '<label>Ракета <select id="missile">' + options + '</select></label>' +
+      '<label>Наведение <select id="guidance">' + gopts + '</select></label>' +
+      '<button id="fire">ПУСК</button>' +
+      '<div class="firemsg" data-f="fireMsg"></div>' +
+    '</div>' +
+  '</div>';
+}
+
+function paintLaunch() {
+  const p = $('#panel');
+  const slider = $('#s-launch', p);
+  if (!slider) return;
+  const near = state.scenario === 'near';
+  const txt = $('[data-f="launchTxt"]', p);
+  const clock = $('[data-f="clock"]', p);
+  const recEl = $('[data-f="rec"]', p);
+  if (near) {
+    slider.value = state.nearT;
+    if (txt) txt.textContent = state.nearT <= 0 ? 'сейчас' : 'через ' + fmt(state.nearT, 1) + ' с';
+    if (clock) clock.textContent = 'сейчас ' + fmtClock(state.nowH) + ' · пуск ' + fmtClock(state.nowH + state.nearT / 3600);
+    if (recEl) recEl.textContent = 'рекомендация: через ' + fmt(nearRec(), 1) + ' с';
+    return;
+  }
+  const delay = launchDelay();
+  slider.value = delay;
+  if (txt) txt.textContent = delay <= 0 ? 'сейчас' : 'через ' + fmt(delay, 1) + ' ч';
+  if (clock) clock.textContent = 'сейчас ' + fmtClock(state.nowH) + ' · пуск ' + fmtClock(state.launchAbs);
+  const rec = recommendedFar(state.nowH);
+  if (recEl) {
+    recEl.textContent = rec
+      ? 'рекомендация: пуск ' + (rec.L <= 0 ? 'сейчас' : 'через ' + fmt(rec.L, 1) + ' ч') +
+        ', сближение ' + fmt(rec.tof, 1) + ' ч'
+      : 'рекомендации нет: низкого риска не выходит';
+  }
+}
+
+function paintFire() {
+  const p = $('#panel');
+  const msg = $('[data-f="fireMsg"]', p);
+  if (msg) msg.textContent = state.fireMsg;
+  const opts = MISSILES[state.scenario === 'near' ? 'near' : 'far'];
+  if (!opts.includes(state.missile)) state.missile = opts[0];
+  const m = $('#missile', p);
+  if (m) m.value = state.missile;
+  const g = $('#guidance', p);
+  if (g) g.value = state.guidance;
+}
+
+/* ---------- графики ---------- */
+function fchX(t) { return CH.L + (t - FAR.tofMin) / (FAR.tofMax - FAR.tofMin) * (CH.W - CH.L - CH.R); }
+function fchY(v) { return CH.T + (1 - clamp(v / FCH.ymax, 0, 1)) * (CH.H - CH.T - CH.B); }
+
+function chartFarStatic() {
+  const rows = [];
+  for (let t = FAR.tofMin; t <= FAR.tofMax; t += 2) rows.push({ t, e: evalFar(t, state.launchAbs) });
+  let lo = null, hi = null;
+  for (let t = FAR.tofMin; t <= FAR.tofMax; t += 0.5) {
+    const e = evalFar(t, state.launchAbs);
+    if (e.feasible && e.miss <= 0.6 * FAR.killM) { if (lo === null) lo = t; hi = t; }
+  }
+  const xt = [8, 40, 80, 120, 160];
+  const yt = [0, 1, 2, 3];
+  let grid = '';
+  xt.forEach(t => {
+    grid += '<line x1="' + fchX(t) + '" y1="' + CH.T + '" x2="' + fchX(t) + '" y2="' + (CH.H - CH.B) + '" stroke="#16222f"/>';
+    grid += '<text x="' + fchX(t) + '" y="' + (CH.H - CH.B + 14) + '" fill="#6c7f93" font-size="11" text-anchor="middle">' + t + '</text>';
+  });
+  yt.forEach(v => {
+    grid += '<line x1="' + CH.L + '" y1="' + fchY(v) + '" x2="' + (CH.W - CH.R) + '" y2="' + fchY(v) + '" stroke="#16222f"/>';
+    grid += '<text x="' + (CH.L - 8) + '" y="' + (fchY(v) + 4) + '" fill="#6c7f93" font-size="11" text-anchor="end">' + v + '</text>';
+  });
+  const band = lo !== null
+    ? '<rect x="' + fchX(lo) + '" y="' + CH.T + '" width="' + (fchX(hi) - fchX(lo)) + '" height="' + (CH.H - CH.T - CH.B) + '" fill="rgba(84,208,127,.10)"/>'
+    : '';
+  const line = key => rows.map(r => fchX(r.t) + ',' + fchY(r.e[key])).join(' ');
+  const rec = recommendedFar(state.nowH);
+  const star = rec ? (() => {
+    const e = evalFar(rec.tof, rec.abs);
+    return '<circle cx="' + fchX(rec.tof) + '" cy="' + fchY(e.actual) + '" r="5" fill="none" stroke="#eaf7ff" stroke-width="1.5"/>' +
+      '<circle cx="' + fchX(rec.tof) + '" cy="' + fchY(e.actual) + '" r="2" fill="#eaf7ff"/>';
+  })() : '';
+  return '<rect x="' + CH.L + '" y="' + CH.T + '" width="' + (CH.W - CH.L - CH.R) + '" height="' + (CH.H - CH.T - CH.B) + '" fill="#0a1119"/>' +
+    band + grid +
+    '<polyline points="' + line('actual') + '" fill="none" stroke="#4cc2ff" stroke-width="1.8"/>' +
+    '<polyline points="' + line('usable') + '" fill="none" stroke="#54d07f" stroke-width="1.8"/>' +
+    '<polyline points="' + line('requirement') + '" fill="none" stroke="#f0b23a" stroke-width="1.8" stroke-dasharray="5 5"/>' +
+    star +
+    '<text x="' + (CH.L - 34) + '" y="' + (CH.T + (CH.H - CH.T - CH.B) / 2) + '" fill="#6c7f93" font-size="11" text-anchor="middle" transform="rotate(-90 ' + (CH.L - 34) + ' ' + (CH.T + (CH.H - CH.T - CH.B) / 2) + ')">Δv, км/с</text>' +
+    '<text x="' + (CH.L + (CH.W - CH.L - CH.R) / 2) + '" y="' + (CH.H - 4) + '" fill="#6c7f93" font-size="11" text-anchor="middle">время сближения, ч</text>' +
+    '<g id="cross"></g>';
+}
+
+function updateCrossFar(ev) {
+  const g = document.getElementById('cross');
+  if (!g) return;
+  const x = fchX(ev.tofH);
+  g.innerHTML =
+    '<line x1="' + x + '" y1="' + CH.T + '" x2="' + x + '" y2="' + (CH.H - CH.B) + '" stroke="#eaf7ff" stroke-opacity=".4" stroke-dasharray="3 4"/>' +
+    '<circle cx="' + x + '" cy="' + fchY(ev.actual) + '" r="4" fill="#4cc2ff"/>' +
+    '<circle cx="' + x + '" cy="' + fchY(ev.usable) + '" r="4" fill="#54d07f"/>' +
+    '<circle cx="' + x + '" cy="' + fchY(ev.requirement) + '" r="4" fill="#f0b23a"/>';
+}
+
+function nX(t) { return CH.L + clamp(t / NEAR.horizonS, 0, 1) * (CH.W - CH.L - CH.R); }
+function nY(r) { return CH.T + (1 - clamp(r / NEAR.range0Km, 0, 1)) * (CH.H - CH.T - CH.B); }
+
+function chartNearStatic() {
+  const tLo = (NEAR.range0Km - NEAR.windowKm[1]) / NEAR.closingKmS;
+  const tHi = (NEAR.range0Km - NEAR.windowKm[0]) / NEAR.closingKmS;
+  let grid = '';
+  [0, 10, 20, 30, 40].forEach(t => {
+    grid += '<line x1="' + nX(t) + '" y1="' + CH.T + '" x2="' + nX(t) + '" y2="' + (CH.H - CH.B) + '" stroke="#16222f"/>';
+    grid += '<text x="' + nX(t) + '" y="' + (CH.H - CH.B + 14) + '" fill="#6c7f93" font-size="11" text-anchor="middle">' + t + '</text>';
+  });
+  [0, 10, 20, 30, 40, 50].forEach(r => {
+    grid += '<line x1="' + CH.L + '" y1="' + nY(r) + '" x2="' + (CH.W - CH.R) + '" y2="' + nY(r) + '" stroke="#16222f"/>';
+    grid += '<text x="' + (CH.L - 8) + '" y="' + (nY(r) + 4) + '" fill="#6c7f93" font-size="11" text-anchor="end">' + r + '</text>';
+  });
+  const pts = [];
+  for (let t = 0; t <= NEAR.horizonS; t += 0.5) {
+    const r = NEAR.range0Km - NEAR.closingKmS * t;
+    if (r < 0) break;
+    pts.push(nX(t) + ',' + nY(r));
+  }
+  const bandX = nX(tLo), bandW = nX(tHi) - nX(tLo);
+  return '<rect x="' + CH.L + '" y="' + CH.T + '" width="' + (CH.W - CH.L - CH.R) + '" height="' + (CH.H - CH.T - CH.B) + '" fill="#0a1119"/>' +
+    '<rect x="' + bandX + '" y="' + CH.T + '" width="' + bandW + '" height="' + (CH.H - CH.T - CH.B) + '" fill="rgba(84,208,127,.12)"/>' +
+    '<line x1="' + bandX + '" y1="' + CH.T + '" x2="' + bandX + '" y2="' + (CH.H - CH.B) + '" stroke="#54d07f" stroke-dasharray="3 4"/>' +
+    '<line x1="' + (bandX + bandW) + '" y1="' + CH.T + '" x2="' + (bandX + bandW) + '" y2="' + (CH.H - CH.B) + '" stroke="#54d07f" stroke-dasharray="3 4"/>' +
+    grid +
+    '<polyline points="' + pts.join(' ') + '" fill="none" stroke="#4cc2ff" stroke-width="2"/>' +
+    '<text x="' + (bandX + bandW / 2) + '" y="' + (CH.T + 14) + '" fill="#54d07f" font-size="11" text-anchor="middle">окно пуска</text>' +
+    '<text x="' + (CH.L - 34) + '" y="' + (CH.T + (CH.H - CH.T - CH.B) / 2) + '" fill="#6c7f93" font-size="11" text-anchor="middle" transform="rotate(-90 ' + (CH.L - 34) + ' ' + (CH.T + (CH.H - CH.T - CH.B) / 2) + ')">дальность, км</text>' +
+    '<text x="' + (CH.L + (CH.W - CH.L - CH.R) / 2) + '" y="' + (CH.H - 4) + '" fill="#6c7f93" font-size="11" text-anchor="middle">момент пуска, с</text>' +
+    '<g id="crossn"></g>';
+}
+
+function updateCrossNear(ev) {
+  const g = document.getElementById('crossn');
+  if (!g) return;
+  const x = nX(ev.t);
+  g.innerHTML = '<line x1="' + x + '" y1="' + CH.T + '" x2="' + x + '" y2="' + (CH.H - CH.B) + '" stroke="#eaf7ff" stroke-opacity=".4" stroke-dasharray="3 4"/>' +
+    '<circle cx="' + x + '" cy="' + nY(ev.range) + '" r="4" fill="#4cc2ff"/>';
+}
+
+function flightGeom(f) {
+  let maxU = 0;
+  for (let i = 0; i <= 40; i++) maxU = Math.max(maxU, flightUncertainty(f.tof, i / 40, state.trackAgeMin, state.trackLost));
+  const ymax = Math.max(40, Math.ceil((maxU + 8) / 20) * 20);
+  return {
+    ymax,
+    x: frac => CH.L + clamp(frac, 0, 1) * (CH.W - CH.L - CH.R),
+    y: u => CH.T + (1 - clamp(u / ymax, 0, 1)) * (CH.H - CH.T - CH.B),
+  };
+}
+
+function chartFlightStatic(f) {
+  const g = flightGeom(f);
+  let grid = '';
+  [0, 0.25, 0.5, 0.75, 1].forEach(frac => {
+    grid += '<line x1="' + g.x(frac) + '" y1="' + CH.T + '" x2="' + g.x(frac) + '" y2="' + (CH.H - CH.B) + '" stroke="#16222f"/>';
+    grid += '<text x="' + g.x(frac) + '" y="' + (CH.H - CH.B + 14) + '" fill="#6c7f93" font-size="11" text-anchor="middle">' + Math.round(frac * f.tof) + '</text>';
+  });
+  [0, g.ymax / 2, g.ymax].forEach(u => {
+    grid += '<line x1="' + CH.L + '" y1="' + g.y(u) + '" x2="' + (CH.W - CH.R) + '" y2="' + g.y(u) + '" stroke="#16222f"/>';
+    grid += '<text x="' + (CH.L - 8) + '" y="' + (g.y(u) + 4) + '" fill="#6c7f93" font-size="11" text-anchor="end">' + Math.round(u) + '</text>';
+  });
+  const pts = [];
+  for (let i = 0; i <= 40; i++) {
+    const frac = i / 40;
+    pts.push(g.x(frac) + ',' + g.y(flightUncertainty(f.tof, frac, state.trackAgeMin, state.trackLost)));
+  }
+  return '<rect x="' + CH.L + '" y="' + CH.T + '" width="' + (CH.W - CH.L - CH.R) + '" height="' + (CH.H - CH.T - CH.B) + '" fill="#0a1119"/>' +
+    grid +
+    '<polyline points="' + pts.join(' ') + '" fill="none" stroke="' + (f.warning ? '#ef5a67' : '#4cc2ff') + '" stroke-width="2"/>' +
+    '<line x1="' + CH.L + '" y1="' + g.y(FAR.killM) + '" x2="' + (CH.W - CH.R) + '" y2="' + g.y(FAR.killM) + '" stroke="#f0b23a" stroke-dasharray="4 5"/>' +
+    '<text x="' + (CH.W - CH.R - 4) + '" y="' + (g.y(FAR.killM) - 6) + '" fill="#f0b23a" font-size="10.5" text-anchor="end">радиус поражения ' + FAR.killM + ' м</text>' +
+    '<text x="' + (CH.L - 34) + '" y="' + (CH.T + (CH.H - CH.T - CH.B) / 2) + '" fill="#6c7f93" font-size="11" text-anchor="middle" transform="rotate(-90 ' + (CH.L - 34) + ' ' + (CH.T + (CH.H - CH.T - CH.B) / 2) + ')">неопределённость, м</text>' +
+    '<text x="' + (CH.L + (CH.W - CH.L - CH.R) / 2) + '" y="' + (CH.H - 4) + '" fill="#6c7f93" font-size="11" text-anchor="middle">время полёта, ч</text>' +
+    '<g id="crossf"></g>';
+}
+
+function updateCrossFlight(f) {
+  const g = document.getElementById('crossf');
+  if (!g) return;
+  const geom = flightGeom(f);
+  const x = geom.x(f.flown / f.tof), y = geom.y(f.uncertainty);
+  g.innerHTML = '<line x1="' + x + '" y1="' + CH.T + '" x2="' + x + '" y2="' + (CH.H - CH.B) + '" stroke="#eaf7ff" stroke-opacity=".4" stroke-dasharray="3 4"/>' +
+    '<circle cx="' + x + '" cy="' + y + '" r="5" fill="none" stroke="#eaf7ff" stroke-width="2"/>' +
+    '<circle cx="' + x + '" cy="' + y + '" r="2" fill="#eaf7ff"/>';
+}
+
+/* ---------- панель: дальняя ---------- */
+function farPanel() {
+  return '<div class="pc-grid">' +
+    '<div class="chartbox">' +
+      '<div class="chart-cap">Запас Δv на конечном участке <span>· тяните точку по времени</span>' +
+        '<span class="ck"><i class="ka"></i>остаток</span>' +
+        '<span class="ck"><i class="ku"></i>можно сжечь</span>' +
+        '<span class="ck"><i class="kr"></i>нужно</span></div>' +
+      '<svg id="chart-far" viewBox="0 0 480 250" class="chart">' + chartFarStatic() + '</svg>' +
+      '<div class="fuel" style="margin-top:7px">' +
+        '<div class="fuel-title">Δv боевого блока — 3,20 км/с</div>' +
+        '<div class="fuelbar">' +
+          '<i class="seg used" data-bar="used"></i>' +
+          '<i class="seg usable" data-bar="usable"></i>' +
+          '<i class="seg ballast" data-bar="ballast"></i>' +
+          '<i class="reqmark" id="reqmark"></i>' +
+        '</div>' +
+        '<div class="fuel-legend"><span class="lg used">потрачено</span><span class="lg usable">сожжём на конечном</span><span class="lg ballast">балласт</span><span class="lg req">нужно на конечный</span></div>' +
+      '</div>' +
+    '</div>' +
+    '<aside class="readout">' +
+      '<div data-verdict class="verdict"></div>' +
+      '<div class="rows">' + farRows() + '</div>' +
+      '<div class="footnote">Резерв — это остаток, а не отдельная ёмкость: он следует из времени и пуска. Балласт — топливо, которое не успевает сгореть в окне.</div>' +
+    '</aside>' +
+  '</div>';
+}
+
+/* ---------- панель: ближняя ---------- */
+function nearPanel() {
+  return '<div class="pc-grid">' +
+    '<div class="chartbox">' +
+      '<div class="chart-cap">Окно пуска <span>· зелёная полоса — геометрия, при которой попадание возможно</span></div>' +
+      '<svg id="chart-near" viewBox="0 0 480 250" class="chart">' + chartNearStatic() + '</svg>' +
+    '</div>' +
+    '<aside class="readout">' +
+      '<div data-verdict class="verdict"></div>' +
+      '<div class="rows">' + nearRows() + '</div>' +
+      '<div class="footnote">Резерва-ползунка нет: второй пульс фиксирован конструкцией, выбор — момент пуска.</div>' +
+    '</aside>' +
+  '</div>';
+}
+
+/* ---------- панель: в полёте ---------- */
+function flightPanel() {
+  const f = flightNow();
+  return '<div class="pc-grid">' +
+    '<div class="chartbox">' +
+      '<div class="chart-cap">Неопределённость трека <span>· пунктир — радиус поражения</span></div>' +
+      '<svg id="chart-flight" viewBox="0 0 480 250" class="chart">' + chartFlightStatic(f) + '</svg>' +
+    '</div>' +
+    '<aside class="readout">' +
+      '<div data-verdict class="verdict"></div>' +
+      '<div class="rows">' + flightRows() + '</div>' +
+      '<div class="btns"><button id="b-lost">Потерять трек</button><button id="b-refresh">Обновить трек</button></div>' +
+      '<div class="footnote">Трек обновляется квантом сенсоров; без обновлений эллипс растёт (тикет 05).</div>' +
+    '</aside>' +
+  '</div>';
+}
+
+function variantHTML() {
+  if (state.scenario === 'near') return nearPanel();
+  if (state.scenario === 'flight') return flightPanel();
+  return farPanel();
+}
+
+function panelShell() {
+  const flight = state.scenario === 'flight';
+  return '<div class="pc-head"><div class="pc-title">БОРТКОМПЬЮТЕР · ВЫБОР ТРАЕКТОРИИ</div>' +
+    '<div class="pc-sub">' + targetLine() + '</div></div>' +
+    timelineHTML() +
+    (flight ? '' : planBlock()) +
+    '<div id="variant"></div>';
+}
+
+/* ---------- отрисовка значений ---------- */
+function paintVerdict(root, ev, isFar) {
+  const el = root.querySelector('[data-verdict]');
+  if (!el) return;
+  el.className = 'verdict ' + ev.verdict;
+  let why;
+  if (!ev.feasible) why = ev.reasons.join(' ');
+  else if (isFar) why = ev.miss <= 0.6 * FAR.killM ? 'Топливо в окне покрывает конечный участок.' : 'Промах близок к радиусу: план на грани.';
+  else why = 'Геометрия пуска в окне.';
+  el.innerHTML = '<b>' + ev.verdictText + '</b><span>' + why + '</span>';
+}
+function paintVerdictFlight(root, f) {
+  const el = root.querySelector('[data-verdict]');
+  if (!el) return;
+  el.className = 'verdict ' + f.verdict;
+  el.innerHTML = '<b>' + f.verdictText + '</b><span>' + (f.warning ? f.reasons.join(' ') : 'Трек свежий, неопределённость в пределах радиуса.') + '</span>';
+}
+
+function updateBusBar(root, ev) {
+  const used = root.querySelector('[data-bar="used"]');
+  if (!used) return;
+  used.style.width = clamp(ev.spent / FAR.busDv * 100, 0, 100) + '%';
+  root.querySelector('[data-bar="usable"]').style.width = clamp(ev.usable / FAR.busDv * 100, 0, 100) + '%';
+  root.querySelector('[data-bar="ballast"]').style.width = clamp(ev.ballast / FAR.busDv * 100, 0, 100) + '%';
+  const mark = root.querySelector('#reqmark');
+  if (mark) {
+    const need = (ev.spent + ev.requirement) / FAR.busDv * 100;
+    mark.style.left = clamp(need, 0, 100) + '%';
+    mark.classList.toggle('bad', need > 100 || ev.usable < ev.requirement);
+  }
+}
+
+function syncSlider(id, value) {
+  const el = $('#' + id);
+  if (el) el.value = value;
+}
+
+function paint() {
+  const p = $('#panel');
+  if (state.scenario === 'flight') {
+    paintFlight();
+    return;
+  }
+  if (state.scenario === 'far') {
+    const ev = evalFar(state.tofH, state.launchAbs);
+    applyFields(p, farFields(ev));
+    paintVerdict(p, ev, true);
+    updateCrossFar(ev);
+    updateBusBar(p, ev);
+    syncSlider('s-tof', state.tofH);
+    paintTimeline(); paintLaunch(); paintFire();
+  } else {
+    const ev = evalNear(state.nearT);
+    applyFields(p, nearFields(ev));
+    paintVerdict(p, ev, false);
+    updateCrossNear(ev);
+    syncSlider('s-launch', state.nearT);
+    paintTimeline(); paintLaunch(); paintFire();
+  }
+}
+
+function paintFlight() {
+  const p = $('#panel');
+  const f = flightNow();
+  applyFields(p, flightFields(f));
+  paintVerdictFlight(p, f);
+  updateCrossFlight(f);
+  paintTimeline();
+}
+
+/* ---------- карта ---------- */
+const FAR_ORB = {
+  ship: { p0: { x: -100, y: 380 }, c: { x: 650, y: 120 }, p1: { x: 1540, y: 300 } },
+  target: { p0: { x: -100, y: 260 }, c: { x: 760, y: 10 }, p1: { x: 1540, y: 240 } },
+  planet: { p0: { x: -100, y: 440 }, c: { x: 720, y: 320 }, p1: { x: 1540, y: 470 } },
+};
+const NEAR_SCENE = { cx: 720, cy: 270, planetR: 95, shipR: 210, targetR: 280, shipA: -150 * DEG, tgtA0: -25 * DEG, tgtA1: -22 * DEG };
+
+function qp(c, s) {
+  const m = 1 - s;
+  return {
+    x: m * m * c.p0.x + 2 * m * s * c.c.x + s * s * c.p1.x,
+    y: m * m * c.p0.y + 2 * m * s * c.c.y + s * s * c.p1.y,
+  };
+}
+function qpath(c) { return 'M ' + c.p0.x + ' ' + c.p0.y + ' Q ' + c.c.x + ' ' + c.c.y + ' ' + c.p1.x + ' ' + c.p1.y; }
+function polar(cx, cy, r, a) { return { x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) }; }
+function quadAt(p0, c, p1, t) {
+  const m = 1 - t;
+  return { x: m * m * p0.x + 2 * m * t * c.x + t * t * p1.x, y: m * m * p0.y + 2 * m * t * c.y + t * t * p1.y };
+}
+function sampleQuad(p0, c, p1, n) {
+  const out = [];
+  for (let i = 0; i <= n; i++) out.push(quadAt(p0, c, p1, i / n));
+  return out;
+}
+function ptsStr(pts) { return pts.map(p => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' '); }
+function txt(x, y, s, fill, size = 12, anchor = 'start') {
+  return '<text x="' + x + '" y="' + y + '" fill="' + fill + '" font-size="' + size + '" text-anchor="' + anchor + '">' + s + '</text>';
+}
+const shipIcon = '<path d="M 14 0 L -10 9 L -4 0 L -10 -9 Z" fill="#4cc2ff" stroke="#0b1a26" stroke-width="1"/>';
+const targetIcon = '<path d="M 0 -10 L 10 0 L 0 10 L -10 0 Z" fill="none" stroke="#f0b23a" stroke-width="2"/><circle r="2.5" fill="#f0b23a"/>';
+
+/* время → положение на орбите (схема, не в масштабе) */
+function sShip(t) { return 0.18 + 0.05 * (t / 400); }
+function sTgt(t) { return 0.62 + 0.25 * (t / 400); }
+
+function farGeom() {
+  const now = state.nowH;
+  const delay = launchDelay();
+  const launchAbs = state.launchAbs;
+  const interceptAbs = launchAbs + state.tofH;
+  const launch = qp(FAR_ORB.ship, sShip(launchAbs));
+  const intercept = qp(FAR_ORB.target, sTgt(interceptAbs));
+  const ctrl = {
+    x: (launch.x + intercept.x) / 2 - 20,
+    y: Math.min(launch.y, intercept.y) - 40 - 60 * (state.tofH / 160),
+  };
+  return { now, delay, launchAbs, interceptAbs, launch, intercept, ctrl, tof: state.tofH };
+}
+
+function mapFar() {
+  const g = farGeom();
+  const planet = qp(FAR_ORB.planet, 0.35);
+  return '<svg viewBox="0 0 1440 440" preserveAspectRatio="xMidYMid meet">' +
+    '<defs>' +
+      '<pattern id="grid" width="50" height="50" patternUnits="userSpaceOnUse"><path d="M50 0H0V50" fill="none" stroke="#101c28" stroke-width="1"/></pattern>' +
+      '<radialGradient id="sunGrad" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#fff3c4"/><stop offset="55%" stop-color="#f0b23a"/><stop offset="100%" stop-color="#c56b1e"/></radialGradient>' +
+      '<radialGradient id="planetGrad" cx="35%" cy="30%" r="80%"><stop offset="0%" stop-color="#8a6a52"/><stop offset="60%" stop-color="#4a3426"/><stop offset="100%" stop-color="#1a120c"/></radialGradient>' +
+    '</defs>' +
+    '<rect width="1440" height="440" fill="#060b11"/>' +
+    '<rect width="1440" height="440" fill="url(#grid)" opacity=".65"/>' +
+    '<circle cx="80" cy="250" r="44" fill="#f0b23a" opacity=".10"/>' +
+    '<circle cx="80" cy="250" r="26" fill="url(#sunGrad)"/>' +
+    txt(80, 212, 'Солнце', '#8a7a5a', 11, 'middle') +
+    '<path d="' + qpath(FAR_ORB.planet) + '" fill="none" stroke="#334d66" stroke-dasharray="5 9"/>' +
+    '<path d="' + qpath(FAR_ORB.ship) + '" fill="none" stroke="#2b4560" stroke-dasharray="5 9"/>' +
+    '<path d="' + qpath(FAR_ORB.target) + '" fill="none" stroke="#2b4560" stroke-dasharray="5 9"/>' +
+    txt(250, 168, 'орбита корабля', '#3f5266', 11) +
+    txt(900, 36, 'орбита цели', '#3f5266', 11) +
+    '<circle cx="' + planet.x + '" cy="' + planet.y + '" r="22" fill="url(#planetGrad)" stroke="#5a4a3a"/>' +
+    txt(planet.x, planet.y + 40, 'Марс', '#8a7a5a', 11, 'middle') +
+    '<path d="M ' + g.launch.x + ' ' + g.launch.y + ' Q ' + g.ctrl.x + ' ' + g.ctrl.y + ' ' + g.intercept.x + ' ' + g.intercept.y + '" fill="none" stroke="#3b6f8f" stroke-dasharray="6 6" opacity=".8"/>' +
+    txt((g.launch.x + g.intercept.x) / 2 - 60, (g.launch.y + g.intercept.y) / 2 - 46, 'перелёт по Ламберту', '#4c6075', 11) +
+    '<circle cx="' + g.intercept.x + '" cy="' + g.intercept.y + '" r="7" fill="none" stroke="#f0b23a" stroke-dasharray="3 3" opacity=".8"/>' +
+    txt(g.intercept.x + 12, g.intercept.y + 26, 'точка встречи', '#7a6a4a', 11) +
+    '<circle id="unc" cx="' + g.intercept.x + '" cy="' + g.intercept.y + '" r="20" fill="none" stroke="#54d07f" stroke-dasharray="3 5" opacity=".45"/>' +
+    '<polyline id="trail" fill="none" stroke="#4cc2ff" stroke-width="2" points=""/>' +
+    '<g id="ship">' + shipIcon + txt(0, 26, 'свой корабль', '#9be7ff', 12, 'middle') + '</g>' +
+    '<g id="target">' + targetIcon + txt(0, -18, 'цель · фрегат «Ясень»', '#f0b23a', 12, 'middle') + '</g>' +
+    '<g id="missile"><circle r="4" fill="#9be7ff"/><circle r="9" fill="none" stroke="#4cc2ff" stroke-opacity=".35"/></g>' +
+    txt(24, 56, 'ТАКТИЧЕСКИЙ ЭКРАН · СХЕМА', '#3f5266', 11) +
+    txt(24, 426, 'гелиоцентрическая СО · схема · не в масштабе', '#4c6075', 11) +
+    '<line x1="24" y1="406" x2="124" y2="406" stroke="#4c6075"/>' +
+    txt(24, 400, '10⁶ км', '#4c6075', 10) +
+  '</svg>';
+}
+
+function nearGeom() {
+  const ev = evalNear(state.nearT);
+  const total = state.nearT + ev.tgo;
+  const shipAtLaunch = NEAR_SCENE.shipA + 0.01 * (state.nearT / Math.max(total, 1e-6));
+  const launch = polar(NEAR_SCENE.cx, NEAR_SCENE.cy, NEAR_SCENE.shipR, shipAtLaunch);
+  const intercept = polar(NEAR_SCENE.cx, NEAR_SCENE.cy, NEAR_SCENE.targetR, NEAR_SCENE.tgtA1);
+  const ctrl = { x: (launch.x + intercept.x) / 2, y: Math.min(launch.y, intercept.y) - 50 };
+  return { ev, total, launch, intercept, ctrl };
+}
+
+function mapNear() {
+  const g = nearGeom();
+  return '<svg viewBox="0 0 1440 440" preserveAspectRatio="xMidYMid meet">' +
+    '<defs>' +
+      '<pattern id="grid" width="50" height="50" patternUnits="userSpaceOnUse"><path d="M50 0H0V50" fill="none" stroke="#101c28" stroke-width="1"/></pattern>' +
+      '<radialGradient id="planetGrad" cx="35%" cy="30%" r="80%"><stop offset="0%" stop-color="#7fa8c4"/><stop offset="55%" stop-color="#2c5068"/><stop offset="100%" stop-color="#0c1a26"/></radialGradient>' +
+    '</defs>' +
+    '<rect width="1440" height="440" fill="#060b11"/>' +
+    '<rect width="1440" height="440" fill="url(#grid)" opacity=".65"/>' +
+    '<circle cx="' + NEAR_SCENE.cx + '" cy="' + NEAR_SCENE.cy + '" r="' + (NEAR_SCENE.planetR + 8) + '" fill="none" stroke="#2b6c86" stroke-opacity=".35"/>' +
+    '<circle cx="' + NEAR_SCENE.cx + '" cy="' + NEAR_SCENE.cy + '" r="' + NEAR_SCENE.planetR + '" fill="url(#planetGrad)" stroke="#2b6c86"/>' +
+    txt(NEAR_SCENE.cx, NEAR_SCENE.cy + NEAR_SCENE.planetR + 26, 'планета', '#6c7f93', 11, 'middle') +
+    '<circle cx="' + NEAR_SCENE.cx + '" cy="' + NEAR_SCENE.cy + '" r="' + NEAR_SCENE.shipR + '" fill="none" stroke="#2b4560" stroke-dasharray="5 9"/>' +
+    '<circle cx="' + NEAR_SCENE.cx + '" cy="' + NEAR_SCENE.cy + '" r="' + NEAR_SCENE.targetR + '" fill="none" stroke="#2b4560" stroke-dasharray="5 9"/>' +
+    txt(400, 140, 'орбита корабля', '#3f5266', 11) +
+    txt(1060, 96, 'орбита цели', '#3f5266', 11) +
+    '<path d="M ' + g.launch.x + ' ' + g.launch.y + ' Q ' + g.ctrl.x + ' ' + g.ctrl.y + ' ' + g.intercept.x + ' ' + g.intercept.y + '" fill="none" stroke="#3b6f8f" stroke-dasharray="6 6" opacity=".8"/>' +
+    '<circle cx="' + g.intercept.x + '" cy="' + g.intercept.y + '" r="7" fill="none" stroke="#f0b23a" stroke-dasharray="3 3" opacity=".8"/>' +
+    '<polyline id="trail" fill="none" stroke="#4cc2ff" stroke-width="2" points=""/>' +
+    '<g id="ship">' + shipIcon + txt(0, 26, 'свой корабль', '#9be7ff', 12, 'middle') + '</g>' +
+    '<g id="target">' + targetIcon + txt(0, -18, 'цель · фрегат «Ясень»', '#f0b23a', 12, 'middle') + '</g>' +
+    '<g id="missile"><circle r="4" fill="#9be7ff"/><circle r="9" fill="none" stroke="#4cc2ff" stroke-opacity=".35"/></g>' +
+    txt(24, 56, 'ТАКТИЧЕСКИЙ ЭКРАН · СХЕМА', '#3f5266', 11) +
+    txt(24, 426, 'планетная СО · схема · не в масштабе', '#4c6075', 11) +
+    '<line x1="24" y1="406" x2="124" y2="406" stroke="#4c6075"/>' +
+    txt(24, 400, '100 км', '#4c6075', 10) +
+  '</svg>';
+}
+
+function setG(id, p) {
+  const el = document.getElementById(id);
+  if (el) el.setAttribute('transform', 'translate(' + p.x.toFixed(1) + ' ' + p.y.toFixed(1) + ')');
+}
+
+function updateFarDyn() {
+  const g = farGeom();
+  const tauAbs = state.nowH + state.tau;
+  const ship = qp(FAR_ORB.ship, sShip(tauAbs));
+  const tgt = qp(FAR_ORB.target, sTgt(tauAbs));
+  setG('ship', ship);
+  setG('target', tgt);
+  const trail = document.getElementById('trail');
+  const missile = document.getElementById('missile');
+  if (state.tau < g.delay - 1e-9) {
+    setG('missile', ship);
+    if (trail) trail.setAttribute('points', '');
+  } else {
+    const f = clamp((state.tau - g.delay) / Math.max(1e-6, g.tof), 0, 1);
+    const mp = quadAt(g.launch, g.ctrl, g.intercept, f);
+    setG('missile', mp);
+    const pts = sampleQuad(g.launch, g.ctrl, g.intercept, 80);
+    const n = Math.max(0, Math.round(f * 80));
+    if (trail) trail.setAttribute('points', ptsStr(pts.slice(0, n + 1)));
+  }
+  if (missile) missile.setAttribute('opacity', '1');
+  const unc = document.getElementById('unc');
+  if (unc) {
+    const u = state.scenario === 'flight' ? flightNow().uncertainty : evalFar(state.tofH, state.launchAbs).sigma;
+    unc.setAttribute('r', (10 + u * 0.6).toFixed(1));
+  }
+}
+
+function updateNearDyn() {
+  const g = nearGeom();
+  const total = g.total;
+  const f = clamp(state.tau / total, 0, 1);
+  const shipA = NEAR_SCENE.shipA + 0.01 * f;
+  const tgtA = NEAR_SCENE.tgtA0 + (NEAR_SCENE.tgtA1 - NEAR_SCENE.tgtA0) * f;
+  const shipPos = polar(NEAR_SCENE.cx, NEAR_SCENE.cy, NEAR_SCENE.shipR, shipA);
+  setG('ship', shipPos);
+  setG('target', polar(NEAR_SCENE.cx, NEAR_SCENE.cy, NEAR_SCENE.targetR, tgtA));
+  const missile = document.getElementById('missile');
+  const trail = document.getElementById('trail');
+  if (state.tau < state.nearT) {
+    setG('missile', shipPos);
+    if (missile) missile.setAttribute('opacity', '1');
+    if (trail) trail.setAttribute('points', '');
+    return;
+  }
+  const flight = clamp((state.tau - state.nearT) / Math.max(g.ev.tgo, 1e-6), 0, 1);
+  const mp = quadAt(g.launch, g.ctrl, g.intercept, flight);
+  setG('missile', mp);
+  if (missile) missile.setAttribute('opacity', '1');
+  if (trail) {
+    const pts = sampleQuad(g.launch, g.ctrl, g.intercept, 60);
+    const n = Math.max(0, Math.round(flight * 60));
+    trail.setAttribute('points', ptsStr(pts.slice(0, n + 1)));
+  }
+}
+
+function updateMapDyn() {
+  if (state.scenario === 'near') updateNearDyn();
+  else updateFarDyn();
+}
+
+function drawMap() {
+  const el = $('#map');
+  el.innerHTML = state.scenario === 'near' ? mapNear() : mapFar();
+  updateMapDyn();
+}
+
+/* ---------- анимация ---------- */
+let rafId = null;
+let lastTs = 0;
+
+function startPlay() {
+  const total = totalTau();
+  if (state.tau >= total - 1e-6) state.tau = 0;
+  state.playing = true;
+  lastTs = 0;
+  setPlayBtn();
+  rafId = requestAnimationFrame(tick);
+}
+function stopPlay() {
+  state.playing = false;
+  if (rafId) cancelAnimationFrame(rafId);
+  rafId = null;
+  setPlayBtn();
+}
+function tick(ts) {
+  if (!state.playing) return;
+  if (!lastTs) lastTs = ts;
+  const dt = Math.min(0.08, (ts - lastTs) / 1000);
+  lastTs = ts;
+  const total = totalTau();
+  state.tau = Math.min(total, state.tau + dt * total / 7);
+  onTau();
+  if (state.tau >= total - 1e-9) {
+    state.playing = false;
+    setPlayBtn();
+    return;
+  }
+  rafId = requestAnimationFrame(tick);
+}
+function onTau() {
+  updateMapDyn();
+  paintTimeline();
+  if (state.scenario === 'flight') paintFlight();
+}
+
+/* ---------- сборка ---------- */
+function renderVariant() {
+  const v = $('#variant');
+  v.innerHTML = variantHTML();
+  wireVariant();
+  paint();
+}
+
+function renderPanel() {
+  const p = $('#panel');
+  if (state.scenario === 'flight') state.tau = clamp(state.tau, 0, totalTau());
+  p.innerHTML = panelShell();
+  wireShell();
+  renderVariant();
+}
+
+function snapValue(v, edges, eps) {
+  for (const e of edges) {
+    if (e !== null && Math.abs(v - e) <= eps) return e;
+  }
+  return v;
+}
+
+function onLaunchChange() {
+  stopPlay();
+  state.tau = 0;
+  state.fireMsg = '';
+  drawMap();
+  renderVariant();
+  paintTimeline();
+  paintLaunch();
+  paintFire();
+}
+
+function onMomentChange() {
+  stopPlay();
+  state.tau = 0;
+  state.fireMsg = '';
+  drawMap();
+  paint();
+}
+
+function onTofChange() {
+  stopPlay();
+  state.tau = 0;
+  state.fireMsg = '';
+  drawMap();
+  paint();
+}
+
+function fire() {
+  const near = state.scenario === 'near';
+  let msg;
+  if (near) {
+    const ev = evalNear(state.nearT);
+    msg = ev.feasible
+      ? 'Пуск через ' + fmt(state.nearT, 1) + ' с · ' + state.missile + ' · наведение ' + state.guidance
+      : 'Внимание: вне окна пуска — ' + ev.reasons.join(' ') + ' Пуск не блокируется.';
+  } else {
+    const ev = evalFar(state.tofH, state.launchAbs);
+    const base = 'Пуск ' + fmtClock(state.launchAbs) + ' · сближение ' + fmt(state.tofH, 1) + ' ч · ' + state.missile + ' · наведение ' + state.guidance;
+    msg = ev.feasible ? base : 'Внимание: план неосуществим — ' + ev.reasons.join(' ') + ' ' + base + ' (пуск не блокируется).';
+  }
+  state.fireMsg = msg;
+  paintFire();
+}
+
+function wireShell() {
+  wireTimeline();
+  const launch = $('#s-launch');
+  if (launch) {
+    launch.addEventListener('input', e => {
+      const v = +e.target.value;
+      if (state.scenario === 'near') {
+        const b = evalNear(0);
+        state.nearT = snapValue(v, [b.windowT0, b.windowT1, 0, NEAR.horizonS], 0.4);
+        onMomentChange();
+      } else {
+        const bounds = launchBounds(state.nowH, state.tofH);
+        const edges = [bounds.feasible[0], bounds.feasible[1], bounds.low[0], bounds.low[1], 0, FAR.launchMax];
+        const snapped = snapValue(v, edges, 2);
+        state.launchAbs = state.nowH + snapped;
+        onLaunchChange();
+      }
+    });
+  }
+  const tof = $('#s-tof');
+  if (tof) {
+    tof.addEventListener('input', e => {
+      const b = tofBounds(state.launchAbs);
+      state.tofH = snapValue(+e.target.value, [b.feasible[0], b.feasible[1], b.low[0], b.low[1]], 2);
+      onTofChange();
+    });
+  }
+  const plus = $('#clockPlus');
+  if (plus) {
+    plus.addEventListener('click', () => {
+      state.nowH += 6;
+      state.launchAbs = Math.max(state.launchAbs, state.nowH);
+      recCache = { now: null, rec: null };
+      onLaunchChange();
+    });
+  }
+  const take = $('#takeRec');
+  if (take) {
+    take.addEventListener('click', () => {
+      if (state.scenario === 'near') {
+        state.nearT = nearRec();
+        state.fireMsg = '';
+        onMomentChange();
+      } else {
+        const rec = recommendedFar(state.nowH);
+        if (!rec) return;
+        state.launchAbs = rec.abs;
+        state.tofH = rec.tof;
+        state.fireMsg = '';
+        onLaunchChange();
+        drawMap();
+      }
+    });
+  }
+  const ms = $('#missile');
+  if (ms) ms.addEventListener('change', e => { state.missile = e.target.value; paintFire(); });
+  const gs = $('#guidance');
+  if (gs) gs.addEventListener('change', e => { state.guidance = e.target.value; paintFire(); });
+  const fireBtn = $('#fire');
+  if (fireBtn) fireBtn.addEventListener('click', fire);
+}
+
+function attachChartDrag(svg, kind) {
+  let dragging = false;
+  const apply = e => {
+    const r = svg.getBoundingClientRect();
+    const x = (e.clientX - r.left) * (CH.W / r.width);
+    if (kind === 'far') {
+      const t = clamp(FAR.tofMin + (x - CH.L) / (CH.W - CH.L - CH.R) * (FAR.tofMax - FAR.tofMin), FAR.tofMin, FAR.tofMax);
+      const b = tofBounds(state.launchAbs);
+      const snapped = snapValue(Math.round(t * 2) / 2, [b.feasible[0], b.feasible[1], b.low[0], b.low[1]], 2);
+      state.tofH = snapped;
+      onTofChange();
+    } else {
+      const t = clamp((x - CH.L) / (CH.W - CH.L - CH.R) * NEAR.horizonS, 0, NEAR.horizonS);
+      const b = evalNear(0);
+      state.nearT = snapValue(Math.round(t * 2) / 2, [b.windowT0, b.windowT1], 0.4);
+      onMomentChange();
+    }
+  };
+  svg.addEventListener('pointerdown', e => {
+    dragging = true;
+    if (svg.setPointerCapture) svg.setPointerCapture(e.pointerId);
+    apply(e);
+  });
+  svg.addEventListener('pointermove', e => { if (dragging) apply(e); });
+  svg.addEventListener('pointerup', () => { dragging = false; });
+  svg.addEventListener('pointercancel', () => { dragging = false; });
+}
+
+function wireTimeline() {
+  const play = $('#play');
+  if (play) play.addEventListener('click', () => { if (state.playing) stopPlay(); else startPlay(); });
+  const tau = $('#tau');
+  if (tau) tau.addEventListener('input', e => {
+    stopPlay();
+    state.tau = +e.target.value;
+    onTau();
+  });
+}
+
+function wireVariant() {
+  const v = $('#variant');
+  const chf = $('#chart-far', v);
+  if (chf) attachChartDrag(chf, 'far');
+  const chn = $('#chart-near', v);
+  if (chn) attachChartDrag(chn, 'near');
+  const lost = $('#b-lost', v);
+  if (lost) lost.addEventListener('click', () => { state.trackLost = true; renderPanel(); });
+  const refresh = $('#b-refresh', v);
+  if (refresh) refresh.addEventListener('click', () => { state.trackLost = false; state.trackAgeMin = 0; renderPanel(); });
+}
+
+function render() {
+  syncScenarioTabs();
+  drawMap();
+  renderPanel();
+}
+function syncScenarioTabs() {
+  $$('#scenarios button').forEach(b => b.classList.toggle('on', b.dataset.sc === state.scenario));
+}
+
+(function init() {
+  const parts = String(location.hash || '').replace('#', '').split(/[-/]/);
+  parts.forEach(p => {
+    if (p === 'far' || p === 'near' || p === 'flight') state.scenario = p;
+    else {
+      const tm = p.match(/^t(\d+(?:[.,]\d+)?)$/);
+      if (tm) state.tau = parseFloat(tm[1].replace(',', '.'));
+    }
+  });
+  try {
+    const q = new URLSearchParams(location.search);
+    const sc = q.get('sc');
+    if (sc === 'far' || sc === 'near' || sc === 'flight') state.scenario = sc;
+  } catch (e) { /* file:// без query — не ошибка */ }
+  $$('#scenarios button').forEach(b => b.addEventListener('click', () => {
+    stopPlay();
+    state.scenario = b.dataset.sc;
+    state.tau = 0;
+    state.fireMsg = '';
+    state.missile = state.scenario === 'near' ? 'Ближний-1' : 'Дальний-2';
+    state.guidance = 'автономное';
+    render();
+  }));
+  document.addEventListener('keydown', e => {
+    if (e.target && e.target.matches && e.target.matches('input,textarea,select,[contenteditable]')) return;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const s = $('#s-launch');
+      if (!s) return;
+      const d = e.key === 'ArrowRight' ? 1 : -1;
+      s.value = +s.value + d;
+      s.dispatchEvent(new Event('input'));
+    }
+  });
+  render();
+})();
+</script>
+</body>
+</html>
