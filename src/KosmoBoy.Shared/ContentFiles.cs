@@ -1,6 +1,6 @@
 using KosmoBoy.Sim;
 
-namespace KosmoBoy.Cli;
+namespace KosmoBoy.Content;
 
 /// <summary>
 /// Загрузка сценария, карты, кораблей и модулей с диска. Файлы открывает клиент, а ядру достаются

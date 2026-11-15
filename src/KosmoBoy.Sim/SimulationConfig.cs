@@ -50,6 +50,12 @@ public sealed record SimulationConfig
     /// </summary>
     public double AttitudeQuantumSec { get; init; } = 0.1;
 
+    /// <summary>
+    /// Потолок ускорения времени в перелёте, когда контакта нет. Числа потолков — игровое
+    /// ограничение, а не физическое; по спеке перелёт даёт ×10⁵, максимум настраивается до ×10⁶.
+    /// </summary>
+    public double WarpCeilingTransit { get; init; } = 1e5;
+
     internal void Validate()
     {
         if (!double.IsFinite(Kappa) || Kappa <= 0)
@@ -100,6 +106,14 @@ public sealed record SimulationConfig
                 nameof(AttitudeQuantumSec),
                 AttitudeQuantumSec,
                 "Квант автопилота (AttitudeQuantumSec) должен быть положительным конечным числом.");
+        }
+
+        if (!double.IsFinite(WarpCeilingTransit) || WarpCeilingTransit < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(WarpCeilingTransit),
+                WarpCeilingTransit,
+                "Потолок ускорения в перелёте (WarpCeilingTransit) должен быть конечным числом не меньше 1.");
         }
     }
 }

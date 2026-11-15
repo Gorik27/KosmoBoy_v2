@@ -11,4 +11,32 @@
     <PackageReference Include="Avalonia.Desktop" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="../KosmoBoy.Sim/KosmoBoy.Sim.csproj" />
+    <Compile Include="../KosmoBoy.Shared/ContentFiles.cs" Link="ContentFiles.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../content/scenarios/*.json"
+          Link="scenarios/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../content/systems/*.json"
+          Link="systems/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../content/ships/*.json"
+          Link="ships/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../content/modules/*.json"
+          Link="modules/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../content/ui/*.json"
+          Link="ui/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

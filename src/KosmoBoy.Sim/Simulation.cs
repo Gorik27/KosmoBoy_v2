@@ -63,6 +63,7 @@ public sealed class Simulation
     private readonly GravityField _field;
     private readonly StepRule _stepRule;
     private readonly ForecastBuilder _forecastBuilder;
+    private readonly ShipForecastBuilder _shipForecastBuilder;
     private readonly SimulationConfig _config;
     private readonly double _ephemerisOffsetSec;
     private readonly ulong _seed;
@@ -76,6 +77,7 @@ public sealed class Simulation
     private long _nextOrderSequence;
     private int _returnedEventCount;
     private Prediction? _prediction;
+    private readonly Dictionary<SideId, ShipPrediction> _shipPredictions = [];
     private int _stateRevision;
 
     private double _gameTimeSec;
@@ -103,6 +105,7 @@ public sealed class Simulation
             config.MaxStepSec,
             config.MinimumStepSec);
         _forecastBuilder = new ForecastBuilder(_stepRule, _field, BodyStateAt, config);
+        _shipForecastBuilder = new ShipForecastBuilder(_stepRule, _field, config);
 
         _sides = new SideId[world.Sides.Count];
         for (var index = 0; index < world.Sides.Count; index++)
@@ -444,6 +447,99 @@ public sealed class Simulation
         ArgumentNullException.ThrowIfNull(approachBodyId);
 
         return PredictCore(horizonSec, approachBodyId);
+    }
+
+    /// <summary>
+    /// Прогноз траектории своего корабля на горизонт. В отличие от прогноза пробного тела он
+    /// учитывает уже запланированный маневр: разворот, тягу, расход топлива и отсечку.
+    /// Это чтение, а не изменение мира; кэш привязан к ревизии состояния.
+    /// </summary>
+    public ShipPrediction PredictShip(SideId side, double horizonSec)
+    {
+        if (!_knownSides.Contains(side))
+        {
+            throw new ArgumentException($"Сторона «{side}» не участвует в сценарии.", nameof(side));
+        }
+
+        if (!TryGetShipIndex(side, out var shipIndex))
+        {
+            throw new InvalidOperationException(
+                $"У стороны «{side}» нет корабля: прогноз траектории строить не из чего.");
+        }
+
+        if (!double.IsFinite(horizonSec) || horizonSec < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(horizonSec),
+                horizonSec,
+                "Горизонт прогноза должен быть неотрицательным конечным числом.");
+        }
+
+        var horizonEndSec = _gameTimeSec + horizonSec;
+        if (!double.IsFinite(horizonEndSec))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(horizonSec),
+                horizonSec,
+                "Горизонт прогноза выходит за пределы представимого игрового времени.");
+        }
+
+        if (_shipPredictions.TryGetValue(side, out var cached)
+            && cached.Matches(_stateRevision, side, _gameTimeSec, horizonEndSec))
+        {
+            return cached;
+        }
+
+        var runtime = _shipRuntimes[shipIndex];
+        var prediction = _shipForecastBuilder.Compute(
+            _shipStates[shipIndex],
+            runtime.Model,
+            _gameTimeSec,
+            horizonSec,
+            ComputeStateHash(ChooseStepSec()),
+            _stateRevision);
+
+        _shipPredictions[side] = prediction;
+        return prediction;
+    }
+
+    /// <summary>
+    /// Потолок ускорения времени для стороны и причина. На милестоуне 3 сенсоров и оружия нет,
+    /// поэтому мир всегда в перелёте; таблица причин появится вместе с подсистемами.
+    /// </summary>
+    public WarpStatus WarpStatus(SideId side)
+    {
+        if (!_knownSides.Contains(side))
+        {
+            throw new ArgumentException($"Сторона «{side}» не участвует в сценарии.", nameof(side));
+        }
+
+        return new WarpStatus
+        {
+            Ceiling = _config.WarpCeilingTransit,
+            Reason = WarpCeilingReason.Transit,
+        };
+    }
+
+    /// <summary>Потолок ускорения времени для стороны: краткая форма <see cref="WarpStatus"/>.</summary>
+    public double WarpCeiling(SideId side) => WarpStatus(side).Ceiling;
+
+    /// <summary>
+    /// Доминирующее тело в произвольной точке мира — по наибольшему гравитационному ускорению
+    /// <c>μ/r²</c>, а не по расстоянию. Карта берёт так точку отсчёта планетного уровня.
+    /// </summary>
+    public DominantBodyInfo DominantBodyAt(Vec2 positionM)
+    {
+        var (id, name, state, gravitationalParameter) = DominantBody(positionM);
+        var distance = Math.Max(state.PositionM.DistanceTo(positionM), 1);
+
+        return new DominantBodyInfo
+        {
+            Id = id,
+            Name = name,
+            PositionM = state.PositionM,
+            AccelerationMPerS2 = gravitationalParameter / (distance * distance),
+        };
     }
 
     /// <summary>Сводка прогона: время, хеш состояния, число событий и таймлайн.</summary>
@@ -1231,6 +1327,7 @@ public sealed class Simulation
     {
         _stateRevision++;
         _prediction = null;
+        _shipPredictions.Clear();
     }
 
     private string ComputeStateHash(double stepSec) => StateHash.Compute(

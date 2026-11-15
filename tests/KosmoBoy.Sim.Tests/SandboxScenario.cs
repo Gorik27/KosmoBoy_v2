@@ -1,4 +1,5 @@
 using KosmoBoy.Cli;
+using KosmoBoy.Content;
 using KosmoBoy.Sim;
 
 namespace KosmoBoy.Sim.Tests;

@@ -32,6 +32,12 @@ public sealed record ShipOrbit
     /// <summary>Средняя аномалия на момент снимка, рад; у незамкнутой орбиты не считается.</summary>
     public required double MeanAnomalyRad { get; init; }
 
+    /// <summary>
+    /// Период обращения, с; у незамкнутой орбиты отсутствует. Интерфейс берёт его как естественный
+    /// горизонт прогноза своей траектории: за один виток линия замыкается.
+    /// </summary>
+    public double? PeriodSec { get; init; }
+
     /// <summary>Построить орбиту по вектору состояния относительно тела.</summary>
     public static ShipOrbit FromState(
         string bodyId,
@@ -100,6 +106,10 @@ public sealed record ShipOrbit
             ApoapsisRadiusM = isClosed ? semiLatusRectum / (1 - eccentricity) : null,
             PeriapsisLongitudeRad = periapsisLongitude,
             MeanAnomalyRad = meanAnomaly,
+            PeriodSec = isClosed && semiMajorAxis > 0
+                ? 2 * Math.PI * Math.Sqrt(
+                    semiMajorAxis * semiMajorAxis * semiMajorAxis / gravitationalParameterMPerS2)
+                : null,
         };
     }
 }

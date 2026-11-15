@@ -46,6 +46,17 @@ public sealed class ShipTests
     }
 
     [Fact]
+    public void Closed_orbit_reports_its_period_for_the_prediction_horizon()
+    {
+        var snapshot = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed).Snapshot();
+        var orbit = Assert.Single(snapshot.Ships).Orbit;
+
+        Assert.True(orbit.IsClosed);
+        Assert.NotNull(orbit.PeriodSec);
+        Assert.InRange(orbit.PeriodSec!.Value, 5_400, 5_460);
+    }
+
+    [Fact]
     public void Tank_jettison_changes_mass_in_a_jump_and_recomputes_delta_v_and_inertia() // T06
     {
         var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);

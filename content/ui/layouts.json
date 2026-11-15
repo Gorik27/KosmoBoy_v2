@@ -1,0 +1,29 @@
+{
+  "format_version": 1,
+  "presets": [
+    {
+      "id": "transfer",
+      "name": "Перелёт",
+      "panels": {
+        "status": { "x": 0.02, "y": 0.02, "width": 0.96, "height": 0.20 },
+        "maneuver": { "x": 0.02, "y": 0.24, "width": 0.26, "height": 0.74 }
+      }
+    },
+    {
+      "id": "combat",
+      "name": "Бой",
+      "panels": {
+        "status": { "x": 0.02, "y": 0.02, "width": 0.96, "height": 0.20 },
+        "maneuver": { "x": 0.72, "y": 0.24, "width": 0.26, "height": 0.74 }
+      }
+    },
+    {
+      "id": "scripts",
+      "name": "Отладка скриптов",
+      "panels": {
+        "status": { "x": 0.02, "y": 0.80, "width": 0.96, "height": 0.20 },
+        "maneuver": { "x": 0.72, "y": 0.02, "width": 0.26, "height": 0.76 }
+      }
+    }
+  ]
+}

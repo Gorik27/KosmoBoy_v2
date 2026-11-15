@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using KosmoBoy.Content;
 using KosmoBoy.Sim;
 
 namespace KosmoBoy.Cli;

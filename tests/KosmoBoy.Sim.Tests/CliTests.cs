@@ -1,5 +1,6 @@
 using System.Globalization;
 using KosmoBoy.Cli;
+using KosmoBoy.Content;
 
 namespace KosmoBoy.Sim.Tests;
 

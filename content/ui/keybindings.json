@@ -1,0 +1,28 @@
+{
+  "format_version": 1,
+  "bindings": {
+    "view.ship": "D1",
+    "view.planet": "D2",
+    "view.heliocentric": "D3",
+    "view.inertial": "R",
+    "view.orientation": "V",
+    "view.fitSystem": "H",
+    "center.ship": "F",
+    "center.target": "T",
+    "center.level": "C",
+    "time.pause": "P",
+    "time.untilEvent": "E",
+    "time.slower": "OemComma",
+    "time.faster": "OemPeriod",
+    "time.base": "Space",
+    "layout.preset1": "F5",
+    "layout.preset2": "F6",
+    "layout.preset3": "F7",
+    "grid.toggle": "G",
+    "burn.execute": "Enter",
+    "burn.preset": "B",
+    "burn.magnitudeUp": "Up",
+    "burn.magnitudeDown": "Down",
+    "help.toggle": "F1"
+  }
+}
