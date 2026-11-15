@@ -10,6 +10,10 @@ public sealed record BattleReport
 
     public required string ScenarioFingerprint { get; init; }
 
+    public required string SystemId { get; init; }
+
+    public required string SystemFingerprint { get; init; }
+
     public required ulong Seed { get; init; }
 
     public required double GameTimeSec { get; init; }
@@ -32,6 +36,8 @@ public sealed record BattleReport
         {
             ScenarioId = snapshot.ScenarioId,
             ScenarioFingerprint = snapshot.ScenarioFingerprint,
+            SystemId = snapshot.SystemId,
+            SystemFingerprint = snapshot.SystemFingerprint,
             Seed = snapshot.Seed,
             GameTimeSec = snapshot.GameTimeSec,
             StateHash = snapshot.StateHash,

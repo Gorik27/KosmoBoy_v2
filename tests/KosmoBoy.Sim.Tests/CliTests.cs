@@ -28,6 +28,7 @@ public sealed class CliTests
         Assert.Equal(CliRunner.ExitOk, result.ExitCode);
         Assert.Contains("Сценарий: sandbox-default", result.Output, StringComparison.Ordinal);
         Assert.Contains($"Отпечаток сценария: {world.Fingerprint}", result.Output, StringComparison.Ordinal);
+        Assert.Contains($"Карта: {world.SystemId} (отпечаток {world.StarSystem!.Fingerprint})", result.Output, StringComparison.Ordinal);
         Assert.Contains($"Зерно: {CliRunner.DefaultSeed.ToString(CultureInfo.InvariantCulture)}", result.Output, StringComparison.Ordinal);
         Assert.Contains($"Игровое время: {Seconds(world.TimeLimitSeconds)} с", result.Output, StringComparison.Ordinal);
         Assert.Contains($"Состояние мира: {report.StateHash}", result.Output, StringComparison.Ordinal);
@@ -109,6 +110,57 @@ public sealed class CliTests
         Assert.Equal(CliRunner.ExitUsage, result.ExitCode);
         Assert.Contains("Ошибка сценария", result.Error, StringComparison.Ordinal);
         Assert.Equal(string.Empty, result.Output);
+    }
+
+    [Fact]
+    public void Run_without_checkpoints_prints_the_final_state()
+    {
+        var scenarioPath = Path.Combine(SandboxScenario.ContentRoot, "scenarios", "orbit-earth-geo.json");
+
+        var result = CliHarness.Run(scenarioPath);
+
+        Assert.Equal(CliRunner.ExitOk, result.ExitCode);
+        Assert.Equal(string.Empty, result.Error);
+        Assert.Contains($"Конечное состояние на {Seconds(86400)} с", result.Output, StringComparison.Ordinal);
+        Assert.Contains("Пробное тело", result.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Checkpoints_print_the_state_after_a_day_and_a_month()
+    {
+        var scenarioPath = Path.Combine(SandboxScenario.ContentRoot, "scenarios", "orbit-earth-low.json");
+
+        var result = CliHarness.Run(
+            scenarioPath,
+            "--checkpoint", "86400",
+            "--checkpoint", "2592000");
+
+        Assert.Equal(CliRunner.ExitOk, result.ExitCode);
+        Assert.Equal(string.Empty, result.Error);
+        Assert.Contains("Контрольная точка 86400 с", result.Output, StringComparison.Ordinal);
+        Assert.Contains("Контрольная точка 2592000 с", result.Output, StringComparison.Ordinal);
+        Assert.Contains("Пробное тело", result.Output, StringComparison.Ordinal);
+        Assert.Contains("Ближайшее тело: earth", result.Output, StringComparison.Ordinal);
+        Assert.Contains($"Игровое время: {Seconds(2592000)} с", result.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Checkpoint_after_run_end_is_usage_error()
+    {
+        var result = CliHarness.Run(SandboxScenario.FilePath, "--checkpoint", "86401");
+
+        Assert.Equal(CliRunner.ExitUsage, result.ExitCode);
+        Assert.Contains("позже конца прогона", result.Error, StringComparison.Ordinal);
+        Assert.Equal(string.Empty, result.Output);
+    }
+
+    [Fact]
+    public void Checkpoints_must_grow()
+    {
+        var result = CliHarness.Run(SandboxScenario.FilePath, "--checkpoint", "600", "--checkpoint", "300");
+
+        Assert.Equal(CliRunner.ExitUsage, result.ExitCode);
+        Assert.Contains("должны возрастать", result.Error, StringComparison.Ordinal);
     }
 
     private static string HashOf(string output)

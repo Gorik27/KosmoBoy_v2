@@ -1,0 +1,21 @@
+{
+  "format_version": 2,
+  "id": "orbit-one-star",
+  "name": "Инерционный полёт: круговая орбита вокруг одной звезды",
+  "system": "one-star",
+  "epoch_unix_s": 4102444800,
+  "time_limit_s": 2592000,
+  "probe": {
+    "around": "star",
+    "orbit": {
+      "semi_major_axis_m": 14959787070,
+      "eccentricity": 0,
+      "periapsis_longitude_rad": 0,
+      "mean_anomaly_rad": 0
+    }
+  },
+  "sides": [
+    { "id": "player", "name": "Игрок" },
+    { "id": "enemy", "name": "Противник" }
+  ]
+}

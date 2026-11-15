@@ -18,11 +18,14 @@ public static class CliRunner
     private const string Usage =
         """
         Использование: kosmoboy-cli <сценарий.json> [--seed <зерно>] [--until <секунды>]
+                                     [--checkpoint <секунды>]
 
-          <сценарий.json>  файл сценария (формат 1)
+          <сценарий.json>  файл сценария (формат 2)
           --seed           зерно случайности, целое неотрицательное; по умолчанию 1
           --until          игровое время в секундах, до которого продвинуть мир;
                            по умолчанию — лимит времени сценария
+          --checkpoint     напечатать состояние мира на указанном игровом времени;
+                           можно повторять, моменты должны возрастать
           --help           показать эту справку
         """;
 
@@ -47,6 +50,7 @@ public static class CliRunner
         var scenarioPath = args[0];
         var seed = DefaultSeed;
         double? until = null;
+        var checkpoints = new List<double>();
 
         for (var index = 1; index < args.Count; index++)
         {
@@ -64,17 +68,25 @@ public static class CliRunner
                     break;
 
                 case "--until":
-                    if (index + 1 >= args.Count
-                        || !double.TryParse(args[++index], NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
-                        || !double.IsFinite(value)
-                        || value < 0)
+                    if (!TryReadSeconds(args, ref index, out var untilValue))
                     {
                         error.WriteLine("После --until ожидается неотрицательное число секунд.");
                         WriteUsage(error);
                         return ExitUsage;
                     }
 
-                    until = value;
+                    until = untilValue;
+                    break;
+
+                case "--checkpoint":
+                    if (!TryReadSeconds(args, ref index, out var checkpoint))
+                    {
+                        error.WriteLine("После --checkpoint ожидается неотрицательное число секунд.");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    checkpoints.Add(checkpoint);
                     break;
 
                 default:
@@ -87,9 +99,8 @@ public static class CliRunner
         WorldDefinition world;
         try
         {
-            // Файл открывает консоль, а не ядро: фасад разбирает поток и не знает про диск.
-            using var scenarioStream = File.OpenRead(scenarioPath);
-            world = WorldDefinition.Parse(scenarioStream);
+            // Файл открывает консоль, а не ядро: фасад получает уже разобранные данные.
+            world = ContentFiles.LoadScenario(scenarioPath);
         }
         catch (FileNotFoundException)
         {
@@ -117,6 +128,27 @@ public static class CliRunner
             return ExitUsage;
         }
 
+        var end = until ?? world.TimeLimitSeconds;
+        var runEnd = Math.Min(end, world.TimeLimitSeconds);
+
+        for (var index = 0; index < checkpoints.Count; index++)
+        {
+            if (checkpoints[index] > runEnd)
+            {
+                error.WriteLine(
+                    $"Контрольная точка {Seconds(checkpoints[index])} с позже конца прогона ({Seconds(runEnd)} с).");
+                WriteUsage(error);
+                return ExitUsage;
+            }
+
+            if (index > 0 && checkpoints[index] <= checkpoints[index - 1])
+            {
+                error.WriteLine("Моменты контрольных точек должны возрастать.");
+                WriteUsage(error);
+                return ExitUsage;
+            }
+        }
+
         Simulation simulation;
         try
         {
@@ -128,12 +160,39 @@ public static class CliRunner
             return ExitUsage;
         }
 
-        var target = until ?? world.TimeLimitSeconds;
-        simulation.AdvanceTo(target);
+        foreach (var checkpoint in checkpoints)
+        {
+            simulation.AdvanceTo(checkpoint);
+            output.Write(ReportText.FormatCheckpoint(simulation.Snapshot()));
+        }
+
+        simulation.AdvanceTo(end);
+
+        var finalSnapshot = simulation.Snapshot();
+        if (finalSnapshot.Probe is not null && (checkpoints.Count == 0 || checkpoints[^1] < runEnd))
+        {
+            output.Write(ReportText.FormatFinalState(finalSnapshot));
+        }
 
         output.Write(ReportText.Format(simulation.Report()));
         return ExitOk;
     }
+
+    private static bool TryReadSeconds(IReadOnlyList<string> args, ref int index, out double value)
+    {
+        value = 0;
+        if (index + 1 >= args.Count
+            || !double.TryParse(args[++index], NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+            || !double.IsFinite(value)
+            || value < 0)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static string Seconds(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
 
     private static void WriteUsage(TextWriter error)
     {

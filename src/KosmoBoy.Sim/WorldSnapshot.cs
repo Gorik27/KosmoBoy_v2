@@ -7,6 +7,7 @@ public sealed record WorldSnapshot
 
     public required int FormatVersion { get; init; }
 
+    /// <summary>Игровое время, на которое запрошено состояние. Может лежать между границами полных шагов.</summary>
     public required double GameTimeSec { get; init; }
 
     public required ulong Seed { get; init; }
@@ -15,7 +16,29 @@ public sealed record WorldSnapshot
 
     public required string ScenarioFingerprint { get; init; }
 
+    public required string SystemId { get; init; }
+
+    public required string SystemFingerprint { get; init; }
+
     public required IReadOnlyList<SideId> Sides { get; init; }
+
+    /// <summary>Пробное тело на момент снимка; null — интегрировать нечего.</summary>
+    public required ProbeState? Probe { get; init; }
+
+    /// <summary>
+    /// Время последней границы полного шага — якорь расчёта. Следующий шаг движок делает
+    /// именно отсюда, поэтому граница входит в состояние мира и в его хеш.
+    /// </summary>
+    public required double StepBoundaryGameTimeSec { get; init; }
+
+    /// <summary>Состояние пробного тела на границе полного шага: то, с чего начнётся следующий шаг.</summary>
+    public required ProbeState? StepBoundaryProbe { get; init; }
+
+    /// <summary>Шаг, с которым движок сделает следующий шаг от границы; 0 — интегрировать нечего.</summary>
+    public required double StepSec { get; init; }
+
+    /// <summary>Тела карты на момент снимка, первым идёт звезда. Положения — из эфемерид, не из интегратора.</summary>
+    public required IReadOnlyList<BodySnapshot> Bodies { get; init; }
 
     public required bool Ended { get; init; }
 

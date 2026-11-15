@@ -8,9 +8,10 @@ public sealed class ScenarioTests
     private const string ValidScenario =
         """
         {
-          "format_version": 1,
+          "format_version": 2,
           "id": "test",
           "name": "Тестовый сценарий",
+          "system": "sol",
           "epoch_unix_s": 4102444800,
           "time_limit_s": 3600,
           "sides": [
@@ -104,10 +105,37 @@ public sealed class ScenarioTests
     [Fact]
     public void Unsupported_format_version_is_rejected()
     {
-        var json = Change(ValidScenario, scenario => scenario["format_version"] = 2);
+        var json = Change(ValidScenario, scenario => scenario["format_version"] = 3);
 
         var exception = Assert.Throws<ContentFormatException>(() => WorldDefinition.Parse(json));
         Assert.Contains("версия", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Scenario_without_system_is_rejected()
+    {
+        var json = Change(ValidScenario, scenario => scenario.Remove("system"));
+
+        var exception = Assert.Throws<ContentFormatException>(() => WorldDefinition.Parse(json));
+        Assert.Contains("system", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Scenario_fingerprint_includes_the_probe()
+    {
+        var withProbe = Change(ValidScenario, scenario => scenario["probe"] = new JsonObject
+        {
+            ["around"] = "earth",
+            ["orbit"] = new JsonObject
+            {
+                ["semi_major_axis_m"] = 6678000,
+                ["eccentricity"] = 0,
+                ["periapsis_longitude_rad"] = 0,
+                ["mean_anomaly_rad"] = 0,
+            },
+        });
+
+        Assert.NotEqual(WorldDefinition.Parse(ValidScenario).Fingerprint, WorldDefinition.Parse(withProbe).Fingerprint);
     }
 
     [Fact]

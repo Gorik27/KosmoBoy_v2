@@ -1,28 +1,22 @@
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace KosmoBoy.Sim;
 
 /// <summary>
-/// Определение мира: файл сценария формата 1. Строгий JSON в UTF-8, ключи — snake_case,
+/// Определение мира: файл сценария формата 2. Строгий JSON в UTF-8, ключи — snake_case,
 /// значения — в СИ. Неизвестные поля и пропущенные обязательные отвергаются;
 /// необязательное поле получает значение по умолчанию, а не ошибку.
+///
+/// Сценарий ссылается на карту звёздной системы по идентификатору; саму карту прикрепляет клиент
+/// (<see cref="WithSystem"/>) — ядро потоков не открывает и файлов не знает.
 /// </summary>
 public sealed class WorldDefinition
 {
-    public const int CurrentFormatVersion = 1;
+    public const int CurrentFormatVersion = 2;
 
     /// <summary>Эпоха по умолчанию — 2100-01-01T00:00:00Z в секундах от 1970-01-01.</summary>
     public const double DefaultEpochUnixSeconds = 4102444800;
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        AllowTrailingCommas = false,
-        ReadCommentHandling = JsonCommentHandling.Disallow,
-        PropertyNameCaseInsensitive = false,
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-    };
 
     private string? _fingerprint;
 
@@ -35,6 +29,10 @@ public sealed class WorldDefinition
     [JsonPropertyName("name")]
     public required string Name { get; init; }
 
+    /// <summary>Идентификатор карты звёздной системы; файл карты лежит вне сценария.</summary>
+    [JsonPropertyName("system")]
+    public required string SystemId { get; init; }
+
     /// <summary>Эпоха сценария: секунды от 1970-01-01T00:00:00Z. Календарь — принадлежность интерфейса.</summary>
     [JsonPropertyName("epoch_unix_s")]
     public double EpochUnixSeconds { get; init; } = DefaultEpochUnixSeconds;
@@ -43,8 +41,16 @@ public sealed class WorldDefinition
     [JsonPropertyName("time_limit_s")]
     public required double TimeLimitSeconds { get; init; }
 
+    /// <summary>Стартовое состояние пробного тела; отсутствие — в мире нет интегрируемых объектов.</summary>
+    [JsonPropertyName("probe")]
+    public ProbeDefinition? Probe { get; init; }
+
     [JsonPropertyName("sides")]
     public required IReadOnlyList<SideDefinition> Sides { get; init; }
+
+    /// <summary>Карта, прикреплённая клиентом. В файле сценария её нет: сценарий несёт только ссылку.</summary>
+    [JsonIgnore]
+    public StarSystemDefinition? StarSystem { get; private set; }
 
     /// <summary>Короткий хеш канонической формы файла: входит в манифест сохранения и в отчёт.</summary>
     [JsonIgnore]
@@ -54,14 +60,27 @@ public sealed class WorldDefinition
     {
         ArgumentNullException.ThrowIfNull(json);
 
-        return ParseCore(() => JsonSerializer.Deserialize<WorldDefinition>(json, JsonOptions));
+        return ParseCore(() => JsonSerializer.Deserialize<WorldDefinition>(json, StrictJson.Options));
     }
 
     public static WorldDefinition Parse(Stream utf8Stream)
     {
         ArgumentNullException.ThrowIfNull(utf8Stream);
 
-        return ParseCore(() => JsonSerializer.Deserialize<WorldDefinition>(utf8Stream, JsonOptions));
+        return ParseCore(() => JsonSerializer.Deserialize<WorldDefinition>(utf8Stream, StrictJson.Options));
+    }
+
+    /// <summary>Прикрепить карту системы к сценарию. Отпечаток сценария от этого не меняется.</summary>
+    public WorldDefinition WithSystem(StarSystemDefinition system)
+    {
+        ArgumentNullException.ThrowIfNull(system);
+        EnsureSystemMatches(system);
+
+        // MemberwiseClone копирует все поля, включая отпечаток, поэтому новое поле сценария
+        // не потребует правки здесь.
+        var world = (WorldDefinition)MemberwiseClone();
+        world.StarSystem = system;
+        return world;
     }
 
     internal void Validate()
@@ -80,6 +99,11 @@ public sealed class WorldDefinition
         if (string.IsNullOrWhiteSpace(Name))
         {
             throw new ContentFormatException("В сценарии не задано имя (name).");
+        }
+
+        if (string.IsNullOrWhiteSpace(SystemId))
+        {
+            throw new ContentFormatException("В сценарии не задана карта системы (system).");
         }
 
         if (!double.IsFinite(EpochUnixSeconds))
@@ -112,33 +136,42 @@ public sealed class WorldDefinition
                 throw new ContentFormatException($"Сторона «{side.Id}» встречается в сценарии больше одного раза.");
             }
         }
+
+        Probe?.Validate();
+    }
+
+    /// <summary>Проверка перед созданием мира: карта должна быть прикреплена, а пробное тело — разрешаться.</summary>
+    internal void ValidateForSimulation()
+    {
+        Validate();
+
+        if (StarSystem is null)
+        {
+            throw new ContentFormatException(
+                $"К сценарию «{Id}» не прикреплена карта системы «{SystemId}»: клиент обязан передать её через WithSystem.");
+        }
+
+        EnsureSystemMatches(StarSystem);
+        Probe?.ValidateAgainst(StarSystem);
+    }
+
+    /// <summary>Сдвиг времени эфемерид: игровое время сценария плюс этот сдвиг — секунды от эпохи карты.</summary>
+    internal double EphemerisOffsetSecFor(StarSystemDefinition system) => EpochUnixSeconds - system.EpochUnixSeconds;
+
+    private void EnsureSystemMatches(StarSystemDefinition system)
+    {
+        if (!string.Equals(system.Id, SystemId, StringComparison.Ordinal))
+        {
+            throw new ContentFormatException(
+                $"Сценарий «{Id}» ссылается на карту «{SystemId}», а передана карта «{system.Id}».");
+        }
     }
 
     private static WorldDefinition ParseCore(Func<WorldDefinition?> deserialize)
     {
-        WorldDefinition world;
-        try
-        {
-            world = deserialize() ?? throw new ContentFormatException("Файл сценария пуст.");
-        }
-        catch (JsonException exception)
-        {
-            throw FormatError(exception);
-        }
-
+        var world = StrictJson.Parse(deserialize, "сценария");
         world.Validate();
         return world;
-    }
-
-    private static ContentFormatException FormatError(JsonException exception)
-    {
-        var place = exception.LineNumber is { } line
-            ? $"строка {(line + 1).ToString(CultureInfo.InvariantCulture)}, " +
-              $"позиция {((exception.BytePositionInLine ?? 0) + 1).ToString(CultureInfo.InvariantCulture)}"
-            : "место не указано";
-        var field = exception.Path is null or "" or "$" ? string.Empty : $", поле {exception.Path}";
-
-        return new ContentFormatException($"Файл сценария не соответствует формату: {place}{field}.", exception);
     }
 
     private string CanonicalJson() => JsonSerializer.Serialize(new
@@ -146,8 +179,20 @@ public sealed class WorldDefinition
         format_version = FormatVersion,
         id = Id,
         name = Name,
+        system = SystemId,
         epoch_unix_s = EpochUnixSeconds,
         time_limit_s = TimeLimitSeconds,
+        probe = CanonicalProbe(),
         sides = Sides.Select(side => new { id = side.Id, name = side.Name }).ToArray(),
     });
+
+    private object? CanonicalProbe() => Probe is null
+        ? null
+        : new
+        {
+            position_m = Probe.PositionM,
+            velocity_m_s = Probe.VelocityMS,
+            around = Probe.AroundBodyId,
+            orbit = Probe.Orbit?.Canonical(),
+        };
 }

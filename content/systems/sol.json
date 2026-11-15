@@ -1,0 +1,110 @@
+{
+  "format_version": 1,
+  "id": "sol",
+  "name": "Солнечная система: сведена в плоскость, эпоха вымышленная",
+  "epoch_unix_s": 4102444800,
+  "star": {
+    "id": "sun",
+    "name": "Солнце",
+    "mass_kg": 1.98847e30,
+    "radius_m": 6.957e8
+  },
+  "bodies": [
+    {
+      "id": "mercury",
+      "name": "Меркурий",
+      "mass_kg": 3.3011e23,
+      "radius_m": 2.4397e6,
+      "orbit": {
+        "semi_major_axis_m": 57909050000,
+        "eccentricity": 0.20563,
+        "periapsis_longitude_rad": 1.3518622,
+        "mean_anomaly_rad": 3.0507483
+      }
+    },
+    {
+      "id": "venus",
+      "name": "Венера",
+      "mass_kg": 4.8675e24,
+      "radius_m": 6.0518e6,
+      "orbit": {
+        "semi_major_axis_m": 108208930000,
+        "eccentricity": 0.00677,
+        "periapsis_longitude_rad": 2.2962212,
+        "mean_anomaly_rad": 0.8799252
+      }
+    },
+    {
+      "id": "earth",
+      "name": "Земля",
+      "mass_kg": 5.97237e24,
+      "radius_m": 6.371e6,
+      "orbit": {
+        "semi_major_axis_m": 149598020000,
+        "eccentricity": 0.01671,
+        "periapsis_longitude_rad": 1.7967641,
+        "mean_anomaly_rad": 6.2398662
+      }
+    },
+    {
+      "id": "mars",
+      "name": "Марс",
+      "mass_kg": 6.4171e23,
+      "radius_m": 3.3895e6,
+      "orbit": {
+        "semi_major_axis_m": 227955910000,
+        "eccentricity": 0.0934,
+        "periapsis_longitude_rad": 5.8650219,
+        "mean_anomaly_rad": 0.3388033
+      }
+    },
+    {
+      "id": "jupiter",
+      "name": "Юпитер",
+      "mass_kg": 1.8982e27,
+      "radius_m": 6.9911e7,
+      "orbit": {
+        "semi_major_axis_m": 778479000000,
+        "eccentricity": 0.04839,
+        "periapsis_longitude_rad": 0.2501231,
+        "mean_anomaly_rad": 0.3494149
+      }
+    },
+    {
+      "id": "saturn",
+      "name": "Сатурн",
+      "mass_kg": 5.6834e26,
+      "radius_m": 5.8232e7,
+      "orbit": {
+        "semi_major_axis_m": 1433530000000,
+        "eccentricity": 0.05415,
+        "periapsis_longitude_rad": 1.624151,
+        "mean_anomaly_rad": 5.5332918
+      }
+    },
+    {
+      "id": "uranus",
+      "name": "Уран",
+      "mass_kg": 8.681e25,
+      "radius_m": 2.5362e7,
+      "orbit": {
+        "semi_major_axis_m": 2872460000000,
+        "eccentricity": 0.04717,
+        "periapsis_longitude_rad": 3.0195069,
+        "mean_anomaly_rad": 2.4617869
+      }
+    },
+    {
+      "id": "neptune",
+      "name": "Нептун",
+      "mass_kg": 1.02413e26,
+      "radius_m": 2.4622e7,
+      "orbit": {
+        "semi_major_axis_m": 4495060000000,
+        "eccentricity": 0.00859,
+        "periapsis_longitude_rad": 0.8399222,
+        "mean_anomaly_rad": 4.4719699
+      }
+    }
+  ]
+}

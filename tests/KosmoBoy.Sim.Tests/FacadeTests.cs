@@ -263,6 +263,7 @@ public sealed class FacadeTests
             FormatVersion = WorldDefinition.CurrentFormatVersion,
             Id = "broken",
             Name = "Сценарий без сторон",
+            SystemId = "sol",
             EpochUnixSeconds = 0,
             TimeLimitSeconds = 60,
             Sides = Array.Empty<SideDefinition>(),
@@ -287,6 +288,8 @@ public sealed class FacadeTests
         Assert.Equal(WorldSnapshot.CurrentFormatVersion, snapshot.FormatVersion);
         Assert.Equal(world.Id, snapshot.ScenarioId);
         Assert.Equal(world.Fingerprint, snapshot.ScenarioFingerprint);
+        Assert.Equal(world.SystemId, snapshot.SystemId);
+        Assert.Equal(world.StarSystem!.Fingerprint, snapshot.SystemFingerprint);
         Assert.Equal(new[] { new SideId("player"), new SideId("enemy") }, snapshot.Sides);
         Assert.Matches("^[0-9a-f]{16}$", snapshot.StateHash);
     }

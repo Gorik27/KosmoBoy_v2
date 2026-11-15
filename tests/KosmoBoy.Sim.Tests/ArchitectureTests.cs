@@ -48,7 +48,9 @@ public sealed class ArchitectureTests
             BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
 
         Assert.All(constructors, constructor => Assert.True(constructor.IsPrivate, "Конструктор Simulation должен быть закрытым."));
-        Assert.NotNull(typeof(Simulation).GetMethod("Create", BindingFlags.Public | BindingFlags.Static));
+        Assert.Contains(
+            typeof(Simulation).GetMethods(BindingFlags.Public | BindingFlags.Static),
+            method => method.Name == "Create");
     }
 
     [Fact]

@@ -26,6 +26,9 @@
     <None Include="../../content/scenarios/*.json"
           Link="content/scenarios/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../content/systems/*.json"
+          Link="content/systems/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

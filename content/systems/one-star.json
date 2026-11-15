@@ -1,0 +1,13 @@
+{
+  "format_version": 1,
+  "id": "one-star",
+  "name": "Одна звезда: проверка сохранения энергии и момента",
+  "epoch_unix_s": 4102444800,
+  "star": {
+    "id": "star",
+    "name": "Звезда",
+    "mass_kg": 1.98847e30,
+    "radius_m": 6.957e8
+  },
+  "bodies": []
+}

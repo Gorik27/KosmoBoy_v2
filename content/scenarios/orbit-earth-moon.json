@@ -1,0 +1,21 @@
+{
+  "format_version": 2,
+  "id": "orbit-earth-moon",
+  "name": "Инерционный полёт: орбита на лунной дистанции",
+  "system": "sol",
+  "epoch_unix_s": 4102444800,
+  "time_limit_s": 86400,
+  "probe": {
+    "around": "earth",
+    "orbit": {
+      "semi_major_axis_m": 384400000,
+      "eccentricity": 0,
+      "periapsis_longitude_rad": 0,
+      "mean_anomaly_rad": 0
+    }
+  },
+  "sides": [
+    { "id": "player", "name": "Игрок" },
+    { "id": "enemy", "name": "Противник" }
+  ]
+}
