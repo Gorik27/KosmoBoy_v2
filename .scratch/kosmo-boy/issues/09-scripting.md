@@ -78,9 +78,9 @@ Blocked by: 01, 06
 | `rcs(translate=..., rotate=...)` | импульс двигателей малой тяги |
 | `launch(track, t_launch, tof, reserve, mode, program=None)` | пуск по плану тикета 06 |
 | `guide(missile, ...)` | команды командного наведения |
-| `sensors(radar=..., lpi=...)` | режимы сенсоров |
-| `ecm(jam=..., false_tracks=...)` | помеха и ложные треки (тикет 05) |
-| `decoys(n)` | отстрел ловушек |
+| `sensors(radar=...)` | включение и выключение радара; LPI отложен |
+| `ecm(mode="noise" или "deceive")` | шумовая и обманная помеха (тикет 05) |
+| `decoys(kind, n)` | отстрел приманок; в первой версии `kind="flare"` |
 | `jettison(tank)` | сброс бака |
 | `alarm(t, name)` / `cancel_alarm(name)` | будильник |
 
