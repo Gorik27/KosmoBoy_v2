@@ -96,6 +96,7 @@ internal static class ReportText
             AppendShip(text, ship);
         }
 
+        AppendDecoys(text, snapshot.Decoys);
         AppendSensors(text, snapshot.Sensors);
 
         text.Append("  Шаг: ").Append(Seconds(snapshot.StepSec)).Append(" с\n");
@@ -103,8 +104,9 @@ internal static class ReportText
     }
 
     /// <summary>
-    /// Сенсорная картина стороны так, как её увидит игрок: режим радара и треки с пеленгом,
-    /// дальностью (может отсутствовать), их σ, классом, уверенностью, источником и возрастом.
+    /// Сенсорная картина стороны так, как её увидит игрок: режимы радара и помехи и треки
+    /// с пеленгом, дальностью (может отсутствовать), их σ, классом, статусом, возрастом,
+    /// задержкой света и эллипсом неопределённости.
     /// </summary>
     private static void AppendSensors(StringBuilder text, IReadOnlyList<SensorSnapshot> sensors)
     {
@@ -118,6 +120,7 @@ internal static class ReportText
             }
 
             text.Append("радар ").Append(sensor.RadarActive ? "включён" : "молчит")
+                .Append(", помеха ").Append(EcmName(sensor.EcmMode))
                 .Append(", треков: ").Append(sensor.Tracks.Count.ToString(CultureInfo.InvariantCulture))
                 .Append('\n');
 
@@ -127,6 +130,33 @@ internal static class ReportText
             }
         }
     }
+
+    /// <summary>Приманки в мире: физические объекты со сроком жизни, а не отметки.</summary>
+    private static void AppendDecoys(StringBuilder text, IReadOnlyList<DecoySnapshot> decoys)
+    {
+        if (decoys.Count == 0)
+        {
+            return;
+        }
+
+        text.Append("  Приманки: ").Append(decoys.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        foreach (var decoy in decoys)
+        {
+            text.Append("    Приманка ").Append(decoy.Id.ToString(CultureInfo.InvariantCulture))
+                .Append(": ").Append(decoy.Type)
+                .Append(" (").Append(decoy.Side.Value).Append("), масса ").Append(Kilograms(decoy.MassKg))
+                .Append(", живёт до ").Append(Seconds(decoy.ExpiresAtSec)).Append(" с, длина ")
+                .Append(Meters(decoy.LengthM)).Append(", излучение ")
+                .Append(Watts(decoy.RadiatedPowerW)).Append('\n');
+        }
+    }
+
+    private static string EcmName(EcmMode mode) => mode switch
+    {
+        EcmMode.Noise => "шумовая",
+        EcmMode.Deceive => "обманная",
+        _ => "нет",
+    };
 
     private static void AppendTrack(StringBuilder text, TrackSnapshot track)
     {
@@ -154,6 +184,7 @@ internal static class ReportText
 
         text.Append(", класс ").Append(track.ClassName)
             .Append(" (уверенность ").Append(track.Confidence.ToString("0.###", CultureInfo.InvariantCulture)).Append(')')
+            .Append(", объект ").Append(track.KindName)
             .Append(", источник ").Append(track.SourceName);
 
         if (track.SourceTypeName is { } sourceType)
@@ -164,6 +195,21 @@ internal static class ReportText
         if (track.StateName.Length > 0)
         {
             text.Append(", состояние ").Append(track.StateName);
+        }
+
+        text.Append(", статус ").Append(track.StatusName)
+            .Append(", задержка света ").Append(Seconds(track.LightDelaySec)).Append(" с");
+
+        if (track.Ellipse is { } ellipse)
+        {
+            text.Append(", эллипс ").Append(SmallNumber(ellipse.SemiMajorM)).Append("×")
+                .Append(SmallNumber(ellipse.SemiMinorM)).Append(" м (")
+                .Append(Precise(ellipse.AngleRad)).Append(" рад)");
+        }
+
+        if (track.IsFalse)
+        {
+            text.Append(", поддельная отметка");
         }
 
         text.Append(", возраст ").Append(Seconds(track.AgeSec)).Append(" с\n");
@@ -187,7 +233,9 @@ internal static class ReportText
             .Append(", RCS-топливо ").Append(Kilograms(performance.RcsPropellantKg))
             .Append('/').Append(Kilograms(performance.RcsPropellantCapacityKg))
             .Append(", боекомплект ").Append(state.AmmoCount.ToString(CultureInfo.InvariantCulture))
-            .Append(" (").Append(Kilograms(performance.AmmoMassKg)).Append(")\n");
+            .Append(" (").Append(Kilograms(performance.AmmoMassKg)).Append("), приманки ")
+            .Append(performance.DecoyCount.ToString(CultureInfo.InvariantCulture))
+            .Append(" (").Append(Kilograms(performance.DecoyMassKg)).Append(")\n");
         text.Append("    Δv: ").Append(MetersPerSecond(performance.DeltaVWithJettisonMS))
             .Append(" со сбросом, ").Append(MetersPerSecond(performance.DeltaVWithoutJettisonMS))
             .Append(" без сброса; на полной тяге ").Append(Seconds(performance.FullThrustTimeSec)).Append(" с\n");
@@ -324,6 +372,9 @@ internal static class ReportText
 
     private static string Meters(double value) =>
         SmallNumber(value) + " м";
+
+    private static string Watts(double value) =>
+        SmallNumber(value) + " Вт";
 
     private static string SmallNumber(double value)
     {

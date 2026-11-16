@@ -24,6 +24,7 @@ internal sealed class ShipModel
         var tanks = new List<ShipTank>();
         var engines = new List<ShipEngine>();
         var launchers = new List<ShipLauncher>();
+        var decoyLaunchers = new List<ShipDecoyLauncher>();
         ShipRcs? rcs = null;
         ModuleDefinition? sensorModule = null;
         var sensorCount = 0;
@@ -81,6 +82,14 @@ internal sealed class ShipModel
                         module.Id,
                         module.MissileMassKg!.Value,
                         module.MissileCapacity!.Value,
+                        entry.Count));
+                    break;
+
+                case ModuleKind.DecoyLauncher:
+                    decoyLaunchers.Add(new ShipDecoyLauncher(
+                        module.Id,
+                        module.Decoy!,
+                        module.Decoy!.Capacity,
                         entry.Count));
                     break;
 
@@ -166,6 +175,21 @@ internal sealed class ShipModel
 
         AmmoMassPerMissileKg = missileMasses.Length == 1 ? missileMasses[0] : 0;
 
+        if (decoyLaunchers.Count > 0)
+        {
+            var decoyType = decoyLaunchers[0].Definition.Type;
+            if (decoyLaunchers.Any(launcher =>
+                    !string.Equals(launcher.Definition.Type, decoyType, StringComparison.Ordinal)))
+            {
+                throw new ContentFormatException(
+                    $"У корабля «{definition.Id}» отстрельщики с приманками разных типов: первая версия " +
+                    "считает один тип приманки.");
+            }
+
+            DecoyLauncher = decoyLaunchers[0].Definition;
+            DecoyCapacity = decoyLaunchers.Sum(launcher => launcher.Capacity * launcher.Count);
+        }
+
         MainPropellantCapacityKg = _tanks
             .Where(tank => string.Equals(tank.Propellant, MainPropellant, StringComparison.Ordinal))
             .Sum(tank => tank.CapacityKg);
@@ -194,6 +218,15 @@ internal sealed class ShipModel
     public double AmmoMassPerMissileKg { get; }
 
     public int AmmoCount { get; }
+
+    /// <summary>Приманка в отстрельщике; null — отстрельщика в загрузке нет.</summary>
+    public DecoyLauncherDefinition? DecoyLauncher { get; }
+
+    /// <summary>Начальное число приманок в отстрельщиках, штук.</summary>
+    public int DecoyCapacity { get; }
+
+    /// <summary>Масса одной приманки, кг; без отстрельщика — 0.</summary>
+    public double DecoyMassPerUnitKg => DecoyLauncher?.MassKg ?? 0;
 
     public double MainPropellantCapacityKg { get; }
 
@@ -233,7 +266,9 @@ internal sealed class ShipModel
             propellantKg += tank.FillKg;
         }
 
-        return DryMassKg(state) + propellantKg + state.AmmoCount * AmmoMassPerMissileKg;
+        return DryMassKg(state) + propellantKg
+               + (state.AmmoCount * AmmoMassPerMissileKg)
+               + (state.DecoyCount * DecoyMassPerUnitKg);
     }
 
     /// <summary>Текущий момент инерции <c>I = m·r_g²</c>, кг·м².</summary>
@@ -388,6 +423,7 @@ internal sealed class ShipModel
             Tanks = tanks,
             TankOrder = [.. InitialTankOrder],
             AmmoCount = AmmoCount,
+            DecoyCount = DecoyCapacity,
         };
     }
 
@@ -419,6 +455,13 @@ internal sealed class ShipModel
         int Count);
 
     private sealed record ShipLauncher(string ModuleId, double MissileMassKg, int Capacity, int Count);
+
+    /// <summary>Отстрельщик приманок: определение приманки и её число в загрузке.</summary>
+    private sealed record ShipDecoyLauncher(
+        string ModuleId,
+        DecoyLauncherDefinition Definition,
+        int Capacity,
+        int Count);
 
     /// <summary>RCS: момент, плечо и удельный импульс; несколько модулей складываются по моменту.</summary>
     internal sealed record ShipRcs(

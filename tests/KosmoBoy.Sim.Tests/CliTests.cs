@@ -249,7 +249,7 @@ public sealed class CliTests
 
         Assert.Equal(CliRunner.ExitOk, result.ExitCode);
         Assert.Equal(string.Empty, result.Error);
-        Assert.Contains("Масса: 250000 кг", result.Output, StringComparison.Ordinal);
+        Assert.Contains("Масса: 250100 кг", result.Output, StringComparison.Ordinal);
         Assert.Contains("сброшен", result.Output, StringComparison.Ordinal);
         Assert.Contains("tank_jettisoned", result.Output, StringComparison.Ordinal);
     }

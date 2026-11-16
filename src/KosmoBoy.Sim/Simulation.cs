@@ -32,6 +32,7 @@ internal readonly record struct WorldEvent(SideId Side, double TimeSec, SimEvent
 internal readonly record struct WorldStep(
     ProbeState? Probe,
     ShipState[] Ships,
+    List<DecoyState> Decoys,
     IReadOnlyList<WorldEvent> Events,
     bool ResourceExhausted);
 
@@ -73,6 +74,7 @@ public sealed class Simulation
     private readonly ShipRuntime[] _shipRuntimes;
     private readonly int[] _shipIndexBySide;
     private readonly string[] _shipFingerprints;
+    private readonly WorldHistory _history;
     private readonly List<PendingOrder> _pendingOrders = [];
     private readonly List<SimEvent> _timeline = [];
     private long _nextOrderSequence;
@@ -80,13 +82,16 @@ public sealed class Simulation
     private Prediction? _prediction;
     private readonly Dictionary<SideId, ShipPrediction> _shipPredictions = [];
     private int _stateRevision;
+    private int _nextDecoyId = DecoySystem.FirstDecoyId;
 
     private double _gameTimeSec;
     private ProbeState? _probe;
     private ShipState[] _shipStates;
+    private List<DecoyState> _decoys = [];
     private double _stepBoundaryTimeSec;
     private ProbeState? _stepBoundaryProbe;
     private ShipState[] _stepBoundaryShipStates;
+    private List<DecoyState> _stepBoundaryDecoys = [];
     private bool _detectionPending;
     private bool _ended;
 
@@ -156,7 +161,10 @@ public sealed class Simulation
             _shipRuntimes.Select(runtime => runtime.Model).ToArray(),
             _shipRuntimes.Select(runtime => runtime.Side).ToArray(),
             config,
-            _system.Star.EffectiveLuminosityW);
+            _system.Star.EffectiveLuminosityW,
+            _field);
+        _history = new WorldHistory(config.LightDelayBufferNodes);
+        RecordHistory(_stepBoundaryTimeSec);
 
         if (world.Probe is { } probeDefinition)
         {
@@ -409,12 +417,17 @@ public sealed class Simulation
                 ? BuildShipSnapshot(_shipRuntimes[shipIndex], _shipStates[shipIndex])
                 : null,
             Sensors = hasShip
-                ? _sensors.Snapshot(shipIndex, _gameTimeSec)
+                ? _sensors.Snapshot(
+                    shipIndex,
+                    _gameTimeSec,
+                    BuildSensorObjects(_shipStates, _decoys),
+                    modelView: false)
                 : new SensorSnapshot
                 {
                     Side = side,
                     HasSensorModule = false,
                     RadarActive = false,
+                    EcmMode = EcmMode.Off,
                     Tracks = Array.Empty<TrackSnapshot>(),
                 },
         };
@@ -438,10 +451,13 @@ public sealed class Simulation
             Sides = Array.AsReadOnly(_sides),
             Probe = _probe,
             Ships = BuildShipSnapshots(),
+            Decoys = BuildDecoySnapshots(),
             Sensors = BuildSensorSnapshots(),
+            History = BuildHistorySnapshots(),
             StepBoundaryGameTimeSec = _stepBoundaryTimeSec,
             StepBoundaryProbe = _stepBoundaryProbe,
             StepBoundaryShips = Array.AsReadOnly((ShipState[])_stepBoundaryShipStates.Clone()),
+            StepBoundaryDecoys = BuildDecoySnapshots(_stepBoundaryDecoys),
             PendingOrders = BuildPendingOrderSnapshots(),
             StepSec = stepSec,
             Bodies = Array.AsReadOnly(BuildBodies()),
@@ -524,8 +540,8 @@ public sealed class Simulation
     }
 
     /// <summary>
-    /// Потолок ускорения времени для стороны и причина. На милестоуне 3 сенсоров и оружия нет,
-    /// поэтому мир всегда в перелёте; таблица причин появится вместе с подсистемами.
+    /// Потолок ускорения времени для стороны и причина. Пока у стороны есть контакт, оружия
+    /// в полёте нет, поэтому потолок контакта ×10³; в пустом перелёте — ×10⁵.
     /// </summary>
     public WarpStatus WarpStatus(SideId side)
     {
@@ -534,11 +550,20 @@ public sealed class Simulation
             throw new ArgumentException($"Сторона «{side}» не участвует в сценарии.", nameof(side));
         }
 
-        return new WarpStatus
-        {
-            Ceiling = _config.WarpCeilingTransit,
-            Reason = WarpCeilingReason.Transit,
-        };
+        var hasContact = TryGetShipIndex(side, out var shipIndex)
+                         && _sensors.StateOf(shipIndex).Tracks.Count > 0;
+
+        return hasContact
+            ? new WarpStatus
+            {
+                Ceiling = _config.WarpCeilingContact,
+                Reason = WarpCeilingReason.Contact,
+            }
+            : new WarpStatus
+            {
+                Ceiling = _config.WarpCeilingTransit,
+                Reason = WarpCeilingReason.Transit,
+            };
     }
 
     /// <summary>Потолок ускорения времени для стороны: краткая форма <see cref="WarpStatus"/>.</summary>
@@ -832,13 +857,81 @@ public sealed class Simulation
 
             case SensorsCommand sensors:
                 _sensors.SetRadarActive(shipIndex, sensors.RadarActive);
+                var noiseStopped = false;
+                if (!sensors.RadarActive && _sensors.StateOf(shipIndex).EcmMode == EcmMode.Noise)
+                {
+                    // Шумовая помеха ставится передатчиком радара: выключили радар — помеха смолкла.
+                    _sensors.SetEcmMode(shipIndex, EcmMode.Off);
+                    noiseStopped = true;
+                }
+
                 Emit(
                     SimEventKind.OrderApplied,
                     order.Side,
                     order.Kind,
                     sensors.RadarActive
                         ? "Радар включён: излучение теперь видят чужие приёмники облучения."
-                        : "Радар выключен: корабль смотрит только пассивными каналами.");
+                        : noiseStopped
+                            ? "Радар выключен: вместе с ним смолкла и шумовая помеха."
+                            : "Радар выключен: корабль смотрит только пассивными каналами.");
+                break;
+
+            case EcmCommand ecm:
+                if (ecm.Mode == EcmMode.Noise && !_sensors.StateOf(shipIndex).RadarActive)
+                {
+                    Emit(
+                        SimEventKind.OrderRejected,
+                        order.Side,
+                        order.Kind,
+                        "Шумовая помеха ставится передатчиком радара: сначала включите радар.");
+                    break;
+                }
+
+                _sensors.SetEcmMode(shipIndex, ecm.Mode);
+                Emit(
+                    SimEventKind.OrderApplied,
+                    order.Side,
+                    order.Kind,
+                    ecm.Mode switch
+                    {
+                        EcmMode.Noise => "Шумовая помеха включена: чужой радар сокращает дальность, свой приём забит.",
+                        EcmMode.Deceive => "Обманная помеха включена: в чужом радаре появятся поддельные отметки.",
+                        _ => "Помеха выключена: передатчик молчит.",
+                    });
+                break;
+
+            case DecoysCommand:
+                if (runtime.Model.DecoyLauncher is not { } decoyDefinition)
+                {
+                    Emit(
+                        SimEventKind.OrderRejected,
+                        order.Side,
+                        order.Kind,
+                        $"У корабля «{runtime.Definition.Id}» нет отстрельщика приманок.");
+                    break;
+                }
+
+                if (state.DecoyCount <= 0)
+                {
+                    Emit(SimEventKind.OrderRejected, order.Side, order.Kind, "Приманки кончились: отстрел отклонён.");
+                    break;
+                }
+
+                var decoy = DecoySystem.Launch(
+                    _nextDecoyId++,
+                    decoyDefinition,
+                    runtime.Side,
+                    state.Motion,
+                    state.AngleRad,
+                    _stepBoundaryTimeSec);
+                _stepBoundaryDecoys.Add(decoy);
+                _stepBoundaryShipStates[shipIndex] = state with { DecoyCount = state.DecoyCount - 1 };
+                Emit(
+                    SimEventKind.DecoyLaunched,
+                    order.Side,
+                    order.Kind,
+                    $"Отстрелена приманка «{decoyDefinition.Type}» (№ {decoy.Id}): " +
+                    $"живёт {decoyDefinition.LifetimeS:0.###} с, масса упала на {decoyDefinition.MassKg:0.###} кг.");
                 break;
         }
     }
@@ -1139,6 +1232,16 @@ public sealed class Simulation
             }
         }
 
+        // Срок жизни приманки — такое же точное событие, как смена фазы маневра: без него
+        // шаг в часы проскочил бы момент, когда ловушка сгорает.
+        foreach (var decoy in _stepBoundaryDecoys)
+        {
+            if (decoy.ExpiresAtSec > _stepBoundaryTimeSec + TimeEpsilon && decoy.ExpiresAtSec < next)
+            {
+                next = decoy.ExpiresAtSec;
+            }
+        }
+
         return next;
     }
 
@@ -1157,6 +1260,9 @@ public sealed class Simulation
         var ships = new ShipState[_stepBoundaryShipStates.Length];
         var events = new List<WorldEvent>();
         var resourceExhausted = false;
+
+        // Приманки не маневрируют: единственная сила — то же поле, поэтому шаг тот же.
+        var decoys = DecoySystem.StepAll(_stepBoundaryDecoys, _stepBoundaryTimeSec, stepSec, _field).ToList();
 
         for (var index = 0; index < _stepBoundaryShipStates.Length; index++)
         {
@@ -1188,7 +1294,7 @@ public sealed class Simulation
             }
         }
 
-        return new WorldStep(probe, ships, events, resourceExhausted);
+        return new WorldStep(probe, ships, decoys, events, resourceExhausted);
     }
 
     /// <summary>Сделать полный шаг и сдвинуть границу; события шага попадают в журнал.</summary>
@@ -1199,10 +1305,19 @@ public sealed class Simulation
         _stepBoundaryTimeSec += stepSec;
         _stepBoundaryProbe = result.Probe;
         _stepBoundaryShipStates = result.Ships;
+        _stepBoundaryDecoys = result.Decoys;
         _probe = result.Probe;
         _shipStates = result.Ships;
+        _decoys = [.. result.Decoys];
         _gameTimeSec = _stepBoundaryTimeSec;
-        _detectionPending |= _sensors.Update(_stepBoundaryTimeSec, stepSec, _stepBoundaryShipStates);
+
+        ExpireDecoys();
+        RecordHistory(_stepBoundaryTimeSec);
+        ApplySensorEvents(_sensors.Update(
+            _stepBoundaryTimeSec,
+            stepSec,
+            BuildSensorObjects(_stepBoundaryShipStates, _stepBoundaryDecoys),
+            _history));
 
         foreach (var worldEvent in result.Events)
         {
@@ -1223,6 +1338,7 @@ public sealed class Simulation
             var result = StepWorld(goalSec - _stepBoundaryTimeSec, collectEvents: false);
             _probe = result.Probe;
             _shipStates = result.Ships;
+            _decoys = result.Decoys;
             _gameTimeSec = goalSec;
             return;
         }
@@ -1249,11 +1365,19 @@ public sealed class Simulation
         _stepBoundaryTimeSec = _gameTimeSec;
         _stepBoundaryProbe = result.Probe;
         _stepBoundaryShipStates = result.Ships;
+        _stepBoundaryDecoys = result.Decoys;
         _probe = result.Probe;
         _shipStates = result.Ships;
+        _decoys = [.. result.Decoys];
+        ExpireDecoys();
+        RecordHistory(_stepBoundaryTimeSec);
         // Смена картины здесь — следствие приказа клиента, а не шага: отдельной остановки
         // обнаружения не будет, клиент и так только что отдал приказ.
-        _sensors.Update(_stepBoundaryTimeSec, elapsedSec, _stepBoundaryShipStates);
+        ApplySensorEvents(_sensors.Update(
+            _stepBoundaryTimeSec,
+            elapsedSec,
+            BuildSensorObjects(_stepBoundaryShipStates, _stepBoundaryDecoys),
+            _history), stopAdvance: false);
 
         foreach (var worldEvent in result.Events)
         {
@@ -1265,6 +1389,7 @@ public sealed class Simulation
     {
         _probe = _stepBoundaryProbe;
         _shipStates = (ShipState[])_stepBoundaryShipStates.Clone();
+        _decoys = [.. _stepBoundaryDecoys];
         _gameTimeSec = _stepBoundaryTimeSec;
     }
 
@@ -1399,7 +1524,10 @@ public sealed class Simulation
         _shipStates,
         _shipFingerprints,
         _stepBoundaryShipStates,
+        _decoys,
+        _stepBoundaryDecoys,
         _sensors.States,
+        _history,
         BuildPendingOrderSnapshots(),
         stepSec,
         _config);
@@ -1438,8 +1566,8 @@ public sealed class Simulation
         }
 
         // Активная подсистема сенсоров ограничивает шаг своим квантом: иначе на шаге в часы
-        // обнаружение проскочило бы между границами.
-        if (_sensors.StepQuantumSec(_stepBoundaryShipStates) is { } sensorQuantumSec)
+        // обнаружение проскочило бы между границами, а буфер задержки света стал бы редким.
+        if (_sensors.StepQuantumSec(BuildSensorObjects(_stepBoundaryShipStates, _stepBoundaryDecoys)) is { } sensorQuantumSec)
         {
             stepSec = Math.Min(stepSec, sensorQuantumSec);
         }
@@ -1461,13 +1589,195 @@ public sealed class Simulation
     /// <summary>Сенсорные картины кораблей на момент снимка; порядок совпадает с <see cref="WorldSnapshot.Ships"/>.</summary>
     private SensorSnapshot[] BuildSensorSnapshots()
     {
+        var objects = BuildSensorObjects(_shipStates, _decoys);
         var snapshots = new SensorSnapshot[_shipRuntimes.Length];
         for (var index = 0; index < snapshots.Length; index++)
         {
-            snapshots[index] = _sensors.Snapshot(index, _gameTimeSec);
+            snapshots[index] = _sensors.Snapshot(index, _gameTimeSec, objects, modelView: true);
         }
 
         return snapshots;
+    }
+
+    /// <summary>Объекты для сенсоров: корабли и приманки с сигнатурами и режимами излучения.</summary>
+    private SensorObject[] BuildSensorObjects(
+        IReadOnlyList<ShipState> ships,
+        IReadOnlyList<DecoyState> decoys)
+    {
+        var objects = new SensorObject[ships.Count + decoys.Count];
+
+        for (var index = 0; index < ships.Count; index++)
+        {
+            var state = ships[index];
+            var model = _shipRuntimes[index].Model;
+            var suite = model.Sensor;
+            var (thrustN, _) = ActiveThrust(index, state);
+            objects[index] = new SensorObject(
+                Id: index,
+                Kind: SensorObjectKind.Ship,
+                Side: state.Side,
+                Motion: state.Motion,
+                AngleRad: state.AngleRad,
+                LengthM: model.Definition.Hull.EffectiveLengthM,
+                Signature: model.Signature,
+                ThrustN: thrustN,
+                IspSec: model.IspEffectiveS,
+                RadarActive: _sensors.StateOf(index).RadarActive,
+                EcmMode: _sensors.StateOf(index).EcmMode,
+                RadarTransmitPowerW: suite?.Channels.Radar.TransmitPowerW ?? 0,
+                RadarAntennaGain: suite?.Channels.Radar.AntennaGain ?? 0);
+        }
+
+        for (var index = 0; index < decoys.Count; index++)
+        {
+            var decoy = decoys[index];
+            objects[ships.Count + index] = new SensorObject(
+                Id: decoy.Id,
+                Kind: SensorObjectKind.Decoy,
+                Side: decoy.Side,
+                Motion: decoy.Motion,
+                AngleRad: 0,
+                LengthM: decoy.Definition.LengthM,
+                Signature: decoy.Signature,
+                ThrustN: 0,
+                IspSec: 0,
+                RadarActive: false,
+                EcmMode: EcmMode.Off,
+                RadarTransmitPowerW: 0,
+                RadarAntennaGain: 0);
+        }
+
+        return objects;
+    }
+
+    /// <summary>Тяга и удельный импульс на текущем шаге: факел есть только в фазе прожига.</summary>
+    private (double ThrustN, double IspSec) ActiveThrust(int shipIndex, ShipState state) =>
+        state.Maneuver is { Phase: ManeuverPhase.Burning, Throttle: > 0 } maneuver
+            ? (_shipRuntimes[shipIndex].Model.MainThrustN * maneuver.Throttle, _shipRuntimes[shipIndex].Model.IspEffectiveS)
+            : (0, 0);
+
+    /// <summary>
+    /// Записать состояние мира в буфер задержки света: сенсоры возьмут из него положение цели
+    /// в момент, когда свет покинул её. Пишутся все объекты: корабли и приманки.
+    /// </summary>
+    private void RecordHistory(double timeSec)
+    {
+        var objects = new HistoryObject[_stepBoundaryShipStates.Length + _stepBoundaryDecoys.Count];
+
+        for (var index = 0; index < _stepBoundaryShipStates.Length; index++)
+        {
+            var state = _stepBoundaryShipStates[index];
+            var (thrustN, _) = ActiveThrust(index, state);
+            objects[index] = new HistoryObject(
+                index,
+                state.Motion,
+                state.AngleRad,
+                thrustN,
+                _sensors.StateOf(index).RadarActive,
+                _sensors.StateOf(index).EcmMode);
+        }
+
+        for (var index = 0; index < _stepBoundaryDecoys.Count; index++)
+        {
+            var decoy = _stepBoundaryDecoys[index];
+            objects[_stepBoundaryShipStates.Length + index] = new HistoryObject(
+                decoy.Id,
+                decoy.Motion,
+                0,
+                0,
+                RadarActive: false,
+                EcmMode.Off);
+        }
+
+        _history.Record(timeSec, objects);
+    }
+
+    /// <summary>Убрать сгоревшие приманки на границе шага: срок жизни — точное событие.</summary>
+    private void ExpireDecoys()
+    {
+        for (var index = _stepBoundaryDecoys.Count - 1; index >= 0; index--)
+        {
+            var decoy = _stepBoundaryDecoys[index];
+            if (!decoy.IsExpired(_stepBoundaryTimeSec))
+            {
+                continue;
+            }
+
+            _stepBoundaryDecoys.RemoveAt(index);
+            Emit(
+                SimEventKind.DecoyExpired,
+                decoy.Side,
+                orderKind: null,
+                message: $"Приманка «{decoy.Definition.Type}» (№ {decoy.Id}) сгорела.");
+        }
+
+        if (_decoys.Count != _stepBoundaryDecoys.Count)
+        {
+            _decoys = [.. _stepBoundaryDecoys];
+        }
+    }
+
+    /// <summary>События картины: заведён или потерян трек. Обнаружение останавливает продвижение.</summary>
+    private void ApplySensorEvents(IReadOnlyList<SensorPictureEvent> events, bool stopAdvance = true)
+    {
+        foreach (var pictureEvent in events)
+        {
+            Emit(
+                pictureEvent.Detected ? SimEventKind.TrackDetected : SimEventKind.TrackLost,
+                pictureEvent.Side,
+                orderKind: null,
+                pictureEvent.Message);
+
+            if (stopAdvance)
+            {
+                _detectionPending = true;
+            }
+        }
+    }
+
+    private DecoySnapshot[] BuildDecoySnapshots() => BuildDecoySnapshots(_decoys);
+
+    private static DecoySnapshot[] BuildDecoySnapshots(IReadOnlyList<DecoyState> decoys)
+    {
+        var snapshots = new DecoySnapshot[decoys.Count];
+        for (var index = 0; index < decoys.Count; index++)
+        {
+            snapshots[index] = decoys[index].ToSnapshot();
+        }
+
+        return snapshots;
+    }
+
+    private HistoryNodeSnapshot[] BuildHistorySnapshots()
+    {
+        var nodes = new HistoryNodeSnapshot[_history.Nodes.Count];
+        for (var index = 0; index < nodes.Length; index++)
+        {
+            var node = _history.Nodes[index];
+            var objects = new HistoryObjectSnapshot[node.Objects.Count];
+            for (var objectIndex = 0; objectIndex < objects.Length; objectIndex++)
+            {
+                var item = node.Objects[objectIndex];
+                objects[objectIndex] = new HistoryObjectSnapshot
+                {
+                    Id = item.Id,
+                    PositionM = item.Motion.PositionM,
+                    VelocityMS = item.Motion.VelocityMS,
+                    AngleRad = item.AngleRad,
+                    ThrustN = item.ThrustN,
+                    RadarActive = item.RadarActive,
+                    EcmMode = item.EcmMode,
+                };
+            }
+
+            nodes[index] = new HistoryNodeSnapshot
+            {
+                TimeSec = node.TimeSec,
+                Objects = Array.AsReadOnly(objects),
+            };
+        }
+
+        return nodes;
     }
 
     private ShipSnapshot BuildShipSnapshot(ShipRuntime runtime, ShipState state)
@@ -1508,6 +1818,8 @@ public sealed class Simulation
                 WetMassKg = model.WetMassKg(state),
                 DryMassKg = model.DryMassKg(state),
                 AmmoMassKg = state.AmmoCount * model.AmmoMassPerMissileKg,
+                DecoyCount = state.DecoyCount,
+                DecoyMassKg = state.DecoyCount * model.DecoyMassPerUnitKg,
                 MainPropellantKg = model.MainPropellantKg(state),
                 MainPropellantCapacityKg = model.MainPropellantCapacityKg,
                 RcsPropellantKg = model.RcsPropellantKg(state),

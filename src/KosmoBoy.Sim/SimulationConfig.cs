@@ -58,10 +58,52 @@ public sealed record SimulationConfig
 
     /// <summary>
     /// Порог обнаружения в единицах порога канала: канал видит цель при отношении сигнал/порог
-    /// не ниже этого числа (тикет 05, «обнаружение при 10»). Гистерезис потери при 5 —
-    /// тикет 21. Дальность обнаружения из формулы канала отсчитывается от этого порога.
+    /// не ниже этого числа (тикет 05, «обнаружение при 10»). Дальность обнаружения из формулы
+    /// канала отсчитывается от этого порога.
     /// </summary>
     public double SensorDetectionRatio { get; init; } = 10;
+
+    /// <summary>
+    /// Порог потери в тех же единицах: трек, который уже ведётся, переживает просадку сигнала
+    /// до этого отношения, иначе цель мигала бы на границе обнаружения. По тикету 05 — 5.
+    /// </summary>
+    public double SensorLossRatio { get; init; } = 5;
+
+    /// <summary>Добавка к <c>2R/c</c>: после неё трек без обновлений считается устаревшим, с.</summary>
+    public double TrackStaleExtraSec { get; init; } = 60;
+
+    /// <summary>Сколько устаревший трек живёт до удаления (статус «потерян»), с.</summary>
+    public double TrackLostAfterStaleSec { get; init; } = 60;
+
+    /// <summary>
+    /// Неопределённость ускорения цели, м/с²: по ней растёт эллипс без обновлений. Это честное
+    /// «не знаю, будет ли он маневрировать», а не подгонка: 0,005 м/с² за минуту даёт ≈ 9 м.
+    /// </summary>
+    public double TrackAccelerationUncertaintyMPerS2 { get; init; } = 0.005;
+
+    /// <summary>Шаг экстраполяции трека, с: тем же интегратором, но без шага в часы.</summary>
+    public double TrackExtrapolationStepSec { get; init; } = 60;
+
+    /// <summary>
+    /// Ёмкость буфера прошлых состояний для задержки света, узлов. При кванте сенсоров
+    /// <c>R/(10c)</c> одного светового времени хватает десяти узлов, поэтому 64 — с запасом.
+    /// </summary>
+    public int LightDelayBufferNodes { get; init; } = 64;
+
+    /// <summary>Сколько поддельных отметок подбрасывает один постановщик обманной помехи.</summary>
+    public int FalseTracksPerDeceiver { get; init; } = 2;
+
+    /// <summary>Сдвиг поддельной дальности на первую отметку, м: повтор импульса даёт ложную дальность.</summary>
+    public double FalseTrackRangeOffsetM { get; init; } = 5_000;
+
+    /// <summary>Поддельная радиальная скорость обманной отметки, м/с: знак чередуется между отметками.</summary>
+    public double FalseTrackRadialVelocityMS { get; init; } = 300;
+
+    /// <summary>
+    /// Потолок ускорения времени при контакте без оружия в полёте: с треком нельзя разгонять
+    /// время так же сильно, как в пустом перелёте.
+    /// </summary>
+    public double WarpCeilingContact { get; init; } = 1e3;
 
     /// <summary>
     /// Потолок ускорения времени в перелёте, когда контакта нет. Числа потолков — игровое
@@ -143,6 +185,86 @@ public sealed record SimulationConfig
                 nameof(SensorDetectionRatio),
                 SensorDetectionRatio,
                 "Порог обнаружения (SensorDetectionRatio) должен быть конечным числом больше единицы.");
+        }
+
+        if (!double.IsFinite(SensorLossRatio) || SensorLossRatio <= 0 || SensorLossRatio >= SensorDetectionRatio)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(SensorLossRatio),
+                SensorLossRatio,
+                "Порог потери (SensorLossRatio) должен быть положительным и меньше порога обнаружения.");
+        }
+
+        if (!double.IsFinite(TrackStaleExtraSec) || TrackStaleExtraSec < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(TrackStaleExtraSec),
+                TrackStaleExtraSec,
+                "Добавка к устареванию трека (TrackStaleExtraSec) должна быть неотрицательным конечным числом.");
+        }
+
+        if (!double.IsFinite(TrackLostAfterStaleSec) || TrackLostAfterStaleSec < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(TrackLostAfterStaleSec),
+                TrackLostAfterStaleSec,
+                "Жизнь устаревшего трека (TrackLostAfterStaleSec) должна быть неотрицательным конечным числом.");
+        }
+
+        if (!double.IsFinite(TrackAccelerationUncertaintyMPerS2) || TrackAccelerationUncertaintyMPerS2 < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(TrackAccelerationUncertaintyMPerS2),
+                TrackAccelerationUncertaintyMPerS2,
+                "Неопределённость ускорения цели (TrackAccelerationUncertaintyMPerS2) должна быть неотрицательным конечным числом.");
+        }
+
+        if (!double.IsFinite(TrackExtrapolationStepSec) || TrackExtrapolationStepSec <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(TrackExtrapolationStepSec),
+                TrackExtrapolationStepSec,
+                "Шаг экстраполяции трека (TrackExtrapolationStepSec) должен быть положительным конечным числом.");
+        }
+
+        if (LightDelayBufferNodes < 4)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(LightDelayBufferNodes),
+                LightDelayBufferNodes,
+                "Буфер задержки света (LightDelayBufferNodes) должен содержать не меньше четырёх узлов.");
+        }
+
+        if (FalseTracksPerDeceiver < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(FalseTracksPerDeceiver),
+                FalseTracksPerDeceiver,
+                "Число поддельных отметок (FalseTracksPerDeceiver) не может быть отрицательным.");
+        }
+
+        if (!double.IsFinite(FalseTrackRangeOffsetM) || FalseTrackRangeOffsetM < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(FalseTrackRangeOffsetM),
+                FalseTrackRangeOffsetM,
+                "Сдвиг поддельной дальности (FalseTrackRangeOffsetM) должен быть неотрицательным конечным числом.");
+        }
+
+        if (!double.IsFinite(FalseTrackRadialVelocityMS) || FalseTrackRadialVelocityMS < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(FalseTrackRadialVelocityMS),
+                FalseTrackRadialVelocityMS,
+                "Поддельная радиальная скорость (FalseTrackRadialVelocityMS) должна быть неотрицательным конечным числом.");
+        }
+
+        if (!double.IsFinite(WarpCeilingContact) || WarpCeilingContact < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(WarpCeilingContact),
+                WarpCeilingContact,
+                "Потолок ускорения при контакте (WarpCeilingContact) должен быть конечным числом не меньше 1.");
         }
     }
 }

@@ -16,6 +16,7 @@
     { "module": "rsu-150", "count": 1 },
     { "module": "b-rcs-5", "count": 1 },
     { "module": "pu-4", "count": 2 },
+    { "module": "ko-8", "count": 1 },
     { "module": "sensor", "count": 1 },
     { "module": "navigation", "count": 1 },
     { "module": "habitat", "count": 1 }

@@ -52,6 +52,32 @@ internal static class ShipOrders
             Arguments = new JsonObject { ["radar"] = active ? "active" : "silent" },
         };
 
+    /// <summary>Приказ помехи: шумовая, обманная или выключить.</summary>
+    public static Order Ecm(EcmMode mode, SideId? side = null) =>
+        new()
+        {
+            Kind = OrderKind.Ecm,
+            Side = side ?? Player,
+            Arguments = new JsonObject
+            {
+                ["mode"] = mode switch
+                {
+                    EcmMode.Noise => "noise",
+                    EcmMode.Deceive => "deceive",
+                    _ => "off",
+                },
+            },
+        };
+
+    /// <summary>Приказ отстрела приманки.</summary>
+    public static Order Decoys(SideId? side = null, double? atGameTimeSec = null) =>
+        new()
+        {
+            Kind = OrderKind.Decoys,
+            Side = side ?? Player,
+            AtGameTimeSec = atGameTimeSec,
+        };
+
     public static Order Jettison(int tankIndex, double? atGameTimeSec = null) =>
         new()
         {

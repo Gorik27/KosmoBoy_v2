@@ -19,6 +19,10 @@ internal sealed record TankOrderCommand(int[] Tanks) : ShipCommand;
 
 internal sealed record SensorsCommand(bool RadarActive) : ShipCommand;
 
+internal sealed record EcmCommand(EcmMode Mode) : ShipCommand;
+
+internal sealed record DecoysCommand : ShipCommand;
+
 /// <summary>
 /// Разбор аргументов приказа. Приказ — данные, поэтому ошибка в имени или типе аргумента
 /// отклоняет его с понятным сообщением, а не молча даёт значение по умолчанию.
@@ -30,6 +34,8 @@ internal static class OrderParser
     private static readonly string[] JettisonKeys = ["tank"];
     private static readonly string[] TankOrderKeys = ["tanks"];
     private static readonly string[] SensorsKeys = ["radar"];
+    private static readonly string[] EcmKeys = ["mode"];
+    private static readonly string[] DecoysKeys = [];
 
     public static bool TryParse(Order order, ShipModel model, ShipState state, out ShipCommand command, out string error)
     {
@@ -59,6 +65,12 @@ internal static class OrderParser
                 case OrderKind.Sensors:
                     return TryParseSensors(order.Arguments, model, out command, out error);
 
+                case OrderKind.Ecm:
+                    return TryParseEcm(order.Arguments, model, out command, out error);
+
+                case OrderKind.Decoys:
+                    return TryParseDecoys(order.Arguments, model, state, out command, out error);
+
                 default:
                     error = $"Приказ «{DataNames.Of(order.Kind)}» не поддерживается на этом этапе.";
                     return false;
@@ -72,11 +84,11 @@ internal static class OrderParser
     }
 
     /// <summary>
-    /// Приказы, которые копятся: каждый называет свой предмет (бак) и не заменяет другой.
-    /// Остальные виды конфликтуют, и побеждает последний поданный. Ловушки и будильники
-    /// добавятся сюда вместе со своими подсистемами.
+    /// Приказы, которые копятся: каждый отстрел тратит свою приманку и не заменяет другой.
+    /// Остальные виды конфликтуют, и побеждает последний поданный; будильники добавятся сюда
+    /// вместе со скриптами.
     /// </summary>
-    public static bool Accumulates(OrderKind kind) => kind is OrderKind.Jettison;
+    public static bool Accumulates(OrderKind kind) => kind is OrderKind.Jettison or OrderKind.Decoys;
 
     private static bool TryParseBurn(
         JsonObject? arguments,
@@ -270,6 +282,90 @@ internal static class OrderParser
                 error = $"Неизвестный режим радара «{mode}»: поддерживаются active и silent.";
                 return false;
         }
+    }
+
+    /// <summary>
+    /// Приказ помехи: режим <c>noise</c>, <c>deceive</c> или <c>off</c>. Помеха ставится
+    /// передатчиком радара, поэтому без сенсорного модуля приказ отклоняется.
+    /// </summary>
+    private static bool TryParseEcm(
+        JsonObject? arguments,
+        ShipModel model,
+        out ShipCommand command,
+        out string error)
+    {
+        command = null!;
+        error = string.Empty;
+
+        if (!EnsureOnly(arguments, EcmKeys, out error))
+        {
+            return false;
+        }
+
+        if (model.Sensor is null)
+        {
+            error = $"У корабля «{model.Definition.Id}» нет сенсорного модуля: приказ помехи отклонён.";
+            return false;
+        }
+
+        if (arguments?["mode"] is not JsonValue value || !value.TryGetValue<string>(out var mode))
+        {
+            error = "Не задан режим помехи (mode): нужен noise, deceive или off.";
+            return false;
+        }
+
+        switch (mode)
+        {
+            case "noise":
+                command = new EcmCommand(EcmMode.Noise);
+                return true;
+
+            case "deceive":
+                command = new EcmCommand(EcmMode.Deceive);
+                return true;
+
+            case "off":
+                command = new EcmCommand(EcmMode.Off);
+                return true;
+
+            default:
+                error = $"Неизвестный режим помехи «{mode}»: поддерживаются noise, deceive и off.";
+                return false;
+        }
+    }
+
+    /// <summary>Приказ отстрела: одна тепловая ловушка из отстрельщика. Приказы копятся.</summary>
+    private static bool TryParseDecoys(
+        JsonObject? arguments,
+        ShipModel model,
+        ShipState state,
+        out ShipCommand command,
+        out string error)
+    {
+        command = null!;
+        error = string.Empty;
+
+        if (!EnsureOnly(arguments, DecoysKeys, out error))
+        {
+            return false;
+        }
+
+        if (model.DecoyLauncher is null)
+        {
+            error = $"У корабля «{model.Definition.Id}» нет отстрельщика приманок: приказ отклонён.";
+            return false;
+        }
+
+        if (state.DecoyCount <= 0)
+        {
+            // Запас проверяется и при применении: приказы копятся и ждут границы шага,
+            // поэтому к моменту отстрела счётчик мог измениться.
+            error = "Приманки кончились: отстрел отклонён.";
+            return false;
+        }
+
+        command = new DecoysCommand();
+        return true;
     }
 
     private static bool TryDirection(

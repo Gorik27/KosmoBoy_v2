@@ -113,5 +113,8 @@ public sealed record ShipState
     /// <summary>Ракеты в пусковых, штук.</summary>
     public required int AmmoCount { get; init; }
 
+    /// <summary>Приманки в отстрельщиках, штук: отстрел уменьшает массу корабля.</summary>
+    public required int DecoyCount { get; init; }
+
     public ShipManeuver? Maneuver { get; init; }
 }

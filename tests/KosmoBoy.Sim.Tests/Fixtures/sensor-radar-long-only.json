@@ -1,0 +1,45 @@
+{
+  "format_version": 1,
+  "id": "sensor-radar-long-only",
+  "name": "Только радар с долгим накоплением (тестовая фикстура)",
+  "kind": "sensor",
+  "dry_mass_kg": 1000,
+  "channels": {
+    "passive_eo": {
+      "threshold_irradiance_w_per_m2": 1000000.0,
+      "accumulation_s": 1.0,
+      "aperture_m": 1.0,
+      "wavelength_m": 5.5e-7,
+      "angular_accuracy_k": 1.0
+    },
+    "radar": {
+      "transmit_power_w": 10000.0,
+      "antenna_gain": 3162.2776601683795,
+      "wavelength_m": 0.03,
+      "accumulation_s": 100.0,
+      "noise_temperature_k": 100.0,
+      "noise_figure": 1.368,
+      "detection_snr": 100.0,
+      "bandwidth_hz": 1000000.0,
+      "aperture_m": 1.0,
+      "angular_accuracy_k": 1.0
+    },
+    "rwr": {
+      "threshold_irradiance_w_per_m2": 1000000.0,
+      "accumulation_s": 1.0,
+      "aperture_m": 0.5,
+      "wavelength_m": 0.03,
+      "angular_accuracy_k": 1.0
+    }
+  },
+  "tracking": {
+    "source_evidence": 300.0,
+    "class_evidence": 1200.0,
+    "state_evidence": 3000.0,
+    "silhouette_evidence": 6000.0,
+    "confidence_evidence": 1200.0,
+    "silhouette_length_m": 100.0,
+    "decoy_evidence": 300.0,
+    "decoy_length_m": 20.0
+  }
+}

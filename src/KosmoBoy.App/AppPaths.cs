@@ -14,9 +14,14 @@ internal static class AppPaths
 
     public static string? FindScenario(IReadOnlyList<string> args)
     {
-        if (args.Count > 0 && !string.IsNullOrWhiteSpace(args[0]))
+        // Первый аргумент, не являющийся ключом, — путь к сценарию; ключи вроде --ironman
+        // могут стоять и до него.
+        var explicitArgument = args.FirstOrDefault(
+            argument => !string.IsNullOrWhiteSpace(argument)
+                        && !argument.StartsWith("--", StringComparison.Ordinal));
+        if (explicitArgument is not null)
         {
-            var explicitPath = Path.GetFullPath(args[0]);
+            var explicitPath = Path.GetFullPath(explicitArgument);
             return File.Exists(explicitPath) ? explicitPath : null;
         }
 

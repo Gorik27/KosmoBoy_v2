@@ -41,6 +41,18 @@ public enum SimEventKind
 
     /// <summary>Автопилот не успевает довернуть корпус к заданному времени.</summary>
     AutopilotLate = 12,
+
+    /// <summary>Обнаружен новый контакт: в картине стороны появился трек.</summary>
+    TrackDetected = 13,
+
+    /// <summary>Контакт потерян: трек удалён из картины стороны.</summary>
+    TrackLost = 14,
+
+    /// <summary>Отстрелена приманка: физический объект с массой и сроком жизни.</summary>
+    DecoyLaunched = 15,
+
+    /// <summary>Приманка сгорела и исчезла из мира.</summary>
+    DecoyExpired = 16,
 }
 
 /// <summary>

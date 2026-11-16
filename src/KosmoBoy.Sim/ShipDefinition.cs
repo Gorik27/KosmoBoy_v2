@@ -7,6 +7,9 @@ namespace KosmoBoy.Sim;
 /// <summary>Корпус корабля: сухая масса, радиус инерции и зарезервированные пределы перегрузки.</summary>
 public sealed record HullDefinition
 {
+    /// <summary>Длина корпуса по умолчанию, м: сенсоры разрешают силуэт и отличают приманку.</summary>
+    public const double DefaultLengthM = 100;
+
     [JsonPropertyName("id")]
     public required string Id { get; init; }
 
@@ -28,6 +31,17 @@ public sealed record HullDefinition
     /// <summary>Предел перегрузки экипажа; в первой версии не действует, но в данных есть.</summary>
     [JsonPropertyName("crew_g_limit")]
     public double? CrewGLimit { get; init; }
+
+    /// <summary>
+    /// Длина корпуса, м: по ней сенсор разрешает силуэт и отличает корабль от маленькой приманки.
+    /// Отсутствие — <see cref="DefaultLengthM"/>; у кораблей, где поле не задано, отпечаток не меняется.
+    /// </summary>
+    [JsonPropertyName("length_m")]
+    public double? LengthM { get; init; }
+
+    /// <summary>Длина корпуса для сенсоров: заданная в данных или <see cref="DefaultLengthM"/>.</summary>
+    [JsonIgnore]
+    public double EffectiveLengthM => LengthM ?? DefaultLengthM;
 
     internal void Validate()
     {
@@ -57,6 +71,7 @@ public sealed record HullDefinition
                  {
                      (StructuralGLimit, "structural_g_limit", "предел перегрузки по конструкции"),
                      (CrewGLimit, "crew_g_limit", "предел перегрузки экипажа"),
+                     (LengthM, "length_m", "длина корпуса"),
                  })
         {
             if (value is { } limit && (!double.IsFinite(limit) || limit <= 0))
@@ -67,15 +82,26 @@ public sealed record HullDefinition
         }
     }
 
-    internal object Canonical() => new
-    {
-        id = Id,
-        name = Name,
-        dry_mass_kg = DryMassKg,
-        radius_of_gyration_m = RadiusOfGyrationM,
-        structural_g_limit = StructuralGLimit,
-        crew_g_limit = CrewGLimit,
-    };
+    internal object Canonical() => LengthM is { } length
+        ? new
+        {
+            id = Id,
+            name = Name,
+            dry_mass_kg = DryMassKg,
+            radius_of_gyration_m = RadiusOfGyrationM,
+            structural_g_limit = StructuralGLimit,
+            crew_g_limit = CrewGLimit,
+            length_m = length,
+        }
+        : new
+        {
+            id = Id,
+            name = Name,
+            dry_mass_kg = DryMassKg,
+            radius_of_gyration_m = RadiusOfGyrationM,
+            structural_g_limit = StructuralGLimit,
+            crew_g_limit = CrewGLimit,
+        };
 }
 
 /// <summary>Строка загрузки: модуль по идентификатору и число его экземпляров.</summary>

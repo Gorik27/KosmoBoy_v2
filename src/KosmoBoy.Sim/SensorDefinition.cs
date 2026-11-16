@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace KosmoBoy.Sim;
@@ -164,6 +165,12 @@ public sealed record SensorChannelsDefinition
 /// </summary>
 public sealed record TrackingDefinition
 {
+    /// <summary>Порог улики приманки по умолчанию, если поле в данных не задано.</summary>
+    public const double DefaultDecoyEvidence = 300;
+
+    /// <summary>Длина приманки по умолчанию, м, если поле в данных не задано.</summary>
+    public const double DefaultDecoyLengthM = 20;
+
     /// <summary>Порог улики для типа источника.</summary>
     [JsonPropertyName("source_evidence")]
     public required double SourceEvidence { get; init; }
@@ -188,6 +195,29 @@ public sealed record TrackingDefinition
     [JsonPropertyName("silhouette_length_m")]
     public required double SilhouetteLengthM { get; init; }
 
+    /// <summary>
+    /// Улика «это приманка»: накапливается, когда разрешённый силуэт короче
+    /// <see cref="DecoyLengthM"/>. Отличает тепловую ловушку от корабля разрешением.
+    /// Необязательное поле: без него действует <see cref="DefaultDecoyEvidence"/>.
+    /// </summary>
+    [JsonPropertyName("decoy_evidence")]
+    public double? DecoyEvidence { get; init; }
+
+    /// <summary>
+    /// Длина, ниже которой разрешённый объект считается приманкой, м. Необязательное поле:
+    /// без него действует <see cref="DefaultDecoyLengthM"/>. Не входит в отпечаток, пока не задано.
+    /// </summary>
+    [JsonPropertyName("decoy_length_m")]
+    public double? DecoyLengthM { get; init; }
+
+    /// <summary>Порог улики приманки с учётом значения по умолчанию.</summary>
+    [JsonIgnore]
+    public double DecoyEvidenceThreshold => DecoyEvidence ?? DefaultDecoyEvidence;
+
+    /// <summary>Длина приманки с учётом значения по умолчанию.</summary>
+    [JsonIgnore]
+    public double DecoyLengthThreshold => DecoyLengthM ?? DefaultDecoyLengthM;
+
     internal void Validate(string moduleId)
     {
         SensorValidation.RequirePositive(SourceEvidence, "source_evidence", "порог улики типа источника", moduleId);
@@ -197,23 +227,57 @@ public sealed record TrackingDefinition
         SensorValidation.RequirePositive(ConfidenceEvidence, "confidence_evidence", "порог уверенности", moduleId);
         SensorValidation.RequirePositive(SilhouetteLengthM, "silhouette_length_m", "длина силуэта", moduleId);
 
+        if (DecoyEvidence is { } decoyEvidence)
+        {
+            SensorValidation.RequirePositive(decoyEvidence, "decoy_evidence", "порог улики приманки", moduleId);
+        }
+
+        if (DecoyLengthM is { } decoyLengthM)
+        {
+            SensorValidation.RequirePositive(decoyLengthM, "decoy_length_m", "длина приманки", moduleId);
+        }
+
         if (!(SourceEvidence <= ClassEvidence && ClassEvidence <= StateEvidence && StateEvidence <= SilhouetteEvidence))
         {
             throw new ContentFormatException(
                 $"У сенсора «{moduleId}» пороги улик должны расти: source_evidence ≤ class_evidence ≤ " +
                 "state_evidence ≤ silhouette_evidence.");
         }
+
+        if (DecoyLengthThreshold >= SilhouetteLengthM)
+        {
+            throw new ContentFormatException(
+                $"У сенсора «{moduleId}» длина приманки (decoy_length_m) должна быть меньше длины силуэта " +
+                "(silhouette_length_m): иначе приманку не отличить от корабля разрешением.");
+        }
     }
 
-    internal object Canonical() => new
+    internal object Canonical()
     {
-        source_evidence = SourceEvidence,
-        class_evidence = ClassEvidence,
-        state_evidence = StateEvidence,
-        silhouette_evidence = SilhouetteEvidence,
-        confidence_evidence = ConfidenceEvidence,
-        silhouette_length_m = SilhouetteLengthM,
-    };
+        var canonical = new JsonObject
+        {
+            ["source_evidence"] = SourceEvidence,
+            ["class_evidence"] = ClassEvidence,
+            ["state_evidence"] = StateEvidence,
+            ["silhouette_evidence"] = SilhouetteEvidence,
+            ["confidence_evidence"] = ConfidenceEvidence,
+            ["silhouette_length_m"] = SilhouetteLengthM,
+        };
+
+        // Необязательное поле входит в отпечаток только когда задано: старые сенсорные
+        // файлы сохраняют свою идентичность.
+        if (DecoyEvidence is { } decoyEvidence)
+        {
+            canonical["decoy_evidence"] = decoyEvidence;
+        }
+
+        if (DecoyLengthM is { } decoyLengthM)
+        {
+            canonical["decoy_length_m"] = decoyLengthM;
+        }
+
+        return canonical;
+    }
 }
 
 /// <summary>Общие проверки чисел сенсорных данных: ошибка называет и модуль, и поле.</summary>

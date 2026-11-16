@@ -37,6 +37,7 @@ internal sealed class Keymap
             ["burn.preset"] = "B",
             ["burn.magnitudeUp"] = "Up",
             ["burn.magnitudeDown"] = "Down",
+            ["debug.eye"] = "F2",
             ["help.toggle"] = "F1",
         };
 

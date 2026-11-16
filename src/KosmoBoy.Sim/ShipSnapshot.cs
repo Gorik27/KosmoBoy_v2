@@ -15,6 +15,12 @@ public sealed record ShipPerformance
     /// <summary>Масса боекомплекта, кг.</summary>
     public required double AmmoMassKg { get; init; }
 
+    /// <summary>Приманки в отстрельщиках, штук.</summary>
+    public required int DecoyCount { get; init; }
+
+    /// <summary>Масса оставшихся приманок, кг.</summary>
+    public required double DecoyMassKg { get; init; }
+
     /// <summary>Остаток маршевого топлива, кг.</summary>
     public required double MainPropellantKg { get; init; }
 

@@ -3,7 +3,7 @@ namespace KosmoBoy.Sim;
 /// <summary>Истинное состояние мира: источник сохранения, тестов и отладочного слоя показа.</summary>
 public sealed record WorldSnapshot
 {
-    public const int CurrentFormatVersion = 3;
+    public const int CurrentFormatVersion = 4;
 
     public required int FormatVersion { get; init; }
 
@@ -29,6 +29,12 @@ public sealed record WorldSnapshot
     public required IReadOnlyList<ShipSnapshot> Ships { get; init; }
 
     /// <summary>
+    /// Приманки в мире на момент снимка: физические объекты, а не отметки. Живут по сроку,
+    /// не маневрируют и станут целью оружия, когда оно появится.
+    /// </summary>
+    public required IReadOnlyList<DecoySnapshot> Decoys { get; init; }
+
+    /// <summary>
     /// Сенсорные картины сторон — объявленное состояние подсистемы сенсоров: режим радара и треки.
     /// Порядок совпадает с <see cref="Ships"/>: картина принадлежит кораблю стороны.
     /// </summary>
@@ -45,6 +51,15 @@ public sealed record WorldSnapshot
 
     /// <summary>Состояние кораблей на границе полного шага, без производных величин.</summary>
     public required IReadOnlyList<ShipState> StepBoundaryShips { get; init; }
+
+    /// <summary>Приманки на границе полного шага: с них начнётся следующий шаг.</summary>
+    public required IReadOnlyList<DecoySnapshot> StepBoundaryDecoys { get; init; }
+
+    /// <summary>
+    /// Буфер прошлых состояний для задержки света: узлы, из которых сенсоры берут положение
+    /// цели в момент, когда свет покинул её. Часть состояния мира и потому входит в сохранение.
+    /// </summary>
+    public required IReadOnlyList<HistoryNodeSnapshot> History { get; init; }
 
     /// <summary>Приказы, ждущие своего момента; порядок — по времени применения, затем по подаче.</summary>
     public required IReadOnlyList<PendingOrderSnapshot> PendingOrders { get; init; }

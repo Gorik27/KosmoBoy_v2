@@ -1,0 +1,23 @@
+{
+  "format_version": 1,
+  "id": "ko-8",
+  "name": "Отстрельщик тепловых ловушек «КО-8»",
+  "kind": "decoy_launcher",
+  "dry_mass_kg": 60,
+  "decoy": {
+    "type": "thermal",
+    "mass_kg": 5,
+    "capacity": 8,
+    "lifetime_s": 20,
+    "radiated_power_w": 100000,
+    "length_m": 2,
+    "eject_speed_m_s": 1,
+    "signature": {
+      "rcs_m2": { "nose": 1.0, "side": 1.0, "stern": 1.0 },
+      "optical_cross_m2": { "nose": 3.0, "side": 3.0, "stern": 3.0 },
+      "albedo": { "nose": 0.1, "side": 0.1, "stern": 0.1 },
+      "radiator_temperature_k": 2500.0,
+      "plume_radiated_fraction": 0.0
+    }
+  }
+}

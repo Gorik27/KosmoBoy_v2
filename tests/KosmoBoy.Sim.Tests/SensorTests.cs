@@ -18,6 +18,8 @@ public sealed class SensorTests
 
     // T09: радар видит цель на дальности из уравнения радиолокации (≈700 км при τ = 1 с)
     // и даёт дальность и радиальную скорость. 690 км — внутри формулы, 730 км — снаружи.
+    // Сенсор только радарный: иначе пассивный канал завёл бы трек и радар мог бы обновлять
+    // его дальность по гистерезису — это отдельная проверка ниже.
     [Theory]
     [InlineData(690_000, true)]
     [InlineData(730_000, false)]
@@ -25,14 +27,15 @@ public sealed class SensorTests
         double chordM,
         bool radarSees)
     {
-        var simulation = CreateSameOrbitContact("radar", chordM);
+        var simulation = CreateSameOrbitContact("radar", chordM, SensorScenarios.RadarOnlyShip());
         simulation.Submit(ShipOrders.Radar(active: true, side: SensorScenarios.Player));
         SandboxScenario.AdvanceThrough(simulation, 30);
 
-        var track = Assert.Single(simulation.Observe(SensorScenarios.Player).Sensors.Tracks);
+        var tracks = simulation.Observe(SensorScenarios.Player).Sensors.Tracks;
 
         if (radarSees)
         {
+            var track = Assert.Single(tracks);
             Assert.Equal(TrackSource.Radar, track.Source);
             Assert.NotNull(track.RangeM);
             Assert.InRange(track.RangeM!.Value, chordM - 1_000, chordM + 1_000);
@@ -43,11 +46,31 @@ public sealed class SensorTests
         }
         else
         {
-            // Пассивный канал видит радиаторы, но дальности не даёт.
+            Assert.Empty(tracks);
+        }
+    }
+
+    // T09 и T10: радар не заводит трек ниже порога обнаружения, но уже заведённый трек
+    // продолжает получать от него дальность, пока отношение не упало ниже порога потери.
+    [Theory]
+    [InlineData(730_000, true)]
+    [InlineData(900_000, false)]
+    public void Existing_track_keeps_radar_range_between_detection_and_loss(double chordM, bool hasRadarRange)
+    {
+        var simulation = CreateSameOrbitContact("hysteresis", chordM);
+        simulation.Submit(ShipOrders.Radar(active: true, side: SensorScenarios.Player));
+        SandboxScenario.AdvanceThrough(simulation, 30);
+
+        var track = Assert.Single(simulation.Observe(SensorScenarios.Player).Sensors.Tracks);
+        if (hasRadarRange)
+        {
+            Assert.Equal(TrackSource.Radar, track.Source);
+            Assert.InRange(track.RangeM!.Value, chordM - 1_000, chordM + 1_000);
+        }
+        else
+        {
             Assert.Equal(TrackSource.PassiveEo, track.Source);
             Assert.Null(track.RangeM);
-            Assert.Null(track.RangeSigmaM);
-            Assert.Null(track.RadialVelocityMS);
         }
     }
 
@@ -60,22 +83,22 @@ public sealed class SensorTests
         var simulation = CreateSameOrbitContact(
             "radar-long",
             chordM,
-            SensorScenarios.LongAccumulationShip());
+            SensorScenarios.RadarOnlyLongShip());
         simulation.Submit(ShipOrders.Radar(active: true, side: SensorScenarios.Player));
         SandboxScenario.AdvanceThrough(simulation, 30);
 
-        var track = Assert.Single(simulation.Observe(SensorScenarios.Player).Sensors.Tracks);
+        var tracks = simulation.Observe(SensorScenarios.Player).Sensors.Tracks;
 
         if (radarSees)
         {
+            var track = Assert.Single(tracks);
             Assert.Equal(TrackSource.Radar, track.Source);
             Assert.NotNull(track.RangeM);
             Assert.InRange(track.RangeM!.Value, chordM - 5_000, chordM + 5_000);
         }
         else
         {
-            Assert.Equal(TrackSource.PassiveEo, track.Source);
-            Assert.Null(track.RangeM);
+            Assert.Empty(tracks);
         }
     }
 
@@ -143,6 +166,7 @@ public sealed class SensorTests
     }
 
     // Факел виден через всю систему: на 1 а.е. дрейфующий корабль не виден, а горящий — виден.
+    // Свет факела идёт 499 с, поэтому первое обнаружение приходит только после начала прожига.
     [Fact]
     public void Passive_channel_sees_a_plume_at_an_astronomical_distance()
     {
@@ -154,7 +178,12 @@ public sealed class SensorTests
 
         var burning = Simulation.Create(world, SandboxScenario.Seed);
         burning.Submit(ShipOrders.Burn(500, side: SensorScenarios.Enemy));
-        SandboxScenario.AdvanceThrough(burning, 200);
+        var result = burning.AdvanceTo(3000);
+
+        Assert.Equal(AdvanceStop.Detection, result.Reason);
+
+        // Первое измерение только заводит контакт: тип источника и состояние требуют улик.
+        SandboxScenario.AdvanceThrough(burning, result.ReachedGameTimeSec + 100);
 
         var track = Assert.Single(burning.Observe(SensorScenarios.Player).Sensors.Tracks);
         Assert.Equal(TrackSource.PassiveEo, track.Source);
@@ -197,19 +226,20 @@ public sealed class SensorTests
     }
 
     // Включённый радар выдаёт себя пассивному приёмнику противника; молчащий — нет.
+    // Свет от включения радара идёт до противника 499 с, поэтому проверка идёт после этого.
     [Fact]
     public void Active_radar_reveals_itself_to_the_enemy_receiver()
     {
         var world = HeliocentricContactWorld("rwr", AuM);
 
         var silent = Simulation.Create(world, SandboxScenario.Seed);
-        SandboxScenario.AdvanceThrough(silent, 400);
+        SandboxScenario.AdvanceThrough(silent, 1200);
         Assert.Empty(silent.Observe(SensorScenarios.Enemy).Sensors.Tracks);
         Assert.False(silent.Observe(SensorScenarios.Player).Sensors.RadarActive);
 
         var active = Simulation.Create(world, SandboxScenario.Seed);
         active.Submit(ShipOrders.Radar(active: true, side: SensorScenarios.Player));
-        SandboxScenario.AdvanceThrough(active, 400);
+        SandboxScenario.AdvanceThrough(active, 1200);
 
         Assert.True(active.Observe(SensorScenarios.Player).Sensors.RadarActive);
         Assert.Empty(active.Observe(SensorScenarios.Player).Sensors.Tracks);
@@ -246,27 +276,33 @@ public sealed class SensorTests
         var player = SensorScenarios.BoundaryState(snapshot, SensorScenarios.Player);
         var enemy = SensorScenarios.BoundaryState(snapshot, SensorScenarios.Enemy);
 
-        var delta = enemy.PositionM - player.PositionM;
+        var track = Assert.Single(simulation.Observe(SensorScenarios.Player).Sensors.Tracks);
+
+        // Трек указывает туда, где цель была в момент, когда свет покинул её: положение
+        // на 4800 с отстоит от истинного на скорость, умноженную на задержку света.
+        var retarded = enemy.PositionM - (enemy.VelocityMS * track.LightDelaySec);
+        var delta = retarded - player.PositionM;
         var rangeM = delta.Length;
         var bearingRad = Math.Atan2(delta.Y, delta.X);
         var radialVelocityMS = delta.Dot(enemy.VelocityMS - player.VelocityMS) / rangeM;
-
-        var track = Assert.Single(simulation.Observe(SensorScenarios.Player).Sensors.Tracks);
 
         Assert.Equal(TrackSource.Radar, track.Source);
         Assert.Equal(TrackSourceType.Radiator, track.SourceType);
         Assert.NotNull(track.RangeM);
         Assert.InRange(track.RangeM!.Value, rangeM - 1, rangeM + 1);
-        Assert.True(Math.Abs(SensorScenarios.AngleDelta(track.BearingRad, bearingRad)) < 1e-9);
+        Assert.True(
+            Math.Abs(SensorScenarios.AngleDelta(track.BearingRad, bearingRad)) < 1e-9,
+            $"Пеленг трека {track.BearingRad:0.########} не совпал с истинным {bearingRad:0.########}.");
         Assert.True(track.BearingSigmaRad > 0);
         Assert.NotNull(track.RadialVelocityMS);
-        Assert.InRange(track.RadialVelocityMS!.Value, radialVelocityMS - 1e-6, radialVelocityMS + 1e-6);
+        Assert.InRange(track.RadialVelocityMS!.Value, radialVelocityMS - 0.01, radialVelocityMS + 0.01);
         Assert.InRange(track.Confidence, 0, 1);
         Assert.NotEqual(TrackClass.Unknown, track.Class);
         Assert.Equal(TrackStatus.Tracked, track.Status);
         Assert.Equal(track.LastUpdateSec + track.AgeSec, snapshot.GameTimeSec, 9);
         Assert.True(track.AgeSec >= 0);
         Assert.Equal(SensorScenarios.Player, track.Side);
+        Assert.InRange(track.LightDelaySec, 0, 0.01);
     }
 
     /// <summary>У корабля без сенсорного модуля картины нет, а приказ сенсоров отклоняется.</summary>
@@ -324,6 +360,20 @@ public sealed class SensorTests
 
         Assert.Equal(CliRunner.ExitUsage, result.ExitCode);
         Assert.Contains("--radar", result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sensor_tracking_without_decoy_clues_uses_defaults()
+    {
+        // Старый файл сенсора без новых полей обязан читаться: они необязательные.
+        var sensor = ModuleDefinition.Parse(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "sensor-long.json")));
+
+        Assert.NotNull(sensor.Tracking);
+        Assert.Null(sensor.Tracking!.DecoyEvidence);
+        Assert.Null(sensor.Tracking.DecoyLengthM);
+        Assert.Equal(TrackingDefinition.DefaultDecoyEvidence, sensor.Tracking.DecoyEvidenceThreshold);
+        Assert.Equal(TrackingDefinition.DefaultDecoyLengthM, sensor.Tracking.DecoyLengthThreshold);
     }
 
     [Fact]

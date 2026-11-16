@@ -5,8 +5,8 @@ using System.Text.Json.Serialization;
 namespace KosmoBoy.Sim;
 
 /// <summary>
-/// Вид модуля: двигатель, бак, RCS, пусковая, сенсор, навигация или жилой отсек.
-/// Имена членов в данных — snake_case.
+/// Вид модуля: двигатель, бак, RCS, пусковая, отстрельщик приманок, сенсор, навигация
+/// или жилой отсек. Имена членов в данных — snake_case.
 /// </summary>
 public enum ModuleKind
 {
@@ -14,6 +14,7 @@ public enum ModuleKind
     Tank,
     Rcs,
     Launcher,
+    DecoyLauncher,
     Sensor,
     Navigation,
     Habitat,
@@ -89,6 +90,13 @@ public sealed record ModuleDefinition
     /// <summary>Число ракет в одной пусковой.</summary>
     [JsonPropertyName("missile_capacity")]
     public int? MissileCapacity { get; init; }
+
+    /// <summary>
+    /// Описание приманки в отстрельщике: тип, масса, ёмкость, срок жизни, излучение, длина,
+    /// скорость выброса и сигнатура. Обязательно для модуля вида <see cref="ModuleKind.DecoyLauncher"/>.
+    /// </summary>
+    [JsonPropertyName("decoy")]
+    public DecoyLauncherDefinition? Decoy { get; init; }
 
     /// <summary>
     /// Каналы сенсорного модуля — пассивный оптико-электронный, радар и приёмник облучения.
@@ -212,6 +220,15 @@ public sealed record ModuleDefinition
 
                 break;
 
+            case ModuleKind.DecoyLauncher:
+                if (Decoy is null)
+                {
+                    throw new ContentFormatException($"У отстрельщика «{Id}» не задано описание приманки (decoy).");
+                }
+
+                Decoy.Validate(Id);
+                break;
+
             case ModuleKind.Sensor:
                 ValidateSensor();
                 break;
@@ -325,6 +342,7 @@ public sealed record ModuleDefinition
         arm_m = ArmM,
         missile_mass_kg = MissileMassKg,
         missile_capacity = MissileCapacity,
+        decoy = Decoy?.Canonical(),
         channels = Channels?.Canonical(),
         tracking = Tracking?.Canonical(),
         effects = Effects?.ToJsonString(),

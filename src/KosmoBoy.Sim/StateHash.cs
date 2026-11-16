@@ -24,7 +24,10 @@ internal static class StateHash
         IReadOnlyList<ShipState> ships,
         IReadOnlyList<string> shipFingerprints,
         IReadOnlyList<ShipState> stepBoundaryShips,
+        IReadOnlyList<DecoyState> decoys,
+        IReadOnlyList<DecoyState> stepBoundaryDecoys,
         IReadOnlyList<SensorSideState> sensors,
+        WorldHistory history,
         IReadOnlyList<PendingOrderSnapshot> pendingOrders,
         double stepSec,
         SimulationConfig config)
@@ -45,7 +48,26 @@ internal static class StateHash
             step_boundary_probe = Canonical(stepBoundaryProbe),
             ships = CanonicalShips(ships, shipFingerprints),
             step_boundary_ships = CanonicalShips(stepBoundaryShips, shipFingerprints),
+            decoys = decoys.Select(Canonical).ToArray(),
+            step_boundary_decoys = stepBoundaryDecoys.Select(Canonical).ToArray(),
             sensors = sensors.Select(Canonical).ToArray(),
+            history = history.Nodes.Select(node => new
+            {
+                time_s = node.TimeSec,
+                objects = node.Objects
+                    .OrderBy(item => item.Id)
+                    .Select(item => new
+                    {
+                        id = item.Id,
+                        position_m = new[] { item.Motion.PositionM.X, item.Motion.PositionM.Y },
+                        velocity_m_s = new[] { item.Motion.VelocityMS.X, item.Motion.VelocityMS.Y },
+                        angle_rad = item.AngleRad,
+                        thrust_n = item.ThrustN,
+                        radar_active = item.RadarActive,
+                        ecm = DataNames.Of(item.EcmMode),
+                    })
+                    .ToArray(),
+            }).ToArray(),
             pending_orders = pendingOrders.Select(order => new
             {
                 kind = DataNames.Of(order.Kind),
@@ -62,6 +84,17 @@ internal static class StateHash
                 attitude_quantum_s = config.AttitudeQuantumSec,
                 sensor_quantum_s = config.SensorQuantumSec,
                 sensor_detection_ratio = config.SensorDetectionRatio,
+                sensor_loss_ratio = config.SensorLossRatio,
+                track_stale_extra_s = config.TrackStaleExtraSec,
+                track_lost_after_stale_s = config.TrackLostAfterStaleSec,
+                track_acceleration_uncertainty_m_s2 = config.TrackAccelerationUncertaintyMPerS2,
+                track_extrapolation_step_s = config.TrackExtrapolationStepSec,
+                light_delay_buffer_nodes = config.LightDelayBufferNodes,
+                false_tracks_per_deceiver = config.FalseTracksPerDeceiver,
+                false_track_range_offset_m = config.FalseTrackRangeOffsetM,
+                false_track_radial_velocity_m_s = config.FalseTrackRadialVelocityMS,
+                warp_ceiling_transit = config.WarpCeilingTransit,
+                warp_ceiling_contact = config.WarpCeilingContact,
             },
             ended,
         });
@@ -69,28 +102,49 @@ internal static class StateHash
         return Hashing.Short(canonical);
     }
 
-    /// <summary>Состояние сенсоров стороны: режим радара и все треки с накопленными уликами.</summary>
+    private static object Canonical(DecoyState decoy) => new
+    {
+        id = decoy.Id,
+        type = decoy.Definition.Type,
+        side = decoy.Side.Value,
+        position_m = new[] { decoy.Motion.PositionM.X, decoy.Motion.PositionM.Y },
+        velocity_m_s = new[] { decoy.Motion.VelocityMS.X, decoy.Motion.VelocityMS.Y },
+        launch_time_s = decoy.LaunchTimeSec,
+        expires_at_s = decoy.ExpiresAtSec,
+    };
+
+    /// <summary>Состояние сенсоров стороны: режимы, треки с уликами, оценкой и статусом.</summary>
     private static object Canonical(SensorSideState state) => new
     {
         radar_active = state.RadarActive,
+        ecm = DataNames.Of(state.EcmMode),
         next_track_id = state.NextTrackId,
         tracks = state.Tracks
             .OrderBy(track => track.Id)
             .Select(track => new
             {
                 id = track.Id,
-                target = track.TargetIndex,
+                target = track.TargetId,
+                target_kind = DataNames.Of(track.TargetKind),
+                is_false = track.IsFalse,
                 bearing_rad = track.BearingRad,
                 bearing_sigma_rad = track.BearingSigmaRad,
                 range_m = track.RangeM,
                 range_sigma_m = track.RangeSigmaM,
                 radial_velocity_m_s = track.RadialVelocityMS,
+                radial_velocity_sigma_m_s = track.RadialVelocitySigmaMS,
                 source = DataNames.Of(track.Source),
                 source_type = track.SourceType is { } type ? DataNames.Of(type) : null,
                 track_class = DataNames.Of(track.Class),
                 evidence_s = track.EvidenceSec,
+                decoy_evidence_s = track.DecoyEvidenceSec,
                 last_update_s = track.LastUpdateSec,
+                light_delay_s = track.LightDelaySec,
                 state_flags = (int)track.StateFlags,
+                fresh = track.Fresh,
+                stale_after_s = track.StaleAfterSec,
+                estimate = Canonical(track.Estimate),
+                estimate_time_s = track.EstimateTimeSec,
             })
             .ToArray(),
     };

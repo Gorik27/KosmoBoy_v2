@@ -26,6 +26,7 @@ public static class CliRunner
                                      [--burn-direction <рад>] [--jettison <индекс>]
                                      [--jettison-at <секунды>] [--tank-order <i,j,...>]
                                      [--radar <active|silent>]
+                                     [--ecm <noise|deceive|off>] [--decoys]
 
           <сценарий.json>  файл сценария (формат 2)
           --seed           зерно случайности, целое неотрицательное; по умолчанию 1
@@ -47,6 +48,9 @@ public static class CliRunner
           --tank-order     порядок расхода баков, например 1,0,2
           --radar          режим радара первого корабля: active (включить, выдаёт себя
                            чужим приёмникам облучения) или silent (только пассивные каналы)
+          --ecm            помеха первого корабля: noise (шумовая, глушит и свой приём),
+                           deceive (поддельные отметки) или off (выключить)
+          --decoys         отстрелить тепловую ловушку из отстрельщика первого корабля
           --help           показать эту справку
         """;
 
@@ -82,6 +86,8 @@ public static class CliRunner
         double? jettisonAtSec = null;
         int[]? tankOrder = null;
         string? radarMode = null;
+        string? ecmMode = null;
+        var launchDecoy = false;
 
         for (var index = 1; index < args.Count; index++)
         {
@@ -234,6 +240,21 @@ public static class CliRunner
                     radarMode = args[index];
                     break;
 
+                case "--ecm":
+                    if (index + 1 >= args.Count || args[++index] is not ("noise" or "deceive" or "off"))
+                    {
+                        error.WriteLine("После --ecm ожидается noise, deceive или off.");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    ecmMode = args[index];
+                    break;
+
+                case "--decoys":
+                    launchDecoy = true;
+                    break;
+
                 default:
                     error.WriteLine($"Неизвестный аргумент: {args[index]}.");
                     WriteUsage(error);
@@ -305,11 +326,14 @@ public static class CliRunner
         var hasShipCommands = burnDeltaVMS is not null
                               || jettisons.Count > 0
                               || tankOrder is not null
-                              || radarMode is not null;
+                              || radarMode is not null
+                              || ecmMode is not null
+                              || launchDecoy;
         if (hasShipCommands && commandedSide is null)
         {
             error.WriteLine(
-                "В сценарии нет ни одного корабля: приказы --burn, --jettison, --tank-order и --radar некуда отдать.");
+                "В сценарии нет ни одного корабля: приказы --burn, --jettison, --tank-order, --radar, " +
+                "--ecm и --decoys некуда отдать.");
             return ExitUsage;
         }
 
@@ -369,6 +393,25 @@ public static class CliRunner
                     Kind = OrderKind.Sensors,
                     Side = sideId,
                     Arguments = new JsonObject { ["radar"] = radarMode },
+                });
+            }
+
+            if (ecmMode is not null)
+            {
+                simulation.Submit(new Order
+                {
+                    Kind = OrderKind.Ecm,
+                    Side = sideId,
+                    Arguments = new JsonObject { ["mode"] = ecmMode },
+                });
+            }
+
+            if (launchDecoy)
+            {
+                simulation.Submit(new Order
+                {
+                    Kind = OrderKind.Decoys,
+                    Side = sideId,
                 });
             }
 

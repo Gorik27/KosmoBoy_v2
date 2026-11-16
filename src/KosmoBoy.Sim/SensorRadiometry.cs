@@ -66,6 +66,34 @@ internal static class SensorRadiometry
                / (channel.ThresholdIrradianceWPerM2 * detectionRatio);
     }
 
+    /// <summary>
+    /// Отношение мощности шумовой помехи к мощности эха на входе приёмника, <c>J/S</c>.
+    /// Постановщик светит в приёмник жертвы: <c>J = P_j·G_j·G·λ²/((4π)²·R_j²)</c>, эхо —
+    /// <c>S = P_t·G²·λ²·σ/((4π)³·R⁴)</c>, поэтому <c>J/S = P_j·G_j·4π·R⁴/(P_t·G·σ·R_j²)</c>.
+    /// Дальность при этом падает как <c>(1 + J/S)^(−1/4)</c>.
+    /// </summary>
+    public static double NoiseJammingRatio(
+        double jammerPowerW,
+        double jammerGain,
+        double victimRadarGain,
+        double victimRadarPowerW,
+        double targetRcsM2,
+        double rangeToTargetM,
+        double rangeToJammerM)
+    {
+        var safeRcsM2 = Math.Max(targetRcsM2, 1e-9);
+        var safeJammerRangeM = Math.Max(rangeToJammerM, 1);
+        var rangeSquared = rangeToTargetM * rangeToTargetM;
+
+        return jammerPowerW
+               * jammerGain
+               * 4
+               * Math.PI
+               * rangeSquared
+               * rangeSquared
+               / (victimRadarPowerW * victimRadarGain * safeRcsM2 * safeJammerRangeM * safeJammerRangeM);
+    }
+
     /// <summary>Абсолютное отношение сигнал/шум пассивного канала по отношению к порогу.</summary>
     public static double PassiveAbsoluteSnr(double ratio, double detectionRatio) => ratio * detectionRatio;
 

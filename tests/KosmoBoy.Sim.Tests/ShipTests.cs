@@ -9,15 +9,16 @@ namespace KosmoBoy.Sim.Tests;
 /// </summary>
 public sealed class ShipTests
 {
-    private const double KorvetWetMassKg = 416_000;
-    private const double KorvetDryMassKg = 79_000;
+    private const double KorvetWetMassKg = 416_100;
+    private const double KorvetDryMassKg = 79_060;
     private const double KorvetMainPropellantKg = 320_000;
     private const double KorvetRcsPropellantKg = 5_000;
     private const double KorvetAmmoMassKg = 12_000;
+    private const double KorvetDecoyMassKg = 40;
     private const double KorvetDeltaVWithJettisonMS = 13_302.16;
     private const double KorvetDeltaVWithoutJettisonMS = 12_941.87;
     private const double KorvetFullThrustTimeSec = 2_824.315;
-    private const double KorvetInertiaKgM2 = 41_600_000;
+    private const double KorvetInertiaKgM2 = 41_610_000;
 
     [Fact]
     public void Korvet_loadout_gives_the_expected_mass_delta_v_and_burn_time() // T05
@@ -32,7 +33,9 @@ public sealed class ShipTests
         Assert.Equal(KorvetMainPropellantKg, performance.MainPropellantKg, 3);
         Assert.Equal(KorvetRcsPropellantKg, performance.RcsPropellantKg, 3);
         Assert.Equal(KorvetAmmoMassKg, performance.AmmoMassKg, 3);
+        Assert.Equal(KorvetDecoyMassKg, performance.DecoyMassKg, 3);
         Assert.Equal(8, ship.State.AmmoCount);
+        Assert.Equal(8, ship.State.DecoyCount);
         Assert.Equal(KorvetInertiaKgM2, performance.MomentOfInertiaKgM2, 0);
 
         AssertRelative(performance.DeltaVWithJettisonMS, KorvetDeltaVWithJettisonMS, 0.005, "Δv со сбросом");
@@ -69,10 +72,10 @@ public sealed class ShipTests
 
         var massDropKg = beforeShip.Performance.WetMassKg - afterShip.Performance.WetMassKg;
         Assert.Equal(166_000, massDropKg, 3);
-        Assert.Equal(73_000, afterShip.Performance.DryMassKg, 3);
+        Assert.Equal(73_060, afterShip.Performance.DryMassKg, 3);
         Assert.Equal(160_000, afterShip.Performance.MainPropellantKg, 3);
-        Assert.Equal(25_000_000, afterShip.Performance.MomentOfInertiaKgM2, 0);
-        Assert.Equal(9_017.08, afterShip.Performance.DeltaVWithJettisonMS, 1);
+        Assert.Equal(25_010_000, afterShip.Performance.MomentOfInertiaKgM2, 0);
+        Assert.Equal(9_010.8, afterShip.Performance.DeltaVWithJettisonMS, 1);
 
         Assert.True(afterShip.Tanks[0].Jettisoned);
         Assert.Equal(0, afterShip.Tanks[0].FillKg, 3);

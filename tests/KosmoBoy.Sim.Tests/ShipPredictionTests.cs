@@ -64,7 +64,7 @@ public sealed class ShipPredictionTests
         var errorM = predictedEnd.Motion.PositionM.DistanceTo(actual.State.Motion.PositionM);
         Assert.True(errorM <= 100, $"Прогноз с прожигом разошёлся с прогоном на {errorM:0.###} м при допуске 100 м.");
         Assert.Equal(actual.Performance.WetMassKg, predictedEnd.Tanks.Sum(tank => tank.FillKg)
-            + actual.Performance.DryMassKg + actual.Performance.AmmoMassKg, 0);
+            + actual.Performance.DryMassKg + actual.Performance.AmmoMassKg + actual.Performance.DecoyMassKg, 0);
     }
 
     [Fact]

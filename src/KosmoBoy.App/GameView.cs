@@ -39,6 +39,7 @@ internal sealed class GameView : Control
     private static readonly IBrush DisabledBrush = Solid("#1a2432");
     private static readonly IBrush GridBrush = Solid("#152134");
     private static readonly IBrush OverlayBrush = Solid("#e605080e");
+    private static readonly IBrush TruthBrush = Solid("#7d8ba0");
 
     private static readonly IPen PanelBorderPen = new Pen(Solid("#3c5574"), 1);
     private static readonly IPen BodyPen = new Pen(Solid("#6f8db3"), 1);
@@ -54,6 +55,7 @@ internal sealed class GameView : Control
     private static readonly IPen ButtonBorderPen = new Pen(Solid("#54749a"), 1);
     private static readonly IPen WarningPen = new Pen(Solid("#ffb86b"), 1.2);
     private static readonly IPen DangerPen = new Pen(Solid("#ff5d6c"), 1.4);
+    private static readonly IPen TruthPen = new Pen(Solid("#7d8ba0"), 1.2, DashStyle.Dash);
 
     private static readonly Typeface RegularTypeface = new("Segoe UI", FontStyle.Normal, FontWeight.Normal);
     private static readonly Typeface BoldTypeface = new("Segoe UI", FontStyle.Normal, FontWeight.SemiBold);
@@ -70,6 +72,7 @@ internal sealed class GameView : Control
     private readonly List<string> _settingsWarnings = [];
     private readonly string? _scenarioPath;
     private readonly IReadOnlyList<string> _startupArgs;
+    private readonly bool _ironman;
 
     private DispatcherTimer? _timer;
     private double _lastRealTimeSec;
@@ -99,6 +102,7 @@ internal sealed class GameView : Control
     private int _layoutIndex;
     private bool _showGrid;
     private bool _showHelp;
+    private bool _showTruth;
     private double _burnDeltaVMS = 100;
     private bool _burnRetrograde;
     private bool _dragging;
@@ -115,6 +119,7 @@ internal sealed class GameView : Control
         _settingsWarnings.AddRange(_layouts.Warnings);
 
         _startupArgs = [.. args];
+        _ironman = args.Contains("--ironman", StringComparer.Ordinal);
         _scenarioPath = AppPaths.FindScenario(args);
         LoadWorld();
     }
@@ -149,6 +154,11 @@ internal sealed class GameView : Control
             DrawPrediction(context);
             DrawBodies(context);
             DrawOwnShip(context);
+            if (_showTruth)
+            {
+                DrawTruthLayer(context);
+            }
+
             DrawOffscreenPointers(context);
             DrawScaleBar(context);
             DrawLevelTransition(context);
@@ -893,6 +903,9 @@ internal sealed class GameView : Control
             case "grid.toggle":
                 _showGrid = !_showGrid;
                 break;
+            case "debug.eye":
+                ToggleTruthEye();
+                break;
             case "burn.execute":
                 ExecuteBurn();
                 break;
@@ -1097,6 +1110,67 @@ internal sealed class GameView : Control
 
             Text(context, "корабль", point.X + 10, point.Y - 20, ShipBrush, 10);
         }
+    }
+
+    /// <summary>
+    /// Всевидящее око — отладочный слой показа, а не источник данных: истинные положения чужих
+    /// кораблей и приманок рисуются приглушённым пунктиром. Он не попадает ни в панель цели,
+    /// ни в журнал, не влияет на ИИ и физику и недоступен в Ironman.
+    /// </summary>
+    private void ToggleTruthEye()
+    {
+        if (_ironman)
+        {
+            _showTruth = false;
+            _banner = "Всевидящее око недоступно в Ironman: отладочный слой выключен.";
+            _bannerUntil = RealTimeSec + 5;
+            return;
+        }
+
+        _showTruth = !_showTruth;
+        _banner = _showTruth
+            ? "Всевидящее око включено: истинные положения показаны пунктиром."
+            : "Всевидящее око выключено.";
+        _bannerUntil = RealTimeSec + 4;
+    }
+
+    private void DrawTruthLayer(DrawingContext context)
+    {
+        if (_snapshot is null)
+        {
+            return;
+        }
+
+        foreach (var ship in _snapshot.Ships)
+        {
+            if (ship.State.Side == _playerSide)
+            {
+                continue;
+            }
+
+            DrawTruthMark(context, ship.State.Motion.PositionM, $"истина: {ship.ShipName}");
+        }
+
+        foreach (var decoy in _snapshot.Decoys)
+        {
+            DrawTruthMark(context, decoy.PositionM, $"истина: приманка {decoy.Type}");
+        }
+    }
+
+    private void DrawTruthMark(DrawingContext context, Vec2 positionM, string label)
+    {
+        var point = _camera.WorldToScreen(positionM);
+        if (!IsInside(point, 30))
+        {
+            return;
+        }
+
+        context.DrawEllipse(null, TruthPen, point, 14, 14);
+        context.DrawLine(TruthPen, point + new Vector(-19, 0), point + new Vector(-9, 0));
+        context.DrawLine(TruthPen, point + new Vector(9, 0), point + new Vector(19, 0));
+        context.DrawLine(TruthPen, point + new Vector(0, -19), point + new Vector(0, -9));
+        context.DrawLine(TruthPen, point + new Vector(0, 9), point + new Vector(0, 19));
+        Text(context, label, point.X + 16, point.Y - 22, TruthBrush, 10);
     }
 
     private Vec2 RelativeVelocity(ShipSnapshot ship)
@@ -1316,6 +1390,12 @@ internal sealed class GameView : Control
             Text(context, $"Уровень: {_level.Russian()}   ориентация: {orientation}", x, y, TextBrush, 11);
             y += line;
 
+            if (_showTruth)
+            {
+                Text(context, "Всевидящее око: истинные положения пунктиром", x, y, TruthBrush, 11);
+                y += line;
+            }
+
             var dominant = _dominantBody?.Name ?? "—";
             var target = TargetBody()?.Name ?? "—";
             Text(context, $"Доминирующее тело: {dominant}   цель: {target}", x, y, TextBrush, 11);
@@ -1497,6 +1577,7 @@ internal sealed class GameView : Control
             "P — пауза, E — до события, , / . — ступени множителя, Пробел — ×1",
             "F5 / F6 / F7 — раскладки «Перелёт», «Бой», «Отладка скриптов»",
             "G — сетка, Enter — прожиг, ↑ / ↓ — Δv, B — направление прожига",
+            "F2 — «Всевидящее око»: истина пунктиром; в Ironman недоступно",
             "Левый клик по телу — сделать целью; клик по указателю — перейти к объекту",
             "F1 — эта справка, Esc — пауза или закрыть справку",
         };

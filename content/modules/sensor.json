@@ -38,6 +38,8 @@
     "state_evidence": 3000.0,
     "silhouette_evidence": 6000.0,
     "confidence_evidence": 1200.0,
-    "silhouette_length_m": 100.0
+    "silhouette_length_m": 100.0,
+    "decoy_evidence": 300.0,
+    "decoy_length_m": 20.0
   }
 }

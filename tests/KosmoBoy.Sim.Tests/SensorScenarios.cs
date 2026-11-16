@@ -103,10 +103,21 @@ internal static class SensorScenarios
         Math.Atan2(-Math.Sin(meanAnomalyRad), 1 - Math.Cos(meanAnomalyRad));
 
     /// <summary>Корабль с сенсором долгого накопления (τ = 100 с) из фикстуры теста.</summary>
-    public static ShipDefinition LongAccumulationShip()
+    public static ShipDefinition LongAccumulationShip() => ShipWithSensorFixture("sensor-long.json");
+
+    /// <summary>Корабль только с радаром (τ = 1 с): пассивный канал и RWR слепы.</summary>
+    public static ShipDefinition RadarOnlyShip() => ShipWithSensorFixture("sensor-radar-only.json");
+
+    /// <summary>Корабль только с радаром долгого накопления (τ = 100 с).</summary>
+    public static ShipDefinition RadarOnlyLongShip() => ShipWithSensorFixture("sensor-radar-long-only.json");
+
+    /// <summary>Корабль с широким пассивным каналом: радиаторы видны на 1 а.е. и дальше.</summary>
+    public static ShipDefinition WidePassiveShip() => ShipWithSensorFixture("sensor-wide-passive.json");
+
+    private static ShipDefinition ShipWithSensorFixture(string fixtureName)
     {
         var sensor = ModuleDefinition.Parse(
-            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "sensor-long.json")));
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", fixtureName)));
         var korvet = SandboxScenario.Load("ship-korvet").Ships["korvet"];
         var modules = new Dictionary<string, ModuleDefinition>(korvet.Modules, StringComparer.Ordinal)
         {
