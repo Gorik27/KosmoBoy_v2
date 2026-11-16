@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace KosmoBoy.Sim;
@@ -114,26 +115,38 @@ public sealed class StarSystemDefinition
         return system;
     }
 
-    private string CanonicalJson() => JsonSerializer.Serialize(new
+    private string CanonicalJson()
     {
-        format_version = FormatVersion,
-        id = Id,
-        name = Name,
-        epoch_unix_s = EpochUnixSeconds,
-        star = new
+        var star = new JsonObject
         {
-            id = Star.Id,
-            name = Star.Name,
-            mass_kg = Star.MassKg,
-            radius_m = Star.RadiusM,
-        },
-        bodies = Bodies.Select(body => new
+            ["id"] = Star.Id,
+            ["name"] = Star.Name,
+            ["mass_kg"] = Star.MassKg,
+            ["radius_m"] = Star.RadiusM,
+        };
+
+        // Необязательное поле входит в отпечаток только когда задано: карты без него
+        // сохраняют свою идентичность.
+        if (Star.LuminosityW is { } luminosity)
         {
-            id = body.Id,
-            name = body.Name,
-            mass_kg = body.MassKg,
-            radius_m = body.RadiusM,
-            orbit = body.Orbit.Canonical(),
-        }).ToArray(),
-    });
+            star["luminosity_w"] = luminosity;
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            format_version = FormatVersion,
+            id = Id,
+            name = Name,
+            epoch_unix_s = EpochUnixSeconds,
+            star,
+            bodies = Bodies.Select(body => new
+            {
+                id = body.Id,
+                name = body.Name,
+                mass_kg = body.MassKg,
+                radius_m = body.RadiusM,
+                orbit = body.Orbit.Canonical(),
+            }).ToArray(),
+        });
+    }
 }

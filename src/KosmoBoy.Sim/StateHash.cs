@@ -24,6 +24,7 @@ internal static class StateHash
         IReadOnlyList<ShipState> ships,
         IReadOnlyList<string> shipFingerprints,
         IReadOnlyList<ShipState> stepBoundaryShips,
+        IReadOnlyList<SensorSideState> sensors,
         IReadOnlyList<PendingOrderSnapshot> pendingOrders,
         double stepSec,
         SimulationConfig config)
@@ -44,6 +45,7 @@ internal static class StateHash
             step_boundary_probe = Canonical(stepBoundaryProbe),
             ships = CanonicalShips(ships, shipFingerprints),
             step_boundary_ships = CanonicalShips(stepBoundaryShips, shipFingerprints),
+            sensors = sensors.Select(Canonical).ToArray(),
             pending_orders = pendingOrders.Select(order => new
             {
                 kind = DataNames.Of(order.Kind),
@@ -58,12 +60,40 @@ internal static class StateHash
                 acceleration_budget_m_s2 = config.AccelerationBudgetMPerS2,
                 minimum_step_s = config.MinimumStepSec,
                 attitude_quantum_s = config.AttitudeQuantumSec,
+                sensor_quantum_s = config.SensorQuantumSec,
+                sensor_detection_ratio = config.SensorDetectionRatio,
             },
             ended,
         });
 
         return Hashing.Short(canonical);
     }
+
+    /// <summary>Состояние сенсоров стороны: режим радара и все треки с накопленными уликами.</summary>
+    private static object Canonical(SensorSideState state) => new
+    {
+        radar_active = state.RadarActive,
+        next_track_id = state.NextTrackId,
+        tracks = state.Tracks
+            .OrderBy(track => track.Id)
+            .Select(track => new
+            {
+                id = track.Id,
+                target = track.TargetIndex,
+                bearing_rad = track.BearingRad,
+                bearing_sigma_rad = track.BearingSigmaRad,
+                range_m = track.RangeM,
+                range_sigma_m = track.RangeSigmaM,
+                radial_velocity_m_s = track.RadialVelocityMS,
+                source = DataNames.Of(track.Source),
+                source_type = track.SourceType is { } type ? DataNames.Of(type) : null,
+                track_class = DataNames.Of(track.Class),
+                evidence_s = track.EvidenceSec,
+                last_update_s = track.LastUpdateSec,
+                state_flags = (int)track.StateFlags,
+            })
+            .ToArray(),
+    };
 
     private static object? Canonical(ProbeState? state) => state is { } value
         ? new

@@ -91,6 +91,19 @@ public sealed record ModuleDefinition
     public int? MissileCapacity { get; init; }
 
     /// <summary>
+    /// Каналы сенсорного модуля — пассивный оптико-электронный, радар и приёмник облучения.
+    /// Обязательны для модуля вида <see cref="ModuleKind.Sensor"/>.
+    /// </summary>
+    [JsonPropertyName("channels")]
+    public SensorChannelsDefinition? Channels { get; init; }
+
+    /// <summary>
+    /// Правила бортовой обработки треков: пороги улик идентификации. Обязательны для сенсора.
+    /// </summary>
+    [JsonPropertyName("tracking")]
+    public TrackingDefinition? Tracking { get; init; }
+
+    /// <summary>
     /// Зарезервированное поле эффектов модуля (тикет 04, § 1): принимается и не читается.
     /// Движок эффектов — отдельное решение, но формат данных под него готов.
     /// </summary>
@@ -200,6 +213,9 @@ public sealed record ModuleDefinition
                 break;
 
             case ModuleKind.Sensor:
+                ValidateSensor();
+                break;
+
             case ModuleKind.Navigation:
             case ModuleKind.Habitat:
                 break;
@@ -234,6 +250,22 @@ public sealed record ModuleDefinition
         {
             throw new ContentFormatException($"У модуля «{Id}» не задан тип рабочего тела (propellant).");
         }
+    }
+
+    private void ValidateSensor()
+    {
+        if (Channels is null)
+        {
+            throw new ContentFormatException($"У сенсора «{Id}» не заданы каналы (channels).");
+        }
+
+        if (Tracking is null)
+        {
+            throw new ContentFormatException($"У сенсора «{Id}» не заданы правила обработки треков (tracking).");
+        }
+
+        Channels.Validate(Id);
+        Tracking.Validate(Id);
     }
 
     private void ValidateThrottleMinimum()
@@ -293,6 +325,8 @@ public sealed record ModuleDefinition
         arm_m = ArmM,
         missile_mass_kg = MissileMassKg,
         missile_capacity = MissileCapacity,
+        channels = Channels?.Canonical(),
+        tracking = Tracking?.Canonical(),
         effects = Effects?.ToJsonString(),
         engine_max_continuous_s = EngineMaxContinuousSec,
         engine_life_s = EngineLifeSec,

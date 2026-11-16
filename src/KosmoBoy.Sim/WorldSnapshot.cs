@@ -3,7 +3,7 @@ namespace KosmoBoy.Sim;
 /// <summary>Истинное состояние мира: источник сохранения, тестов и отладочного слоя показа.</summary>
 public sealed record WorldSnapshot
 {
-    public const int CurrentFormatVersion = 2;
+    public const int CurrentFormatVersion = 3;
 
     public required int FormatVersion { get; init; }
 
@@ -27,6 +27,12 @@ public sealed record WorldSnapshot
 
     /// <summary>Корабли сторон на момент снимка; порядок совпадает с порядком сторон.</summary>
     public required IReadOnlyList<ShipSnapshot> Ships { get; init; }
+
+    /// <summary>
+    /// Сенсорные картины сторон — объявленное состояние подсистемы сенсоров: режим радара и треки.
+    /// Порядок совпадает с <see cref="Ships"/>: картина принадлежит кораблю стороны.
+    /// </summary>
+    public required IReadOnlyList<SensorSnapshot> Sensors { get; init; }
 
     /// <summary>
     /// Время последней границы полного шага — якорь расчёта. Следующий шаг движок делает

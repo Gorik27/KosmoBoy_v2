@@ -7,7 +7,8 @@
     "id": "sun",
     "name": "Солнце",
     "mass_kg": 1.98847e30,
-    "radius_m": 6.957e8
+    "radius_m": 6.957e8,
+    "luminosity_w": 3.828e26
   },
   "bodies": [
     {

@@ -17,6 +17,8 @@ internal sealed record JettisonCommand(int TankIndex) : ShipCommand;
 
 internal sealed record TankOrderCommand(int[] Tanks) : ShipCommand;
 
+internal sealed record SensorsCommand(bool RadarActive) : ShipCommand;
+
 /// <summary>
 /// Разбор аргументов приказа. Приказ — данные, поэтому ошибка в имени или типе аргумента
 /// отклоняет его с понятным сообщением, а не молча даёт значение по умолчанию.
@@ -27,6 +29,7 @@ internal static class OrderParser
     private static readonly string[] AttitudeKeys = ["direction_rad", "preset"];
     private static readonly string[] JettisonKeys = ["tank"];
     private static readonly string[] TankOrderKeys = ["tanks"];
+    private static readonly string[] SensorsKeys = ["radar"];
 
     public static bool TryParse(Order order, ShipModel model, ShipState state, out ShipCommand command, out string error)
     {
@@ -52,6 +55,9 @@ internal static class OrderParser
 
                 case OrderKind.TankOrder:
                     return TryParseTankOrder(order.Arguments, model, out command, out error);
+
+                case OrderKind.Sensors:
+                    return TryParseSensors(order.Arguments, model, out command, out error);
 
                 default:
                     error = $"Приказ «{DataNames.Of(order.Kind)}» не поддерживается на этом этапе.";
@@ -218,6 +224,52 @@ internal static class OrderParser
 
         command = new TankOrderCommand(tanks);
         return true;
+    }
+
+    /// <summary>
+    /// Приказ сенсоров: режим радара. Включённый радар даёт дальность и радиальную скорость,
+    /// но выдаёт корабль чужим приёмникам облучения — это решение с ценой.
+    /// </summary>
+    private static bool TryParseSensors(
+        JsonObject? arguments,
+        ShipModel model,
+        out ShipCommand command,
+        out string error)
+    {
+        command = null!;
+        error = string.Empty;
+
+        if (!EnsureOnly(arguments, SensorsKeys, out error))
+        {
+            return false;
+        }
+
+        if (model.Sensor is null)
+        {
+            error = $"У корабля «{model.Definition.Id}» нет сенсорного модуля: приказ сенсоров отклонён.";
+            return false;
+        }
+
+        if (arguments?["radar"] is not JsonValue value || !value.TryGetValue<string>(out var mode))
+        {
+            error = "Не задан режим радара (radar): нужен active или silent.";
+            return false;
+        }
+
+        switch (mode)
+        {
+            case "active":
+                command = new SensorsCommand(RadarActive: true);
+                return true;
+
+            case "silent":
+                command = new SensorsCommand(RadarActive: false);
+                return true;
+
+            default:
+                error = $"Неизвестный режим радара «{mode}»: поддерживаются active и silent.";
+                return false;
+        }
     }
 
     private static bool TryDirection(

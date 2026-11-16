@@ -20,5 +20,12 @@
     { "module": "navigation", "count": 1 },
     { "module": "habitat", "count": 1 }
   ],
-  "tank_order": [0, 1, 2]
+  "tank_order": [0, 1, 2],
+  "signature": {
+    "rcs_m2": { "nose": 2.0, "side": 10.0, "stern": 8.0 },
+    "optical_cross_m2": { "nose": 30.0, "side": 60.0, "stern": 25.0 },
+    "albedo": { "nose": 0.35, "side": 0.55, "stern": 0.45 },
+    "radiator_temperature_k": 400.0,
+    "plume_radiated_fraction": 0.2
+  }
 }

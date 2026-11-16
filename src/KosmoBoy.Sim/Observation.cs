@@ -13,4 +13,11 @@ public sealed record Observation
 
     /// <summary>Свой корабль стороны; null — у стороны нет корабля.</summary>
     public ShipSnapshot? OwnShip { get; init; }
+
+    /// <summary>
+    /// Сенсорная картина: режим радара и треки. Чужие объекты видны только как треки —
+    /// с пеленгом, дальностью (может отсутствовать), их σ, классом, уверенностью, источником
+    /// и возрастом данных.
+    /// </summary>
+    public required SensorSnapshot Sensors { get; init; }
 }

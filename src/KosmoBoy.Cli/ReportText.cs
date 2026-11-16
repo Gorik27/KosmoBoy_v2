@@ -96,8 +96,77 @@ internal static class ReportText
             AppendShip(text, ship);
         }
 
+        AppendSensors(text, snapshot.Sensors);
+
         text.Append("  Шаг: ").Append(Seconds(snapshot.StepSec)).Append(" с\n");
         return text.ToString();
+    }
+
+    /// <summary>
+    /// Сенсорная картина стороны так, как её увидит игрок: режим радара и треки с пеленгом,
+    /// дальностью (может отсутствовать), их σ, классом, уверенностью, источником и возрастом.
+    /// </summary>
+    private static void AppendSensors(StringBuilder text, IReadOnlyList<SensorSnapshot> sensors)
+    {
+        foreach (var sensor in sensors)
+        {
+            text.Append("  Сенсоры ").Append(sensor.Side.Value).Append(": ");
+            if (!sensor.HasSensorModule)
+            {
+                text.Append("сенсорного модуля нет, треков нет\n");
+                continue;
+            }
+
+            text.Append("радар ").Append(sensor.RadarActive ? "включён" : "молчит")
+                .Append(", треков: ").Append(sensor.Tracks.Count.ToString(CultureInfo.InvariantCulture))
+                .Append('\n');
+
+            foreach (var track in sensor.Tracks)
+            {
+                AppendTrack(text, track);
+            }
+        }
+    }
+
+    private static void AppendTrack(StringBuilder text, TrackSnapshot track)
+    {
+        text.Append("    Трек ").Append(track.Id.ToString(CultureInfo.InvariantCulture))
+            .Append(": пеленг ").Append(Precise(track.BearingRad)).Append(" рад (σ ")
+            .Append(SmallNumber(track.BearingSigmaRad)).Append(')');
+
+        if (track.RangeM is { } rangeM)
+        {
+            text.Append(", дальность ").Append(Kilometers(rangeM));
+            if (track.RangeSigmaM is { } rangeSigmaM)
+            {
+                text.Append(" (σ ").Append(Meters(rangeSigmaM)).Append(')');
+            }
+        }
+        else
+        {
+            text.Append(", дальности нет");
+        }
+
+        if (track.RadialVelocityMS is { } radialVelocityMS)
+        {
+            text.Append(", радиальная скорость ").Append(Precise(radialVelocityMS)).Append(" м/с");
+        }
+
+        text.Append(", класс ").Append(track.ClassName)
+            .Append(" (уверенность ").Append(track.Confidence.ToString("0.###", CultureInfo.InvariantCulture)).Append(')')
+            .Append(", источник ").Append(track.SourceName);
+
+        if (track.SourceTypeName is { } sourceType)
+        {
+            text.Append(", тип ").Append(sourceType);
+        }
+
+        if (track.StateName.Length > 0)
+        {
+            text.Append(", состояние ").Append(track.StateName);
+        }
+
+        text.Append(", возраст ").Append(Seconds(track.AgeSec)).Append(" с\n");
     }
 
     /// <summary>
@@ -252,6 +321,9 @@ internal static class ReportText
 
     private static string MetersPerSecond(double value) =>
         SmallNumber(value) + " м/с";
+
+    private static string Meters(double value) =>
+        SmallNumber(value) + " м";
 
     private static string SmallNumber(double value)
     {

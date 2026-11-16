@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace KosmoBoy.Sim;
@@ -137,6 +138,14 @@ public sealed record ShipDefinition
     [JsonPropertyName("tank_order")]
     public IReadOnlyList<int>? TankOrder { get; init; }
 
+    /// <summary>
+    /// Сигнатура корабля для сенсоров: RCS, оптическое сечение и альбедо по трём секторам,
+    /// температура радиаторов и доля излучения факела. Отсутствие — значения по умолчанию
+    /// из справочника (<see cref="SignatureDefinition.Default"/>).
+    /// </summary>
+    [JsonPropertyName("signature")]
+    public SignatureDefinition? Signature { get; init; }
+
     /// <summary>Разобранные модули, прикреплённые клиентом по идентификаторам загрузки.</summary>
     [JsonIgnore]
     public IReadOnlyDictionary<string, ModuleDefinition> Modules { get; private set; } =
@@ -217,6 +226,8 @@ public sealed record ShipDefinition
         {
             entry?.Validate(Id);
         }
+
+        Signature?.Validate();
 
         if (TankOrder is null)
         {
@@ -306,18 +317,30 @@ public sealed record ShipDefinition
         return ship;
     }
 
-    private string CanonicalJson() => JsonSerializer.Serialize(new
+    private string CanonicalJson()
     {
-        format_version = FormatVersion,
-        id = Id,
-        name = Name,
-        hull = Hull.Canonical(),
-        loadout = Loadout.Select(entry => entry.Canonical()).ToArray(),
-        tank_order = TankOrder?.ToArray(),
-        // Модули прикрепляет клиент; порядок сортирован, чтобы отпечаток не зависел от порядка файлов.
-        modules = Modules
-            .OrderBy(pair => pair.Key, StringComparer.Ordinal)
-            .Select(pair => new { id = pair.Key, fingerprint = pair.Value.Fingerprint })
-            .ToArray(),
-    });
+        var ship = new JsonObject
+        {
+            ["format_version"] = FormatVersion,
+            ["id"] = Id,
+            ["name"] = Name,
+            ["hull"] = JsonSerializer.SerializeToNode(Hull.Canonical()),
+            ["loadout"] = JsonSerializer.SerializeToNode(Loadout.Select(entry => entry.Canonical()).ToArray()),
+            ["tank_order"] = TankOrder is null ? null : JsonSerializer.SerializeToNode(TankOrder.ToArray()),
+            // Модули прикрепляет клиент; порядок сортирован, чтобы отпечаток не зависел от порядка файлов.
+            ["modules"] = JsonSerializer.SerializeToNode(Modules
+                .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                .Select(pair => new { id = pair.Key, fingerprint = pair.Value.Fingerprint })
+                .ToArray()),
+        };
+
+        // Необязательное поле входит в отпечаток только когда задано: корабли без сигнатуры
+        // сохраняют свою идентичность.
+        if (Signature is not null)
+        {
+            ship["signature"] = JsonSerializer.SerializeToNode(Signature.Canonical());
+        }
+
+        return ship.ToJsonString();
+    }
 }

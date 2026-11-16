@@ -25,12 +25,16 @@ internal sealed class ShipModel
         var engines = new List<ShipEngine>();
         var launchers = new List<ShipLauncher>();
         ShipRcs? rcs = null;
+        ModuleDefinition? sensorModule = null;
+        var sensorCount = 0;
+        var radiatorHeatRejectionW = 0.0;
         var moduleDryMassKg = 0.0;
 
         foreach (var entry in definition.Loadout)
         {
             var module = definition.Modules[entry.ModuleId];
             moduleDryMassKg += module.DryMassKg * entry.Count;
+            radiatorHeatRejectionW += (module.HeatRejectionW ?? 0) * entry.Count;
 
             switch (module.Kind)
             {
@@ -79,6 +83,11 @@ internal sealed class ShipModel
                         module.MissileCapacity!.Value,
                         entry.Count));
                     break;
+
+                case ModuleKind.Sensor:
+                    sensorCount += entry.Count;
+                    sensorModule = module;
+                    break;
             }
         }
 
@@ -118,6 +127,17 @@ internal sealed class ShipModel
             throw new ContentFormatException(
                 $"У корабля «{definition.Id}» нет бака с топливом «{Rcs.Propellant}» для RCS.");
         }
+
+        if (sensorCount > 1)
+        {
+            throw new ContentFormatException(
+                $"У корабля «{definition.Id}» больше одного сенсорного модуля: первая версия считает один сенсор.");
+        }
+
+        Sensor = sensorModule is null
+            ? null
+            : new SensorSuite(sensorModule.Channels!, sensorModule.Tracking!);
+        Signature = new ShipSignature(definition.Signature ?? SignatureDefinition.Default, radiatorHeatRejectionW);
 
         TankCount = _tanks.Length;
         InitialTankOrder = definition.TankOrder?.ToArray() ?? [.. Enumerable.Range(0, TankCount)];
@@ -180,6 +200,12 @@ internal sealed class ShipModel
     public double RcsPropellantCapacityKg { get; }
 
     public ShipRcs Rcs { get; }
+
+    /// <summary>Сенсорные средства корабля; null — сенсорного модуля в загрузке нет.</summary>
+    public SensorSuite? Sensor { get; }
+
+    /// <summary>Сигнатура корабля для сенсоров: сектора и теплоотвод из модулей.</summary>
+    public ShipSignature Signature { get; }
 
     public int[] InitialTankOrder { get; }
 

@@ -25,6 +25,7 @@ public static class CliRunner
                                      [--burn-preset <prograde|retrograde>]
                                      [--burn-direction <рад>] [--jettison <индекс>]
                                      [--jettison-at <секунды>] [--tank-order <i,j,...>]
+                                     [--radar <active|silent>]
 
           <сценарий.json>  файл сценария (формат 2)
           --seed           зерно случайности, целое неотрицательное; по умолчанию 1
@@ -44,6 +45,8 @@ public static class CliRunner
           --jettison       сбросить бак с указанным индексом; можно повторять
           --jettison-at    игровое время сброса; без него — на ближайшей границе шага
           --tank-order     порядок расхода баков, например 1,0,2
+          --radar          режим радара первого корабля: active (включить, выдаёт себя
+                           чужим приёмникам облучения) или silent (только пассивные каналы)
           --help           показать эту справку
         """;
 
@@ -78,6 +81,7 @@ public static class CliRunner
         var jettisons = new List<int>();
         double? jettisonAtSec = null;
         int[]? tankOrder = null;
+        string? radarMode = null;
 
         for (var index = 1; index < args.Count; index++)
         {
@@ -219,6 +223,17 @@ public static class CliRunner
                     tankOrder = order;
                     break;
 
+                case "--radar":
+                    if (index + 1 >= args.Count || args[++index] is not ("active" or "silent"))
+                    {
+                        error.WriteLine("После --radar ожидается active или silent.");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    radarMode = args[index];
+                    break;
+
                 default:
                     error.WriteLine($"Неизвестный аргумент: {args[index]}.");
                     WriteUsage(error);
@@ -287,10 +302,14 @@ public static class CliRunner
         }
 
         var commandedSide = world.Sides.FirstOrDefault(side => side.ShipId is not null);
-        var hasShipCommands = burnDeltaVMS is not null || jettisons.Count > 0 || tankOrder is not null;
+        var hasShipCommands = burnDeltaVMS is not null
+                              || jettisons.Count > 0
+                              || tankOrder is not null
+                              || radarMode is not null;
         if (hasShipCommands && commandedSide is null)
         {
-            error.WriteLine("В сценарии нет ни одного корабля: приказы --burn, --jettison и --tank-order некуда отдать.");
+            error.WriteLine(
+                "В сценарии нет ни одного корабля: приказы --burn, --jettison, --tank-order и --radar некуда отдать.");
             return ExitUsage;
         }
 
@@ -343,6 +362,16 @@ public static class CliRunner
         if (commandedSide is { } side)
         {
             var sideId = new SideId(side.Id);
+            if (radarMode is not null)
+            {
+                simulation.Submit(new Order
+                {
+                    Kind = OrderKind.Sensors,
+                    Side = sideId,
+                    Arguments = new JsonObject { ["radar"] = radarMode },
+                });
+            }
+
             foreach (var tankIndex in jettisons)
             {
                 simulation.Submit(new Order

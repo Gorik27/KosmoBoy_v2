@@ -51,6 +51,19 @@ public sealed record SimulationConfig
     public double AttitudeQuantumSec { get; init; } = 0.1;
 
     /// <summary>
+    /// Квант сенсоров в ближнем бою, с; на дистанции он растёт до <c>R/(10c)</c> (тикет 05).
+    /// Пока есть на что смотреть, шаг мира не больше этого кванта.
+    /// </summary>
+    public double SensorQuantumSec { get; init; } = 0.25;
+
+    /// <summary>
+    /// Порог обнаружения в единицах порога канала: канал видит цель при отношении сигнал/порог
+    /// не ниже этого числа (тикет 05, «обнаружение при 10»). Гистерезис потери при 5 —
+    /// тикет 21. Дальность обнаружения из формулы канала отсчитывается от этого порога.
+    /// </summary>
+    public double SensorDetectionRatio { get; init; } = 10;
+
+    /// <summary>
     /// Потолок ускорения времени в перелёте, когда контакта нет. Числа потолков — игровое
     /// ограничение, а не физическое; по спеке перелёт даёт ×10⁵, максимум настраивается до ×10⁶.
     /// </summary>
@@ -114,6 +127,22 @@ public sealed record SimulationConfig
                 nameof(WarpCeilingTransit),
                 WarpCeilingTransit,
                 "Потолок ускорения в перелёте (WarpCeilingTransit) должен быть конечным числом не меньше 1.");
+        }
+
+        if (!double.IsFinite(SensorQuantumSec) || SensorQuantumSec <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(SensorQuantumSec),
+                SensorQuantumSec,
+                "Квант сенсоров (SensorQuantumSec) должен быть положительным конечным числом.");
+        }
+
+        if (!double.IsFinite(SensorDetectionRatio) || SensorDetectionRatio <= 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(SensorDetectionRatio),
+                SensorDetectionRatio,
+                "Порог обнаружения (SensorDetectionRatio) должен быть конечным числом больше единицы.");
         }
     }
 }

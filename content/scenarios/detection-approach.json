@@ -1,0 +1,40 @@
+{
+  "format_version": 2,
+  "id": "detection-approach",
+  "name": "Сближение с обнаружением",
+  "system": "sol",
+  "epoch_unix_s": 4102444800,
+  "time_limit_s": 21600,
+  "sides": [
+    {
+      "id": "player",
+      "name": "Игрок",
+      "ship": "korvet",
+      "start": {
+        "around": "earth",
+        "angle_rad": 0,
+        "orbit": {
+          "semi_major_axis_m": 42000000,
+          "eccentricity": 0,
+          "periapsis_longitude_rad": 0,
+          "mean_anomaly_rad": 0
+        }
+      }
+    },
+    {
+      "id": "enemy",
+      "name": "Противник",
+      "ship": "korvet",
+      "start": {
+        "around": "earth",
+        "angle_rad": 0,
+        "orbit": {
+          "semi_major_axis_m": 42000000,
+          "eccentricity": 0.2,
+          "periapsis_longitude_rad": 2.1434,
+          "mean_anomaly_rad": 4.5342
+        }
+      }
+    }
+  ]
+}

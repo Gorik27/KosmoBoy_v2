@@ -34,13 +34,22 @@ internal static class ShipOrders
             },
         };
 
-    public static Order Attitude(double directionRad, double? atGameTimeSec = null) =>
+    public static Order Attitude(double directionRad, double? atGameTimeSec = null, SideId? side = null) =>
         new()
         {
             Kind = OrderKind.Attitude,
-            Side = Player,
+            Side = side ?? Player,
             AtGameTimeSec = atGameTimeSec,
             Arguments = new JsonObject { ["direction_rad"] = directionRad },
+        };
+
+    /// <summary>Приказ сенсоров: включить или выключить радар.</summary>
+    public static Order Radar(bool active, SideId? side = null) =>
+        new()
+        {
+            Kind = OrderKind.Sensors,
+            Side = side ?? Player,
+            Arguments = new JsonObject { ["radar"] = active ? "active" : "silent" },
         };
 
     public static Order Jettison(int tankIndex, double? atGameTimeSec = null) =>

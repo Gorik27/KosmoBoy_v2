@@ -64,6 +64,7 @@ public sealed class Simulation
     private readonly StepRule _stepRule;
     private readonly ForecastBuilder _forecastBuilder;
     private readonly ShipForecastBuilder _shipForecastBuilder;
+    private readonly SensorSystem _sensors;
     private readonly SimulationConfig _config;
     private readonly double _ephemerisOffsetSec;
     private readonly ulong _seed;
@@ -86,6 +87,7 @@ public sealed class Simulation
     private double _stepBoundaryTimeSec;
     private ProbeState? _stepBoundaryProbe;
     private ShipState[] _stepBoundaryShipStates;
+    private bool _detectionPending;
     private bool _ended;
 
     private Simulation(WorldDefinition world, SimulationConfig config, ulong seed)
@@ -149,6 +151,12 @@ public sealed class Simulation
         _shipFingerprints = _shipRuntimes.Select(runtime => runtime.Definition.Fingerprint).ToArray();
         _shipStates = [.. shipStates];
         _stepBoundaryShipStates = (ShipState[])_shipStates.Clone();
+
+        _sensors = new SensorSystem(
+            _shipRuntimes.Select(runtime => runtime.Model).ToArray(),
+            _shipRuntimes.Select(runtime => runtime.Side).ToArray(),
+            config,
+            _system.Star.EffectiveLuminosityW);
 
         if (world.Probe is { } probeDefinition)
         {
@@ -391,13 +399,24 @@ public sealed class Simulation
             throw new ArgumentException($"Сторона «{side}» не участвует в сценарии.", nameof(side));
         }
 
+        var hasShip = TryGetShipIndex(side, out var shipIndex);
+
         return new Observation
         {
             Side = side,
             GameTimeSec = _gameTimeSec,
-            OwnShip = TryGetShipIndex(side, out var shipIndex)
+            OwnShip = hasShip
                 ? BuildShipSnapshot(_shipRuntimes[shipIndex], _shipStates[shipIndex])
                 : null,
+            Sensors = hasShip
+                ? _sensors.Snapshot(shipIndex, _gameTimeSec)
+                : new SensorSnapshot
+                {
+                    Side = side,
+                    HasSensorModule = false,
+                    RadarActive = false,
+                    Tracks = Array.Empty<TrackSnapshot>(),
+                },
         };
     }
 
@@ -419,6 +438,7 @@ public sealed class Simulation
             Sides = Array.AsReadOnly(_sides),
             Probe = _probe,
             Ships = BuildShipSnapshots(),
+            Sensors = BuildSensorSnapshots(),
             StepBoundaryGameTimeSec = _stepBoundaryTimeSec,
             StepBoundaryProbe = _stepBoundaryProbe,
             StepBoundaryShips = Array.AsReadOnly((ShipState[])_stepBoundaryShipStates.Clone()),
@@ -620,6 +640,14 @@ public sealed class Simulation
                     stateChanged = true;
                 }
 
+                // Появление или потеря трека — событие: клиент должен увидеть картину
+                // до того, как время уйдёт дальше.
+                if (ConsumeDetection())
+                {
+                    OnStateChanged();
+                    return AdvanceStop.Detection;
+                }
+
                 if (_stepBoundaryTimeSec >= stopSec - TimeEpsilon)
                 {
                     break;
@@ -800,6 +828,17 @@ public sealed class Simulation
                     order.Side,
                     order.Kind,
                     $"Порядок расхода баков изменён: {string.Join(", ", tankOrder.Tanks)}.");
+                break;
+
+            case SensorsCommand sensors:
+                _sensors.SetRadarActive(shipIndex, sensors.RadarActive);
+                Emit(
+                    SimEventKind.OrderApplied,
+                    order.Side,
+                    order.Kind,
+                    sensors.RadarActive
+                        ? "Радар включён: излучение теперь видят чужие приёмники облучения."
+                        : "Радар выключен: корабль смотрит только пассивными каналами.");
                 break;
         }
     }
@@ -1163,6 +1202,7 @@ public sealed class Simulation
         _probe = result.Probe;
         _shipStates = result.Ships;
         _gameTimeSec = _stepBoundaryTimeSec;
+        _detectionPending |= _sensors.Update(_stepBoundaryTimeSec, stepSec, _stepBoundaryShipStates);
 
         foreach (var worldEvent in result.Events)
         {
@@ -1204,12 +1244,16 @@ public sealed class Simulation
         }
 
         var result = StepWorld(_gameTimeSec - _stepBoundaryTimeSec, collectEvents: true);
+        var elapsedSec = _gameTimeSec - _stepBoundaryTimeSec;
 
         _stepBoundaryTimeSec = _gameTimeSec;
         _stepBoundaryProbe = result.Probe;
         _stepBoundaryShipStates = result.Ships;
         _probe = result.Probe;
         _shipStates = result.Ships;
+        // Смена картины здесь — следствие приказа клиента, а не шага: отдельной остановки
+        // обнаружения не будет, клиент и так только что отдал приказ.
+        _sensors.Update(_stepBoundaryTimeSec, elapsedSec, _stepBoundaryShipStates);
 
         foreach (var worldEvent in result.Events)
         {
@@ -1222,6 +1266,18 @@ public sealed class Simulation
         _probe = _stepBoundaryProbe;
         _shipStates = (ShipState[])_stepBoundaryShipStates.Clone();
         _gameTimeSec = _stepBoundaryTimeSec;
+    }
+
+    /// <summary>Забрать признак «картина изменилась»: событие обнаружения или потери трека.</summary>
+    private bool ConsumeDetection()
+    {
+        if (!_detectionPending)
+        {
+            return false;
+        }
+
+        _detectionPending = false;
+        return true;
     }
 
     private bool TryGetShipIndex(SideId side, out int shipIndex)
@@ -1343,6 +1399,7 @@ public sealed class Simulation
         _shipStates,
         _shipFingerprints,
         _stepBoundaryShipStates,
+        _sensors.States,
         BuildPendingOrderSnapshots(),
         stepSec,
         _config);
@@ -1380,6 +1437,13 @@ public sealed class Simulation
             return 0;
         }
 
+        // Активная подсистема сенсоров ограничивает шаг своим квантом: иначе на шаге в часы
+        // обнаружение проскочило бы между границами.
+        if (_sensors.StepQuantumSec(_stepBoundaryShipStates) is { } sensorQuantumSec)
+        {
+            stepSec = Math.Min(stepSec, sensorQuantumSec);
+        }
+
         return Math.Max(_config.MinimumStepSec, Math.Min(stepSec, _config.MaxStepSec));
     }
 
@@ -1389,6 +1453,18 @@ public sealed class Simulation
         for (var index = 0; index < _shipRuntimes.Length; index++)
         {
             snapshots[index] = BuildShipSnapshot(_shipRuntimes[index], _shipStates[index]);
+        }
+
+        return snapshots;
+    }
+
+    /// <summary>Сенсорные картины кораблей на момент снимка; порядок совпадает с <see cref="WorldSnapshot.Ships"/>.</summary>
+    private SensorSnapshot[] BuildSensorSnapshots()
+    {
+        var snapshots = new SensorSnapshot[_shipRuntimes.Length];
+        for (var index = 0; index < snapshots.Length; index++)
+        {
+            snapshots[index] = _sensors.Snapshot(index, _gameTimeSec);
         }
 
         return snapshots;
