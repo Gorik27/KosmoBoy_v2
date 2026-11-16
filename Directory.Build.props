@@ -9,4 +9,12 @@
     <Deterministic>true</Deterministic>
   </PropertyGroup>
 
+  <!-- Версия и сведения о выпуске: одни для всех проектов и попадают в ресурсы версии .exe. -->
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <Company>KosmoBoy</Company>
+    <Product>KosmoBoy</Product>
+    <Copyright>© 2026 KosmoBoy</Copyright>
+  </PropertyGroup>
+
 </Project>

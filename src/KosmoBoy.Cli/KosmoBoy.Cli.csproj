@@ -4,6 +4,8 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>kosmoboy-cli</AssemblyName>
     <RootNamespace>KosmoBoy.Cli</RootNamespace>
+    <!-- FileDescription в ресурсах версии .exe. -->
+    <AssemblyTitle>KosmoBoy — консольный прогон</AssemblyTitle>
     <!-- Консоль — официальный headless-прогон и полигон: публикуется под Windows и Linux. -->
     <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
   </PropertyGroup>

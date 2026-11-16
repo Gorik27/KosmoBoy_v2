@@ -4,6 +4,10 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>KosmoBoy</AssemblyName>
     <RootNamespace>KosmoBoy.App</RootNamespace>
+    <!-- FileDescription в ресурсах версии .exe. -->
+    <AssemblyTitle>KosmoBoy — симулятор космического боя</AssemblyTitle>
+    <!-- Манифест: asInvoker и учёт DPI (PerMonitorV2). -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
   <ItemGroup>

@@ -55,7 +55,7 @@ dotnet test
 tests\KosmoBoy.Sim.Tests\bin\Debug\net10.0\KosmoBoy.Sim.Tests.exe
 ```
 
-В среде без сети сборка и тесты требуют `-p:NuGetAudit=false` (иначе restore падает на индексе уязвимостей), а параллельная сборка — `-m:1 -nr:false` (узлы MSBuild не могут поднять каналы). Это ограничения среды, а не проекта.
+В среде без сети сборка и тесты требуют `-p:NuGetAudit=false` (иначе restore падает на индексе уязвимостей), а параллельная сборка — `-m:1 -nr:false` (узлы MSBuild не могут поднять каналы). Это ограничения среды, а не проекта. Скрипт публикации запускает `dotnet publish` сам, поэтому в такой среде перед ним задайте `$env:NuGetAudit = "false"`.
 
 Публикация консоли — самодостаточной папкой, без установщика:
 
@@ -69,6 +69,39 @@ dotnet publish src/KosmoBoy.Cli -c Release -r linux-x64 --self-contained -o arti
 ```powershell
 $env:AVALONIA_TELEMETRY_OPTOUT = "1"
 ```
+
+### Публикация приложения и подпись
+
+Игра публикуется самодостаточной папкой — рядом с `.exe` лежит всё нужное, включая среду выполнения .NET, — одним скриптом:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
+```
+
+Скрипт читает версию из `Directory.Build.props` (сейчас `0.1.0`), пересоздаёт папку `artifacts/publish/kosmoboy-<версия>-win-x64`, публикует в неё `KosmoBoy.exe` и `kosmoboy-cli.exe` вместе с контентом (`scenarios/`, `systems/`, `ships/`, `modules/`, `ui/`), подписывает оба `.exe`, упаковывает папку в `kosmoboy-<версия>-win-x64.zip` и пишет `artifacts/publish/SHA256SUMS.txt` с хешами архива и обоих `.exe`. Параметры: `-Version`, `-SkipSign`, `-SkipArchive`, `-NoTimestamp`, `-TimestampUrl`, `-PfxPath`, `-PasswordFile`, `-OutputRoot`, `-SigningDirectory`; `-AllowUntrustedCertificate` разрешает подпись, когда сертификат ещё не установлен в доверенные.
+
+Подпись ставится по SHA256 и снабжается меткой времени (timestamp — отметка доверенного сервера о моменте подписи). Используется `Set-AuthenticodeSignature`, встроенный в PowerShell, поэтому отдельный Windows SDK с `signtool` не нужен. Метка времени позволяет проверять подпись и после истечения срока сертификата; если сервер меток времени недоступен, скрипт останавливается с ошибкой, а отключить метку можно явно флагом `-NoTimestamp`.
+
+Сертификат создаётся один раз и лежит **вне репозитория**:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\New-SigningCertificate.ps1
+```
+
+Скрипт кладёт в `%USERPROFILE%\.kosmoboy-signing` файлы `kosmoboy-codesign.pfx` (PFX — Personal Information Exchange, файл с закрытым ключом и сертификатом, защищённый паролем), `kosmoboy-codesign.cer` (открытая часть) и `pfx-password.dpapi` (пароль, зашифрованный DPAPI — Data Protection API, шифрование с привязкой к учётной записи Windows; если DPAPI недоступен, рядом появляется `pfx-password.txt`). Сертификат ставится в «Доверенные корневые центры» и «Доверенные издатели» текущего пользователя. В git не попадают ни ключ, ни пароль: `*.pfx`, `*.p12`, `*.cer`, `*.snk`, `*.dpapi` и `pfx-password.txt` перечислены в `.gitignore`. Поставить доверие к уже выпущенному сертификату — `-TrustOnly`, перевыпустить — `-Force`.
+
+Проверка на машине сборки:
+
+```powershell
+Get-AuthenticodeSignature artifacts\publish\kosmoboy-0.1.0-win-x64\KosmoBoy.exe |
+    Format-List Status, StatusMessage, SignerCertificate
+```
+
+**Ограничение самоподписанного сертификата.** Доверие к нему существует только на машине, где установлен `.cer`: на другой машине подпись остаётся, но цепочка обрывается на недоверенном корне (`UntrustedRoot`; `Get-AuthenticodeSignature` показывает `Status = UnknownError` и сообщение о недоверенном корне). Файл, скачанный из интернета, всё равно получит предупреждение SmartScreen: у самоподписанного издателя нет репутации. Пока программа не распространяется, для локальных сборок этого достаточно. Установка на другой машине — вручную: двойной щелчок по `.cer`, «Установить сертификат», «Доверенные корневые центры» и «Доверенные издатели».
+
+**Ресурсы версии и манифест.** У обоих `.exe` заполнены `Company`, `Product`, `FileDescription`, `Copyright` и `FileVersion`; версия берётся из `Directory.Build.props`. У `KosmoBoy.exe` есть манифест приложения: `asInvoker` (запуск с правами обычного пользователя, без запроса администратора) и `PerMonitorV2` (масштаб интерфейса пересчитывается для каждого монитора). Поэтому запуск `artifacts\publish\kosmoboy-0.1.0-win-x64\KosmoBoy.exe` на машине сборки не требует ни подтверждения администратора, ни обхода SmartScreen.
+
+Скрипт публикации сам выставляет `AVALONIA_TELEMETRY_OPTOUT=1`, поэтому телеметрия Avalonia не мешает сборке в песочнице.
 
 ## Прогон консоли
 
