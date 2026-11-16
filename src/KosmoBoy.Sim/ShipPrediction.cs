@@ -35,6 +35,15 @@ public sealed record ShipPrediction
     /// <summary>Узлы по возрастанию времени; первый узел — состояние в начале прогноза.</summary>
     public required IReadOnlyList<ShipPredictionNode> Nodes { get; init; }
 
+    /// <summary>
+    /// События, найденные на посчитанном участке, по возрастанию времени. Пусто, если тело сближения
+    /// не задано: панель «События» показывает то, что предрасчёт действительно искал, а не догадку.
+    /// </summary>
+    public required IReadOnlyList<PredictedEvent> Events { get; init; }
+
+    /// <summary>Тело сближения, для которого искались события; null — события на этом прогнозе не искались.</summary>
+    public string? ApproachBodyId { get; init; }
+
     /// <summary>Сторона, чей корабль прогнозируется.</summary>
     public required SideId Side { get; init; }
 

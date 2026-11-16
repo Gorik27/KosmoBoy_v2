@@ -54,6 +54,39 @@ public sealed record ShipPerformance
     /// <summary>Момент инерции <c>I = m·r_g²</c>, кг·м².</summary>
     public required double MomentOfInertiaKgM2 { get; init; }
 
+    /// <summary>Тяга на текущем режиме, Н; без работающего двигателя — 0.</summary>
+    public required double CurrentThrustN { get; init; }
+
+    /// <summary>Текущее ускорение от тяги при текущей массе, м/с²; без двигателя — 0.</summary>
+    public required double CurrentAccelerationMPerS2 { get; init; }
+
+    /// <summary>Момент RCS на полной тяге, Н·м.</summary>
+    public required double RcsTorqueNm { get; init; }
+
+    /// <summary>Расход RCS-топлива на единицу момента, кг/(с·Н·м).</summary>
+    public required double RcsMassFlowKgPerSecPerNm { get; init; }
+
+    /// <summary>Стоимость разворота корпуса на 180° в RCS-топливе, кг.</summary>
+    public required double RcsHalfTurnPropellantKg { get; init; }
+
+    /// <summary>Сколько разворотов на 180° хватит остатка RCS-топлива.</summary>
+    public required double RcsHalfTurnCount { get; init; }
+
+    /// <summary>Предел перегрузки по конструкции; этап 2–3 тикета 04, сейчас не действует.</summary>
+    public double? HullStructuralGLimit { get; init; }
+
+    /// <summary>Предел перегрузки экипажа; этап 2–3 тикета 04, сейчас не действует.</summary>
+    public double? HullCrewGLimit { get; init; }
+
+    /// <summary>Предел непрерывной работы двигателя, с; этап 2–3, сейчас не действует.</summary>
+    public double? EngineMaxContinuousSec { get; init; }
+
+    /// <summary>Назначенный ресурс двигателя, с; этап 2–3, сейчас не действует.</summary>
+    public double? EngineLifeSec { get; init; }
+
+    /// <summary>Самая низкая предельная температура среди модулей, К; этап 3, сейчас не действует.</summary>
+    public double? MaxTemperatureK { get; init; }
+
     /// <summary>Перегрузка на полной тяге в единицах g₀.</summary>
     public double LoadFactor => FullThrustAccelerationMPerS2 / PhysicsConstants.StandardGravity;
 }
@@ -99,6 +132,12 @@ public sealed record ShipSnapshot
 
     /// <summary>Тело с наибольшим гравитационным ускорением в точке корабля.</summary>
     public required string DominantBodyId { get; init; }
+
+    /// <summary>
+    /// Вектор состояния относительно доминирующего тела — тот, из которого считаются элементы
+    /// орбиты. Панель «Навигация» показывает его как «вектор состояния», не трогая эфемериды.
+    /// </summary>
+    public required ProbeState RelativeState { get; init; }
 
     public required ShipOrbit Orbit { get; init; }
 }

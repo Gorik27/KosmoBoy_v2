@@ -33,6 +33,7 @@ internal sealed class Keymap
             ["layout.preset2"] = "F6",
             ["layout.preset3"] = "F7",
             ["grid.toggle"] = "G",
+            ["approach.toggle"] = "A",
             ["burn.execute"] = "Enter",
             ["burn.preset"] = "B",
             ["burn.magnitudeUp"] = "Up",
@@ -171,14 +172,15 @@ internal sealed record LayoutPreset(
     IReadOnlyDictionary<string, PanelPlacement> Panels);
 
 /// <summary>
-/// Раскладки из <c>ui/layouts.json</c>. В первой версии панелей две — статус и манёвр;
-/// остальные имена сохраняются на будущее и не ломают чтение файла.
+/// Раскладки из <c>ui/layouts.json</c>. Шесть панелей милестоуна 4 — статус, корабль, навигация,
+/// цель, события и прожиг; борткомпьютер (тикет 26) и скрипты (тикет 32) добавятся своими именами,
+/// а файл уже сейчас принимает незнакомые имена и сообщает, что панель пока не показывается.
 /// </summary>
 internal sealed class LayoutSettings
 {
     public const int CurrentFormatVersion = 1;
 
-    public static readonly string[] KnownPanels = ["status", "maneuver"];
+    public static readonly string[] KnownPanels = ["status", "ship", "navigation", "target", "events", "maneuver"];
 
     private LayoutSettings(IReadOnlyList<LayoutPreset> presets, IReadOnlyList<string> warnings)
     {
@@ -198,7 +200,11 @@ internal sealed class LayoutSettings
                 new Dictionary<string, PanelPlacement>(StringComparer.Ordinal)
                 {
                     ["status"] = new(0.02, 0.02, 0.96, 0.20),
-                    ["maneuver"] = new(0.02, 0.24, 0.26, 0.74),
+                    ["ship"] = new(0.02, 0.22, 0.25, 0.35),
+                    ["navigation"] = new(0.02, 0.58, 0.25, 0.39),
+                    ["target"] = new(0.73, 0.22, 0.25, 0.24),
+                    ["events"] = new(0.73, 0.47, 0.25, 0.24),
+                    ["maneuver"] = new(0.73, 0.72, 0.25, 0.26),
                 }),
             new LayoutPreset(
                 "combat",
@@ -206,15 +212,23 @@ internal sealed class LayoutSettings
                 new Dictionary<string, PanelPlacement>(StringComparer.Ordinal)
                 {
                     ["status"] = new(0.02, 0.02, 0.96, 0.20),
-                    ["maneuver"] = new(0.72, 0.24, 0.26, 0.74),
+                    ["target"] = new(0.02, 0.22, 0.30, 0.30),
+                    ["events"] = new(0.02, 0.53, 0.30, 0.44),
+                    ["ship"] = new(0.70, 0.22, 0.28, 0.28),
+                    ["navigation"] = new(0.70, 0.51, 0.28, 0.24),
+                    ["maneuver"] = new(0.70, 0.76, 0.28, 0.22),
                 }),
             new LayoutPreset(
                 "scripts",
                 "Отладка скриптов",
                 new Dictionary<string, PanelPlacement>(StringComparer.Ordinal)
                 {
-                    ["status"] = new(0.02, 0.80, 0.96, 0.20),
-                    ["maneuver"] = new(0.72, 0.02, 0.26, 0.76),
+                    ["status"] = new(0.02, 0.80, 0.96, 0.18),
+                    ["ship"] = new(0.02, 0.02, 0.24, 0.36),
+                    ["navigation"] = new(0.02, 0.39, 0.24, 0.39),
+                    ["maneuver"] = new(0.28, 0.02, 0.22, 0.22),
+                    ["target"] = new(0.74, 0.02, 0.24, 0.30),
+                    ["events"] = new(0.74, 0.33, 0.24, 0.45),
                 }),
         ],
         []);

@@ -198,6 +198,23 @@ public sealed record TrackSnapshot
     /// <summary>Имя статуса в данных.</summary>
     public string StatusName => DataNames.Of(Status);
 
+    /// <summary>
+    /// Скорость сближения, м/с: положительная, когда дистанция сокращается. Знак не зависит
+    /// от того, кто к кому летит, поэтому панель «Цель» показывает одно и то же правило.
+    /// null — радиальной скорости в треке нет.
+    /// </summary>
+    public double? ClosingSpeedMS => RadialVelocityMS is { } radialVelocityMS ? -radialVelocityMS : null;
+
+    /// <summary>
+    /// Время до минимального сближения по линейной оценке текущей скорости, с: <c>R/V</c>.
+    /// Это не предрасчёт траектории цели, а именно линейная оценка по измерению; null —
+    /// дальности нет (пассивный канал её не даёт) или объект не сближается.
+    /// </summary>
+    public double? TimeToClosestApproachSec =>
+        RangeM is { } rangeM && ClosingSpeedMS is { } closingSpeedMS && closingSpeedMS > 0 && rangeM >= 0
+            ? rangeM / closingSpeedMS
+            : null;
+
     /// <summary>Имена распознанных состояний в данных через запятую; пустая строка — ничего не известно.</summary>
     public string StateName => StateFlags == TrackStateFlags.None
         ? string.Empty

@@ -80,7 +80,7 @@ public sealed class Simulation
     private long _nextOrderSequence;
     private int _returnedEventCount;
     private Prediction? _prediction;
-    private readonly Dictionary<SideId, ShipPrediction> _shipPredictions = [];
+    private readonly Dictionary<(SideId Side, string? ApproachBodyId), ShipPrediction> _shipPredictions = [];
     private int _stateRevision;
     private int _nextDecoyId = DecoySystem.FirstDecoyId;
 
@@ -112,7 +112,7 @@ public sealed class Simulation
             config.MaxStepSec,
             config.MinimumStepSec);
         _forecastBuilder = new ForecastBuilder(_stepRule, _field, BodyStateAt, config);
-        _shipForecastBuilder = new ShipForecastBuilder(_stepRule, _field, config);
+        _shipForecastBuilder = new ShipForecastBuilder(_stepRule, _field, BodyStateAt, config);
 
         _sides = new SideId[world.Sides.Count];
         for (var index = 0; index < world.Sides.Count; index++)
@@ -416,6 +416,7 @@ public sealed class Simulation
             OwnShip = hasShip
                 ? BuildShipSnapshot(_shipRuntimes[shipIndex], _shipStates[shipIndex])
                 : null,
+            Bodies = Array.AsReadOnly(BuildBodies()),
             Sensors = hasShip
                 ? _sensors.Snapshot(
                     shipIndex,
@@ -490,7 +491,21 @@ public sealed class Simulation
     /// учитывает уже запланированный маневр: разворот, тягу, расход топлива и отсечку.
     /// Это чтение, а не изменение мира; кэш привязан к ревизии состояния.
     /// </summary>
-    public ShipPrediction PredictShip(SideId side, double horizonSec)
+    public ShipPrediction PredictShip(SideId side, double horizonSec) => PredictShipCore(side, horizonSec, approachBody: null);
+
+    /// <summary>
+    /// То же с поиском минимальных сближений с телом карты: панели «Навигация» и «События» берут
+    /// отсюда время до минимума и список предсказанных событий. Событийная функция и точность те же,
+    /// что у предрасчёта пробного тела (тикет 17), но пробы внутри шага идут динамикой корабля
+    /// с уже запланированным маневром.
+    /// </summary>
+    public ShipPrediction PredictShip(SideId side, double horizonSec, string approachBodyId)
+    {
+        ArgumentNullException.ThrowIfNull(approachBodyId);
+        return PredictShipCore(side, horizonSec, ResolveApproachBody(approachBodyId));
+    }
+
+    private ShipPrediction PredictShipCore(SideId side, double horizonSec, EventBody? approachBody)
     {
         if (!_knownSides.Contains(side))
         {
@@ -520,7 +535,8 @@ public sealed class Simulation
                 "Горизонт прогноза выходит за пределы представимого игрового времени.");
         }
 
-        if (_shipPredictions.TryGetValue(side, out var cached)
+        var cacheKey = (side, approachBody?.Id);
+        if (_shipPredictions.TryGetValue(cacheKey, out var cached)
             && cached.Matches(_stateRevision, side, _gameTimeSec, horizonEndSec))
         {
             return cached;
@@ -532,10 +548,11 @@ public sealed class Simulation
             runtime.Model,
             _gameTimeSec,
             horizonSec,
+            approachBody,
             ComputeStateHash(ChooseStepSec()),
             _stateRevision);
 
-        _shipPredictions[side] = prediction;
+        _shipPredictions[cacheKey] = prediction;
         return prediction;
     }
 
@@ -1805,6 +1822,9 @@ public sealed class Simulation
         var relativeState = new ProbeState(
             state.Motion.PositionM - bodyState.PositionM,
             state.Motion.VelocityMS - bodyState.VelocityMS);
+        var currentThrustN = model.CurrentThrustN(state);
+        var wetMassKg = model.WetMassKg(state);
+        var halfTurnPropellantKg = model.RcsHalfTurnPropellantKg(state);
 
         return new ShipSnapshot
         {
@@ -1815,7 +1835,7 @@ public sealed class Simulation
             Tanks = tanks,
             Performance = new ShipPerformance
             {
-                WetMassKg = model.WetMassKg(state),
+                WetMassKg = wetMassKg,
                 DryMassKg = model.DryMassKg(state),
                 AmmoMassKg = state.AmmoCount * model.AmmoMassPerMissileKg,
                 DecoyCount = state.DecoyCount,
@@ -1831,8 +1851,22 @@ public sealed class Simulation
                 ThrustN = model.MainThrustN,
                 MainMassFlowKgPerSec = model.MainMassFlowKgPerSec,
                 MomentOfInertiaKgM2 = model.MomentOfInertiaKgM2(state),
+                CurrentThrustN = currentThrustN,
+                CurrentAccelerationMPerS2 = wetMassKg > 0 ? currentThrustN / wetMassKg : 0,
+                RcsTorqueNm = model.RcsTorqueNm,
+                RcsMassFlowKgPerSecPerNm = model.Rcs.MassFlowPerTorqueKgPerSecPerNm,
+                RcsHalfTurnPropellantKg = halfTurnPropellantKg,
+                RcsHalfTurnCount = halfTurnPropellantKg > 0
+                    ? model.RcsPropellantKg(state) / halfTurnPropellantKg
+                    : 0,
+                HullStructuralGLimit = runtime.Definition.Hull.StructuralGLimit,
+                HullCrewGLimit = runtime.Definition.Hull.CrewGLimit,
+                EngineMaxContinuousSec = model.EngineMaxContinuousSec,
+                EngineLifeSec = model.EngineLifeSec,
+                MaxTemperatureK = model.MaxTemperatureK,
             },
             DominantBodyId = bodyId,
+            RelativeState = relativeState,
             Orbit = ShipOrbit.FromState(bodyId, bodyName, relativeState, gravitationalParameter),
         };
     }

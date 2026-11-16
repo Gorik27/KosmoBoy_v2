@@ -5,17 +5,27 @@ namespace KosmoBoy.Sim;
 /// <see cref="ShipDynamics"/>. Перед каждым шагом маневр переводится на новую фазу так же, как это
 /// делает мир на границе шага: ожидание → разворот → удержание → прожиг. Поэтому линия прогноза
 /// совпадает с траекторией, которой корабль действительно полетит после принятого приказа.
+///
+/// Если задано тело сближения, на каждом шаге ищется минимальное сближение с ним той же событийной
+/// функцией, что и у пробного тела (тикет 17). Пробы внутри шага идут той же динамикой корабля
+/// с уже запланированным маневром, а найденный корень дробит шаг: узел ставится в момент события.
 /// </summary>
 internal sealed class ShipForecastBuilder
 {
     private readonly StepRule _stepRule;
     private readonly GravityField _field;
+    private readonly Func<EventBody, double, BodyState> _bodyStateAt;
     private readonly SimulationConfig _config;
 
-    public ShipForecastBuilder(StepRule stepRule, GravityField field, SimulationConfig config)
+    public ShipForecastBuilder(
+        StepRule stepRule,
+        GravityField field,
+        Func<EventBody, double, BodyState> bodyStateAt,
+        SimulationConfig config)
     {
         _stepRule = stepRule;
         _field = field;
+        _bodyStateAt = bodyStateAt;
         _config = config;
     }
 
@@ -24,11 +34,13 @@ internal sealed class ShipForecastBuilder
         ShipModel model,
         double startTimeSec,
         double horizonSec,
+        EventBody? approachBody,
         string anchorStateHash,
         int anchorRevision)
     {
         var horizonEndSec = startTimeSec + horizonSec;
         var nodes = new List<ShipPredictionNode> { new(startTimeSec, startState) };
+        var events = new List<PredictedEvent>();
         var state = startState;
         var timeSec = startTimeSec;
         var stepCount = 0;
@@ -60,7 +72,7 @@ internal sealed class ShipForecastBuilder
                 break;
             }
 
-            state = ShipDynamics.Step(
+            var endState = ShipDynamics.Step(
                 state,
                 model,
                 timeSec,
@@ -69,9 +81,66 @@ internal sealed class ShipForecastBuilder
                 _config.AttitudeQuantumSec,
                 _config.MinimumStepSec).State;
 
-            timeSec += stepSec;
             stepCount++;
-            nodes.Add(new ShipPredictionNode(timeSec, state));
+
+            var endTimeSec = timeSec + stepSec;
+            var found = approachBody is null
+                ? null
+                : ClosestApproachEvent.Find(
+                    state.Motion,
+                    timeSec,
+                    endState.Motion,
+                    endTimeSec,
+                    approachBody,
+                    _bodyStateAt,
+                    (sampleState, sampleStartSec, deltaSec) => ShipDynamics.Step(
+                        state with { Motion = sampleState },
+                        model,
+                        sampleStartSec,
+                        deltaSec,
+                        _field,
+                        _config.AttitudeQuantumSec,
+                        _config.MinimumStepSec).State.Motion,
+                    _config.EventToleranceSec);
+
+            // Событие, уже найденное на прошлом шаге, не записывается второй раз: правая граница
+            // корня может дать смену знака ещё раз на микроскопическом удалении от узла.
+            if (found is { } repeated
+                && events.Count > 0
+                && repeated.GameTimeSec - events[^1].GameTimeSec <= _config.EventToleranceSec)
+            {
+                found = null;
+            }
+
+            if (found is { } closest)
+            {
+                // Событие дробит шаг: состояние доводится до момента сближения той же динамикой,
+                // поэтому узел прогноза и запасы в нём остаются согласованными.
+                state = ShipDynamics.Step(
+                    state,
+                    model,
+                    timeSec,
+                    closest.GameTimeSec - timeSec,
+                    _field,
+                    _config.AttitudeQuantumSec,
+                    _config.MinimumStepSec).State;
+                timeSec = closest.GameTimeSec;
+                nodes.Add(new ShipPredictionNode(timeSec, state));
+                events.Add(new PredictedEvent
+                {
+                    Kind = PredictedEventKind.ClosestApproach,
+                    GameTimeSec = closest.GameTimeSec,
+                    BodyId = approachBody!.Id,
+                    BodyName = approachBody.Name,
+                    DistanceM = closest.DistanceM,
+                });
+            }
+            else
+            {
+                state = endState;
+                timeSec = endTimeSec;
+                nodes.Add(new ShipPredictionNode(timeSec, state));
+            }
         }
 
         return new ShipPrediction
@@ -83,6 +152,8 @@ internal sealed class ShipForecastBuilder
             Stop = stop,
             StepCount = stepCount,
             Nodes = nodes.AsReadOnly(),
+            Events = events.AsReadOnly(),
+            ApproachBodyId = approachBody?.Id,
             Side = startState.Side,
             AnchorRevision = anchorRevision,
         };

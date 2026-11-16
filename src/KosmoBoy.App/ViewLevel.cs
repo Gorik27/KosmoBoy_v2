@@ -40,16 +40,8 @@ internal static class ViewLevelNames
     };
 }
 
-/// <summary>Уровень важности записи журнала: подсказка, внимание, опасность.</summary>
-internal enum JournalSeverity
-{
-    Information = 0,
-    Warning = 1,
-    Danger = 2,
-}
-
-/// <summary>Строка журнала: время, вид события и сообщение.</summary>
-internal sealed record JournalEntry(double GameTimeSec, string Kind, string Message, JournalSeverity Severity)
+/// <summary>Строка журнала: время, вид события и сообщение; уровень — общий с предупреждениями.</summary>
+internal sealed record JournalEntry(double GameTimeSec, string Kind, string Message, WarningLevel Severity)
 {
     public override string ToString() => $"[{Formatting.Duration(GameTimeSec)}] {Kind}: {Message}";
 }

@@ -22,6 +22,11 @@ internal static class ClosestApproachEvent
     /// Найти минимальное сближение с телом внутри шага [<paramref name="startTimeSec"/>;
     /// <paramref name="endTimeSec"/>]. Событие на самом конце шага возвращается на границе,
     /// у самого начала — не возвращается: его уже записал предыдущий шаг.
+    ///
+    /// <paramref name="propagate"/> продвигает состояние от начала шага на заданное время тем же
+    /// способом, каким считался сам шаг: у пробного тела это <see cref="OrbitPropagator"/>,
+    /// у корабля — <see cref="ShipDynamics"/> с уже запланированным маневром. Иначе пробы внутри
+    /// шага принадлежали бы другому семейству траекторий, и корень искали бы не там.
     /// </summary>
     public static ClosestApproach? Find(
         ProbeState startState,
@@ -30,7 +35,7 @@ internal static class ClosestApproachEvent
         double endTimeSec,
         EventBody body,
         Func<EventBody, double, BodyState> bodyStateAt,
-        GravityField field,
+        Func<ProbeState, double, double, ProbeState> propagate,
         double toleranceSec)
     {
         if (!(endTimeSec > startTimeSec))
@@ -38,9 +43,9 @@ internal static class ClosestApproachEvent
             return null;
         }
 
-        // Пробы берутся тем же интегратором от начала шага: проба — не интерполяция, поэтому
+        // Пробы берутся тем же шагом от начала шага: проба — не интерполяция, поэтому
         // пределы корня принадлежат тому же семейству траекторий, что и деление пополам.
-        if (SampleStep(startState, startTimeSec, endState, endTimeSec, body, bodyStateAt, field)
+        if (SampleStep(startState, startTimeSec, endState, endTimeSec, body, bodyStateAt, propagate)
             is not { } samples)
         {
             return null;
@@ -93,7 +98,7 @@ internal static class ClosestApproachEvent
                 rightTimeSec,
                 body,
                 bodyStateAt,
-                field,
+                propagate,
                 toleranceSec);
             if (candidate is not { } approach
                 || !IsVisibleDip(samples.Distances[index], samples.Distances[index + 1], approach.DistanceM))
@@ -127,7 +132,7 @@ internal static class ClosestApproachEvent
         double endTimeSec,
         EventBody body,
         Func<EventBody, double, BodyState> bodyStateAt,
-        GravityField field)
+        Func<ProbeState, double, double, ProbeState> propagate)
     {
         var stepSec = endTimeSec - startTimeSec;
         var times = new double[SamplesPerStep + 1];
@@ -146,7 +151,7 @@ internal static class ClosestApproachEvent
             {
                 0 => startState,
                 SamplesPerStep => endState,
-                _ => OrbitPropagator.Step(startState, startTimeSec, timeSec - startTimeSec, field),
+                _ => propagate(startState, startTimeSec, timeSec - startTimeSec),
             };
 
             var (rate, distance) = Evaluate(state, timeSec, body, bodyStateAt);
@@ -184,13 +189,13 @@ internal static class ClosestApproachEvent
         double rightTimeSec,
         EventBody body,
         Func<EventBody, double, BodyState> bodyStateAt,
-        GravityField field,
+        Func<ProbeState, double, double, ProbeState> propagate,
         double toleranceSec)
     {
         while (rightTimeSec - leftTimeSec > toleranceSec)
         {
             var middleTimeSec = leftTimeSec + ((rightTimeSec - leftTimeSec) / 2);
-            var middleState = OrbitPropagator.Step(startState, startTimeSec, middleTimeSec - startTimeSec, field);
+            var middleState = propagate(startState, startTimeSec, middleTimeSec - startTimeSec);
             var (rate, distance) = Evaluate(middleState, middleTimeSec, body, bodyStateAt);
             if (!double.IsFinite(rate) || !double.IsFinite(distance))
             {
@@ -207,7 +212,7 @@ internal static class ClosestApproachEvent
             }
         }
 
-        var eventState = OrbitPropagator.Step(startState, startTimeSec, rightTimeSec - startTimeSec, field);
+        var eventState = propagate(startState, startTimeSec, rightTimeSec - startTimeSec);
         var (_, eventDistanceM) = Evaluate(eventState, rightTimeSec, body, bodyStateAt);
         if (!double.IsFinite(eventDistanceM))
         {

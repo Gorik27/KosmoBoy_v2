@@ -12,14 +12,18 @@ using KosmoBoy.Sim;
 namespace KosmoBoy.App;
 
 /// <summary>
-/// Карта и панель статуса — весь милестоун 3. Рисуется векторами через <see cref="DrawingContext"/>:
+/// Карта и панели — милестоуны 3–4. Рисуется векторами через <see cref="DrawingContext"/>:
 /// так символы остаются постоянного экранного размера, а масштаб карты не влияет на читаемость.
 ///
 /// Камера живёт в мировых координатах и переводит их в пиксели только при отрисовке.
 /// Три уровня вида меняют точку отсчёта и ориентацию, но не двигают камеру: переход сохраняет
 /// экранное положение и масштаб фокуса. Смена доминирующего тела даёт подсказку, а не рывок камеры.
+///
+/// Данные панелей берутся из двух источников и только из них: из сенсорной картины
+/// (<see cref="Observation"/>) и из предрасчёта своей траектории (<see cref="ShipPrediction"/>).
+/// Истинное состояние мира читает лишь отладочный слой «Всевидящее око».
 /// </summary>
-internal sealed class GameView : Control
+internal sealed partial class GameView : Control
 {
     private static readonly IBrush BackgroundBrush = Solid("#05080e");
     private static readonly IBrush PanelBrush = Solid("#d0121c2e");
@@ -56,6 +60,9 @@ internal sealed class GameView : Control
     private static readonly IPen WarningPen = new Pen(Solid("#ffb86b"), 1.2);
     private static readonly IPen DangerPen = new Pen(Solid("#ff5d6c"), 1.4);
     private static readonly IPen TruthPen = new Pen(Solid("#7d8ba0"), 1.2, DashStyle.Dash);
+    private static readonly IPen TrackPen = new Pen(Solid("#ff7b8a"), 1.2);
+    private static readonly IPen TrackEllipsePen = new Pen(Solid("#ff7b8a66"), 1);
+    private static readonly IPen TrackRayPen = new Pen(Solid("#ff7b8a88"), 1, DashStyle.Dash);
 
     private static readonly Typeface RegularTypeface = new("Segoe UI", FontStyle.Normal, FontWeight.Normal);
     private static readonly Typeface BoldTypeface = new("Segoe UI", FontStyle.Normal, FontWeight.SemiBold);
@@ -67,12 +74,15 @@ internal sealed class GameView : Control
     private readonly Keymap _keys;
     private readonly LayoutSettings _layouts;
     private readonly List<JournalEntry> _journal = [];
+    private readonly List<Warning> _warnings = [];
     private readonly List<UiHitArea> _hitAreas = [];
     private readonly List<PointerHit> _pointerHits = [];
     private readonly List<string> _settingsWarnings = [];
+    private readonly Dictionary<string, PanelPlacement> _panelPlacements = new(StringComparer.Ordinal);
     private readonly string? _scenarioPath;
     private readonly IReadOnlyList<string> _startupArgs;
     private readonly bool _ironman;
+    private readonly bool _radarOnStartup;
 
     private DispatcherTimer? _timer;
     private double _lastRealTimeSec;
@@ -99,6 +109,17 @@ internal sealed class GameView : Control
     private ViewLevel _level = ViewLevel.Ship;
     private MapOrientation _orientation = MapOrientation.Inertial;
     private string? _targetBodyId;
+    private int? _targetTrackId;
+    private bool _targetIsManual;
+    private bool _showApproach;
+    private double _dangerUntil;
+    private double _lowFuelWarnedAt = double.NegativeInfinity;
+    private double _lowRcsWarnedAt = double.NegativeInfinity;
+    private int _liveDecoys;
+    private string? _dangerText;
+    private string? _draggingPanel;
+    private PanelPlacement? _draggingPanelOrigin;
+    private Point _panelDragPointer;
     private int _layoutIndex;
     private bool _showGrid;
     private bool _showHelp;
@@ -120,6 +141,7 @@ internal sealed class GameView : Control
 
         _startupArgs = [.. args];
         _ironman = args.Contains("--ironman", StringComparer.Ordinal);
+        _radarOnStartup = args.Contains("--radar", StringComparer.Ordinal);
         _scenarioPath = AppPaths.FindScenario(args);
         LoadWorld();
     }
@@ -153,6 +175,7 @@ internal sealed class GameView : Control
 
             DrawPrediction(context);
             DrawBodies(context);
+            DrawTracks(context);
             DrawOwnShip(context);
             if (_showTruth)
             {
@@ -162,7 +185,9 @@ internal sealed class GameView : Control
             DrawOffscreenPointers(context);
             DrawScaleBar(context);
             DrawLevelTransition(context);
+            DrawDangerMark(context);
             DrawPanels(context);
+            DrawAttentionBadge(context);
             DrawBanner(context);
         }
 
@@ -213,6 +238,13 @@ internal sealed class GameView : Control
             }
         }
 
+        if (properties.IsLeftButtonPressed && TryBeginPanelDrag(point))
+        {
+            e.Pointer.Capture(this);
+            e.Handled = true;
+            return;
+        }
+
         if (IsOverPanel(point))
         {
             e.Handled = true;
@@ -256,6 +288,14 @@ internal sealed class GameView : Control
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
+
+        if (_draggingPanel is not null)
+        {
+            ContinuePanelDrag(e.GetPosition(this));
+            InvalidateVisual();
+            return;
+        }
+
         if (!_dragging)
         {
             return;
@@ -283,6 +323,15 @@ internal sealed class GameView : Control
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        if (_draggingPanel is not null)
+        {
+            EndPanelDrag();
+            e.Pointer.Capture(null);
+            e.Handled = true;
+            InvalidateVisual();
+            return;
+        }
+
         if (_dragging)
         {
             _dragging = false;
@@ -340,9 +389,20 @@ internal sealed class GameView : Control
             var player = sides.FirstOrDefault(side => side.ShipId is not null) ?? sides[0];
             _playerSide = new SideId(player.Id);
 
-            _simulation.DrainEvents();
+            if (_radarOnStartup)
+            {
+                // Экспертный запуск: радар включается тем же приказом, что отдал бы игрок.
+                // Кнопки сенсоров в спеке интерфейса нет, поэтому пока это аргумент запуска.
+                _simulation.Submit(new Order
+                {
+                    Kind = OrderKind.Sensors,
+                    Side = _playerSide,
+                    Arguments = new JsonObject { ["radar"] = "active" },
+                });
+            }
+
             RefreshState(forcePrediction: true);
-            SelectDefaultTarget();
+            UpdateTargetSelection();
             CenterOnLevelFocus();
             _camera.SetMetersPerPixel(20_000);
             _dominantBody = _simulation.DominantBodyAt(_camera.CenterM);
@@ -382,7 +442,9 @@ internal sealed class GameView : Control
             RefreshState(forcePrediction: false);
         }
 
+        UpdateDerivedWarnings(now);
         UpdateDominantBody(now);
+        UpdateTargetSelection();
         FollowLevelAnchor();
         UpdateOrientation();
         if (_predictionDirty && now >= _predictionRefreshAt)
@@ -441,7 +503,13 @@ internal sealed class GameView : Control
 
         try
         {
-            _shipPrediction = _simulation.PredictShip(_playerSide, horizonSec);
+            // События предрасчёта ищутся для тела: панель «События» показывает минимальные
+            // сближения, а панель «Навигация» — время до минимума. Если цель — трек, его будущая
+            // траектория неизвестна, поэтому сближение считается с выбранным телом карты.
+            var approachBodyId = TargetBody()?.Id ?? _dominantBody?.Id;
+            _shipPrediction = approachBodyId is null
+                ? _simulation.PredictShip(_playerSide, horizonSec)
+                : _simulation.PredictShip(_playerSide, horizonSec, approachBodyId);
             _predictionError = null;
         }
         catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
@@ -452,6 +520,45 @@ internal sealed class GameView : Control
 
         _predictionDirty = false;
         _predictionRefreshAt = now + 0.3;
+    }
+
+    /// <summary>
+    /// Предупреждения из чисел, а не из событий: иссякающее топливо видно раньше, чем двигатель
+    /// встанет. Уровень — «внимание»: дозаправки нет, но приказ ещё можно изменить.
+    /// </summary>
+    private void UpdateDerivedWarnings(double now)
+    {
+        if (_observation?.OwnShip is not { } ship)
+        {
+            return;
+        }
+
+        var performance = ship.Performance;
+        if (performance.MainPropellantCapacityKg > 0
+            && performance.MainPropellantKg > 0
+            && performance.MainPropellantKg / performance.MainPropellantCapacityKg < WarningRules.LowFuelShare
+            && now - _lowFuelWarnedAt > 60)
+        {
+            _lowFuelWarnedAt = now;
+            AddWarning(
+                WarningLevel.Attention,
+                $"Топливо на исходе: {Formatting.Share(performance.MainPropellantKg, performance.MainPropellantCapacityKg)} маршевых баков.",
+                _snapshot?.GameTimeSec ?? 0,
+                now);
+        }
+
+        if (performance.RcsPropellantCapacityKg > 0
+            && performance.RcsPropellantKg > 0
+            && performance.RcsPropellantKg / performance.RcsPropellantCapacityKg < WarningRules.LowFuelShare
+            && now - _lowRcsWarnedAt > 60)
+        {
+            _lowRcsWarnedAt = now;
+            AddWarning(
+                WarningLevel.Attention,
+                $"RCS-топливо на исходе: {Formatting.Share(performance.RcsPropellantKg, performance.RcsPropellantCapacityKg)} баков.",
+                _snapshot?.GameTimeSec ?? 0,
+                now);
+        }
     }
 
     private void UpdateDominantBody(double now)
@@ -532,6 +639,11 @@ internal sealed class GameView : Control
         return velocity.LengthSquared > 0 ? Math.Atan2(velocity.Y, velocity.X) : double.NaN;
     }
 
+    /// <summary>
+    /// Забрать события движка и разложить их по трём уровням. Журнал и предупреждения — это
+    /// картина игрока, а не протокол мира: события чужой стороны в журнал не попадают, кроме
+    /// обнаружения нас противником — по спеке «вход в зону обнаружения» это опасность.
+    /// </summary>
     private void DrainEvents()
     {
         if (_simulation is null)
@@ -539,61 +651,199 @@ internal sealed class GameView : Control
             return;
         }
 
+        var now = RealTimeSec;
         foreach (var simEvent in _simulation.DrainEvents())
         {
-            var severity = simEvent.Kind switch
+            var ownSide = simEvent.Side is null || simEvent.Side == _playerSide;
+            if (!ownSide)
             {
-                SimEventKind.OrderRejected or SimEventKind.ResourceExhausted => JournalSeverity.Danger,
-                SimEventKind.BurnCutoffError or SimEventKind.AutopilotLate => JournalSeverity.Warning,
-                _ => JournalSeverity.Information,
-            };
+                // Чужое обнаружение — единственное чужое событие, о котором игрок узнаёт:
+                // факт обнаружения нельзя отменить, поэтому это опасность, а не «внимание».
+                if (simEvent.Kind == SimEventKind.TrackDetected)
+                {
+                    ReportForeignContact(simEvent, now);
+                }
 
-            _journal.Add(new JournalEntry(
-                simEvent.GameTimeSec,
-                simEvent.KindName,
-                simEvent.Message ?? string.Empty,
-                severity));
-
-            if (_journal.Count > 200)
-            {
-                _journal.RemoveRange(0, _journal.Count - 200);
+                continue;
             }
 
-            if (severity > JournalSeverity.Information)
+            var level = WarningRules.ForPlayerEvent(simEvent.Kind);
+            var text = JournalText.For(simEvent.Kind, simEvent.KindName, simEvent.Message);
+            AddJournal(simEvent.GameTimeSec, simEvent.KindName, text, level);
+            AddWarning(level, text, simEvent.GameTimeSec, now);
+
+            // Свои приманки игрок знает по своим же событиям — это не чтение истины.
+            if (simEvent.Kind == SimEventKind.DecoyLaunched)
             {
-                _banner = simEvent.Message;
-                _bannerUntil = RealTimeSec + 6;
+                _liveDecoys++;
+            }
+            else if (simEvent.Kind == SimEventKind.DecoyExpired)
+            {
+                _liveDecoys = Math.Max(0, _liveDecoys - 1);
             }
         }
     }
 
-    private void SelectDefaultTarget()
+    /// <summary>
+    /// Противник завёл трек. Если своих приманок в поле нет, контакт мог быть только нами —
+    /// это необратимо и потому опасность. Если приманка горит, различить нельзя: предупреждаем
+    /// уровнем «внимание», чтобы не пугать игрока зря.
+    /// </summary>
+    private void ReportForeignContact(SimEvent simEvent, double now)
     {
-        if (_snapshot is null || _observation?.OwnShip is not { } ship)
+        var (level, text) = _liveDecoys == 0
+            ? (WarningLevel.Danger, "Противник обнаружил нас: факт обнаружения уже не отменить.")
+            : (WarningLevel.Attention,
+                $"Противник обнаружил контакт: возможно, нашу приманку (в поле {_liveDecoys}).");
+
+        AddJournal(simEvent.GameTimeSec, simEvent.KindName, text, level);
+        AddWarning(level, text, simEvent.GameTimeSec, now);
+    }
+
+    /// <summary>Опасность на экране: баннер, остановка времени и метка на карте.</summary>
+    private void AddWarning(WarningLevel level, string text, double gameTimeSec, double now)
+    {
+        if (level == WarningLevel.Information)
         {
-            _targetBodyId = _snapshot?.Bodies.FirstOrDefault()?.Id;
             return;
         }
 
-        var position = ship.State.Motion.PositionM;
-        var target = _snapshot.Bodies
-            .Where(body => !body.IsStar)
-            .OrderBy(body => body.PositionM.DistanceTo(position))
-            .FirstOrDefault()
-            ?? _snapshot.Bodies.FirstOrDefault();
-        _targetBodyId = target?.Id;
+        _warnings.Add(new Warning(level, text, gameTimeSec, now));
+        if (_warnings.Count > 40)
+        {
+            _warnings.RemoveRange(0, _warnings.Count - 40);
+        }
+
+        if (level != WarningLevel.Danger)
+        {
+            // «Внимание» живёт в статусе, журнале и иконке у края: баннер — только для опасности.
+            return;
+        }
+
+        _banner = $"ОПАСНОСТЬ: {text}";
+        _bannerUntil = now + 10;
+        _dangerText = text;
+        _dangerUntil = now + 10;
+
+        // Опасность останавливает время: разбираться с ней на бегу бессмысленно.
+        _time.SetPaused(true);
+    }
+
+    private void AddJournal(double gameTimeSec, string kind, string message, WarningLevel severity)
+    {
+        _journal.Add(new JournalEntry(gameTimeSec, kind, message, severity));
+        if (_journal.Count > 200)
+        {
+            _journal.RemoveRange(0, _journal.Count - 200);
+        }
+    }
+
+    /// <summary>
+    /// Цель: трек, если он есть и выбран вручную, иначе ближайший трек, иначе ближайшее тело.
+    /// Автовыбор цели не считается приказом и мир не меняет; ручной выбор живёт до потери трека.
+    /// </summary>
+    private void UpdateTargetSelection()
+    {
+        if (OwnShip is not { } ship || _observation is null)
+        {
+            return;
+        }
+
+        var tracks = _observation.Sensors.Tracks;
+        if (_targetIsManual && _targetTrackId is { } selectedId)
+        {
+            if (tracks.Any(track => track.Id == selectedId))
+            {
+                return;
+            }
+
+            // Ручная цель-трек потеряна: возвращаем автовыбор и говорим об этом уровнем «внимание».
+            AddWarning(
+                WarningLevel.Attention,
+                $"Цель потеряна: трек {selectedId} пропал из картины.",
+                _observation.GameTimeSec,
+                RealTimeSec);
+            _targetTrackId = null;
+            _targetIsManual = false;
+            InvalidatePrediction();
+        }
+
+        if (!_targetIsManual && tracks.Count > 0)
+        {
+            var nearestId = tracks
+                .OrderBy(track => track.RangeM ?? double.PositiveInfinity)
+                .ThenBy(track => track.Id)
+                .First()
+                .Id;
+            if (_targetTrackId != nearestId)
+            {
+                _targetTrackId = nearestId;
+                InvalidatePrediction();
+            }
+        }
+
+        if (_targetBodyId is null || Bodies.All(body => body.Id != _targetBodyId))
+        {
+            var position = ship.State.Motion.PositionM;
+            _targetBodyId = (Bodies
+                                 .Where(body => !body.IsStar)
+                                 .OrderBy(body => body.PositionM.DistanceTo(position))
+                                 .FirstOrDefault()
+                             ?? Bodies.FirstOrDefault())
+                ?.Id;
+        }
+    }
+
+    /// <summary>Выбранный трек; null — цель сейчас тело карты или контактов нет.</summary>
+    private TrackSnapshot? TargetTrack()
+    {
+        if (_targetTrackId is not { } id)
+        {
+            return null;
+        }
+
+        return _observation?.Sensors.Tracks.FirstOrDefault(track => track.Id == id);
     }
 
     private void SelectObjectAt(Point point)
     {
-        if (_snapshot is null)
+        if (_observation is null)
         {
+            return;
+        }
+
+        // Сначала треки: они мельче тел и на карте важнее.
+        var bestTrack = -1;
+        var bestTrackDistance = 20.0;
+        foreach (var track in _observation?.Sensors.Tracks ?? [])
+        {
+            if (TrackPosition(track) is not { } position)
+            {
+                continue;
+            }
+
+            var distance = Vector.Distance(point, _camera.WorldToScreen(position));
+            if (distance < bestTrackDistance)
+            {
+                bestTrackDistance = distance;
+                bestTrack = track.Id;
+            }
+        }
+
+        if (bestTrack >= 0)
+        {
+            _targetTrackId = bestTrack;
+            _targetIsManual = true;
+            _targetBodyId = null;
+            InvalidatePrediction();
+            _banner = $"Цель: трек {bestTrack}.";
+            _bannerUntil = RealTimeSec + 3;
             return;
         }
 
         BodySnapshot? bestBody = null;
         var bestDistance = 18.0;
-        foreach (var body in _snapshot.Bodies)
+        foreach (var body in Bodies)
         {
             var bodyPoint = _camera.WorldToScreen(body.PositionM);
             var distance = Vector.Distance(point, bodyPoint);
@@ -607,9 +857,19 @@ internal sealed class GameView : Control
         if (bestBody is not null)
         {
             _targetBodyId = bestBody.Id;
+            _targetTrackId = null;
+            _targetIsManual = true;
+            InvalidatePrediction();
             _banner = $"Цель: {bestBody.Name}.";
             _bannerUntil = RealTimeSec + 3;
         }
+    }
+
+    /// <summary>Цель сменилась — предрасчёт сближения спрашивается заново, не дожидаясь шага мира.</summary>
+    private void InvalidatePrediction()
+    {
+        _predictionDirty = true;
+        _predictionRefreshAt = 0;
     }
 
     private void SetLevel(ViewLevel level)
@@ -636,7 +896,7 @@ internal sealed class GameView : Control
 
     private void CenterOnLevelFocus()
     {
-        if (_snapshot is null)
+        if (_observation is null)
         {
             return;
         }
@@ -651,30 +911,30 @@ internal sealed class GameView : Control
 
     private Vec2? LevelFocusPoint()
     {
-        if (_snapshot is null)
+        if (_observation is null)
         {
             return null;
         }
 
         return _level switch
         {
-            ViewLevel.Ship => _observation?.OwnShip?.State.Motion.PositionM,
+            ViewLevel.Ship => _observation.OwnShip?.State.Motion.PositionM,
             ViewLevel.Planet => _dominantBody?.PositionM,
-            ViewLevel.Heliocentric => _snapshot.Bodies.FirstOrDefault(body => body.IsStar)?.PositionM ?? Vec2.Zero,
+            ViewLevel.Heliocentric => Bodies.FirstOrDefault(body => body.IsStar)?.PositionM ?? Vec2.Zero,
             _ => null,
         };
     }
 
     private void FitSystem()
     {
-        if (_snapshot is null)
+        if (_observation is null)
         {
             return;
         }
 
-        var star = _snapshot.Bodies.FirstOrDefault(body => body.IsStar);
+        var star = Bodies.FirstOrDefault(body => body.IsStar);
         var center = star?.PositionM ?? Vec2.Zero;
-        var radius = _snapshot.Bodies
+        var radius = Bodies
             .Where(body => !body.IsStar)
             .Select(body => body.PositionM.DistanceTo(center))
             .DefaultIfEmpty(1e9)
@@ -703,14 +963,23 @@ internal sealed class GameView : Control
 
     private void CenterOnTarget()
     {
+        if (TargetTrack() is { } track && TrackPosition(track) is { } trackPosition)
+        {
+            _camera.CenterM = trackPosition;
+            return;
+        }
+
         if (TargetBody() is { } body)
         {
             _camera.CenterM = body.PositionM;
         }
     }
 
-    private BodySnapshot? TargetBody() => _snapshot?.Bodies.FirstOrDefault(body =>
-        string.Equals(body.Id, _targetBodyId, StringComparison.Ordinal));
+    /// <summary>Цель — тело карты: только когда ручной целью выбран не трек.</summary>
+    private BodySnapshot? TargetBody() => _targetTrackId is null
+        ? Bodies.FirstOrDefault(body =>
+            string.Equals(body.Id, _targetBodyId, StringComparison.Ordinal))
+        : null;
 
     private void CycleOrientation()
     {
@@ -756,6 +1025,9 @@ internal sealed class GameView : Control
 
         _layoutIndex = ((index % _layouts.Presets.Count) + _layouts.Presets.Count) % _layouts.Presets.Count;
         var preset = _layouts.Presets[_layoutIndex];
+
+        // Пресет из файла задаёт места панелей заново: ручные сдвиги панелей к нему не прилипают.
+        _panelPlacements.Clear();
         _banner = $"Раскладка: «{preset.Name}».";
         _bannerUntil = RealTimeSec + 3;
     }
@@ -903,6 +1175,13 @@ internal sealed class GameView : Control
             case "grid.toggle":
                 _showGrid = !_showGrid;
                 break;
+            case "approach.toggle":
+                _showApproach = !_showApproach;
+                _banner = _showApproach
+                    ? "Параметры сближения показаны в панели «Навигация»."
+                    : "Параметры сближения скрыты.";
+                _bannerUntil = RealTimeSec + 3;
+                break;
             case "debug.eye":
                 ToggleTruthEye();
                 break;
@@ -928,40 +1207,17 @@ internal sealed class GameView : Control
         return true;
     }
 
-    private bool IsOverPanel(Point point)
-    {
-        if (_snapshot is null)
-        {
-            return false;
-        }
-
-        foreach (var panelName in LayoutSettings.KnownPanels)
-        {
-            if (PanelRect(panelName).Contains(point))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private Rect PanelRect(string name)
-    {
-        var preset = CurrentLayoutPreset;
-        var bounds = new Rect(0, 0, Bounds.Width, Bounds.Height);
-        return preset.Panels.TryGetValue(name, out var placement)
-            ? placement.ToRect(bounds)
-            : FallbackPanelRect(bounds);
-    }
-
-    private LayoutPreset CurrentLayoutPreset =>
-        _layouts.Presets[Math.Clamp(_layoutIndex, 0, _layouts.Presets.Count - 1)];
-
-    private static Rect FallbackPanelRect(Rect bounds) =>
-        new(bounds.X + 16, bounds.Y + 16, 320, 220);
-
     private double RealTimeSec => _clock.Elapsed.TotalSeconds;
+
+    /// <summary>Тела карты из картины стороны: панели и карта не читают снимок мира.</summary>
+    private IReadOnlyList<BodySnapshot> Bodies => _observation?.Bodies ?? [];
+
+    /// <summary>Свой корабль из картины стороны; null — у стороны нет корабля.</summary>
+    private ShipSnapshot? OwnShip => _observation?.OwnShip;
+
+    /// <summary>Календарь сценарного пояса для игрового момента.</summary>
+    private string CalendarAt(double gameTimeSec) =>
+        Formatting.Calendar(_world?.EpochUnixSeconds ?? 0, gameTimeSec);
 
     private void DrawStartupError(DrawingContext context)
     {
@@ -1040,12 +1296,13 @@ internal sealed class GameView : Control
 
     private void DrawBodies(DrawingContext context)
     {
-        if (_snapshot is null)
+        if (_observation is null)
         {
             return;
         }
 
-        foreach (var body in _snapshot.Bodies)
+        var targetBody = TargetBody();
+        foreach (var body in Bodies)
         {
             var point = _camera.WorldToScreen(body.PositionM);
             if (!IsInside(point, 80))
@@ -1053,7 +1310,8 @@ internal sealed class GameView : Control
                 continue;
             }
 
-            var isTarget = string.Equals(body.Id, _targetBodyId, StringComparison.Ordinal);
+            var isTarget = targetBody is not null
+                           && string.Equals(body.Id, targetBody.Id, StringComparison.Ordinal);
             var brush = body.IsStar ? StarBrush : BodyBrush;
             var pen = body.IsStar ? StarPen : BodyPen;
 
@@ -1110,6 +1368,171 @@ internal sealed class GameView : Control
 
             Text(context, "корабль", point.X + 10, point.Y - 20, ShipBrush, 10);
         }
+    }
+
+    /// <summary>
+    /// Треки на карте — то, что сторона действительно видит: отметка ставится по пеленгу и дальности,
+    /// поэтому это место цели в прошлом (возраст показан в панели «Цель»). Без дальности рисуется
+    /// только луч пеленга: показывать точку было бы выдумкой. Эллипс неопределённости — тут же.
+    /// </summary>
+    private void DrawTracks(DrawingContext context)
+    {
+        if (_observation?.OwnShip is not { } ship)
+        {
+            return;
+        }
+
+        var targetTrackId = TargetTrack()?.Id;
+        foreach (var track in _observation.Sensors.Tracks)
+        {
+            if (TrackPosition(track) is { } position)
+            {
+                var point = _camera.WorldToScreen(position);
+                if (!IsInside(point, 60))
+                {
+                    continue;
+                }
+
+                DrawTrackEllipse(context, point, track);
+                DrawTriangle(
+                    context,
+                    point + new Vector(0, -8),
+                    point + new Vector(-6, 5),
+                    point + new Vector(6, 5),
+                    TargetBrush,
+                    TrackPen);
+
+                var label = $"трек {track.Id} · {track.KindName}";
+                Text(context, label, point.X + 10, point.Y - 18, TargetBrush, 10);
+                if (track.Id == targetTrackId)
+                {
+                    context.DrawEllipse(null, TargetPen, point, 13, 13);
+                    Text(context, "ЦЕЛЬ", point.X + 10, point.Y + 6, TargetBrush, 10, bold: true);
+                }
+            }
+            else if (track.Id == targetTrackId)
+            {
+                // Пассивный канал без дальности: рисуем луч пеленга от своего корабля.
+                var origin = _camera.WorldToScreen(ship.State.Motion.PositionM);
+                var direction = new Vector(
+                    Math.Cos(_camera.ScreenAngle(track.BearingRad)),
+                    Math.Sin(_camera.ScreenAngle(track.BearingRad)));
+                var end = PointOnEdge(origin, direction);
+                context.DrawLine(TrackRayPen, origin, end);
+                var rayLength = new Vector(end.X - origin.X, end.Y - origin.Y).Length;
+                var labelPoint = origin + (direction * Math.Min(180, rayLength * 0.6));
+                Text(
+                    context,
+                    $"трек {track.Id}: только пеленг",
+                    labelPoint.X + 6,
+                    labelPoint.Y - 16,
+                    TargetBrush,
+                    10);
+            }
+        }
+    }
+
+    /// <summary>Точка на краю карты по направлению от <paramref name="origin"/>.</summary>
+    private Point PointOnEdge(Point origin, Vector direction) => _camera.ClampToEdge(
+        new Point(
+            origin.X + (direction.X * _camera.Viewport.Width * 2),
+            origin.Y + (direction.Y * _camera.Viewport.Width * 2)));
+
+    private void DrawTrackEllipse(DrawingContext context, Point center, TrackSnapshot track)
+    {
+        if (track.Ellipse is not { } ellipse || _camera.MetersPerPixel <= 0)
+        {
+            return;
+        }
+
+        var semiMajorPx = Math.Min(ellipse.SemiMajorM / _camera.MetersPerPixel, 8_000);
+        var semiMinorPx = Math.Min(ellipse.SemiMinorM / _camera.MetersPerPixel, 8_000);
+        if (!(semiMajorPx > 2))
+        {
+            return;
+        }
+
+        var angle = _camera.ScreenAngle(ellipse.AngleRad);
+        var transform =
+            Matrix.CreateTranslation(-center.X, -center.Y)
+            * Matrix.CreateRotation(angle)
+            * Matrix.CreateTranslation(center.X, center.Y);
+
+        using (context.PushTransform(transform))
+        {
+            context.DrawEllipse(null, TrackEllipsePen, center, semiMajorPx, semiMinorPx);
+        }
+    }
+
+    /// <summary>Положение трека на карте: свой корабль плюс пеленг и дальность; null — дальности нет.</summary>
+    private Vec2? TrackPosition(TrackSnapshot track)
+    {
+        if (track.RangeM is not { } rangeM || _observation?.OwnShip is not { } ship)
+        {
+            return null;
+        }
+
+        return ship.State.Motion.PositionM
+               + (new Vec2(Math.Cos(track.BearingRad), Math.Sin(track.BearingRad)) * rangeM);
+    }
+
+    /// <summary>
+    /// Метка опасности на карте: кольцо у своего корабля и короткая подпись. Держится десять секунд
+    /// экранного времени — столько же, сколько баннер, и не становится постоянной.
+    /// </summary>
+    private void DrawDangerMark(DrawingContext context)
+    {
+        if (RealTimeSec >= _dangerUntil || _dangerText is null || _observation?.OwnShip is not { } ship)
+        {
+            return;
+        }
+
+        var point = _camera.WorldToScreen(ship.State.Motion.PositionM);
+        if (!IsInside(point, 40))
+        {
+            return;
+        }
+
+        var pulse = 20 + (4 * Math.Sin(RealTimeSec * 6));
+        context.DrawEllipse(null, DangerPen, point, pulse, pulse);
+        var labelPoint = new Point(
+            Math.Clamp(point.X + 26, 8, Bounds.Width - 120),
+            Math.Clamp(point.Y + 14, 8, Bounds.Height - 20));
+        Text(context, "ОПАСНОСТЬ", labelPoint.X, labelPoint.Y, DangerBrush, 10, bold: true);
+    }
+
+    /// <summary>
+    /// Иконка «внимания» у края карты: строка в статусе и журнал — это для чтения, а иконка
+    /// показывает, что что-то ждёт решения, даже когда игрок смотрит в середину экрана.
+    /// </summary>
+    private void DrawAttentionBadge(DrawingContext context)
+    {
+        var now = RealTimeSec;
+        var attention = _warnings.Count(warning =>
+            warning.Level == WarningLevel.Attention && now - warning.RealTimeSec < Warning.LifetimeSec);
+        if (attention == 0)
+        {
+            return;
+        }
+
+        var statusRect = PanelRect("status");
+        var top = statusRect.Y < Bounds.Height / 2
+            ? statusRect.Bottom + 4
+            : (Bounds.Height / 2) - 12;
+        var text = $"! {attention}";
+        var formatted = FormatText(text, 12, WarningBrush, bold: true);
+        var rect = new Rect(10, top, formatted.Width + 14, formatted.Height + 8);
+        context.FillRectangle(OverlayBrush, rect, 4);
+        context.DrawRectangle(WarningPen, rect, 4);
+        context.DrawText(formatted, new Point(rect.X + 7, rect.Y + 4));
+
+        Text(
+            context,
+            "внимание: см. журнал",
+            rect.Right + 6,
+            rect.Y + 4,
+            MutedBrush,
+            10);
     }
 
     /// <summary>
@@ -1175,12 +1598,12 @@ internal sealed class GameView : Control
 
     private Vec2 RelativeVelocity(ShipSnapshot ship)
     {
-        if (_snapshot is null)
+        if (_observation is null)
         {
             return Vec2.Zero;
         }
 
-        var dominant = _snapshot.Bodies.FirstOrDefault(body =>
+        var dominant = Bodies.FirstOrDefault(body =>
             string.Equals(body.Id, ship.DominantBodyId, StringComparison.Ordinal));
         return dominant is null
             ? ship.State.Motion.VelocityMS
@@ -1200,7 +1623,14 @@ internal sealed class GameView : Control
             targets.Add(("корабль", ship.State.Motion.PositionM, ShipBrush));
         }
 
-        if (TargetBody() is { } target)
+        if (TargetTrack() is { } track)
+        {
+            if (TrackPosition(track) is { } trackPosition)
+            {
+                targets.Add(($"трек {track.Id}", trackPosition, TargetBrush));
+            }
+        }
+        else if (TargetBody() is { } target)
         {
             targets.Add((target.Name, target.PositionM, TargetBrush));
         }
@@ -1290,6 +1720,7 @@ internal sealed class GameView : Control
         }
 
         var warning = message == _dominantHint
+            || message.StartsWith("ОПАСНОСТЬ", StringComparison.Ordinal)
             || message.StartsWith("Остановка", StringComparison.Ordinal)
             || message.StartsWith("Бой окончен", StringComparison.Ordinal);
         var formatted = FormatText(message, 12, warning ? WarningBrush : TextBrush);
@@ -1334,202 +1765,6 @@ internal sealed class GameView : Control
             point.Y - 18,
             AccentBrush,
             11);
-    }
-
-    private void DrawPanels(DrawingContext context)
-    {
-        DrawStatusPanel(context);
-        DrawManeuverPanel(context);
-    }
-
-    private void DrawStatusPanel(DrawingContext context)
-    {
-        var rect = PanelRect("status");
-        FillPanel(context, rect);
-        using (context.PushClip(rect))
-        {
-            var preset = CurrentLayoutPreset;
-            var x = rect.X + 12;
-            var y = rect.Y + 8;
-            var line = 15.5;
-
-            Text(context, $"Статус   раскладка «{preset.Name}»", x, y, PanelHeaderBrush, 13, bold: true);
-            y += line + 2;
-
-            var calendar = _snapshot is null
-                ? "—"
-                : $"{Formatting.Calendar(_world?.EpochUnixSeconds ?? 0, _snapshot.GameTimeSec)} " +
-                  $"[{Formatting.CalendarSeconds(_world?.EpochUnixSeconds ?? 0, _snapshot.GameTimeSec)} с]";
-            Text(context, $"Время: {calendar}   t = {Formatting.Sig(_snapshot?.GameTimeSec ?? 0)} с", x, y, TextBrush, 11);
-            y += line;
-
-            var multiplier = _time.Paused ? "пауза" : Formatting.Multiplier(_time.EffectiveMultiplier);
-            var ceiling = _time.Ceiling is { } warp
-                ? $"{Formatting.Multiplier(warp.Ceiling)} ({warp.ReasonText})"
-                : "—";
-            var requested = _time.Multiplier > _time.EffectiveMultiplier
-                ? $"   запрошено {Formatting.Multiplier(_time.Multiplier)}"
-                : string.Empty;
-            Text(context, $"Множитель: {multiplier}{requested}   потолок: {ceiling}", x, y, TextBrush, 11);
-            y += line;
-
-            var minusRect = new Rect(x, y, 28, 22);
-            var plusRect = new Rect(x + 32, y, 28, 22);
-            var pauseRect = new Rect(x + 118, y, 92, 22);
-            var eventRect = new Rect(x + 216, y, 100, 22);
-            DrawButton(context, minusRect, "−", () => _time.Slower());
-            DrawButton(context, plusRect, "+", () => _time.Faster());
-            Text(context, Formatting.Multiplier(_time.EffectiveMultiplier), x + 65, y + 4, AccentBrush, 11, bold: true);
-            DrawButton(context, pauseRect, _time.Paused ? "продолжить" : "пауза", () => _time.TogglePause());
-            DrawButton(context, eventRect, "до события", () => _time.RunUntilEvent());
-            y += 26;
-
-            var orientation = _level == ViewLevel.Ship
-                ? _orientation.Russian()
-                : "свободное вращение";
-            Text(context, $"Уровень: {_level.Russian()}   ориентация: {orientation}", x, y, TextBrush, 11);
-            y += line;
-
-            if (_showTruth)
-            {
-                Text(context, "Всевидящее око: истинные положения пунктиром", x, y, TruthBrush, 11);
-                y += line;
-            }
-
-            var dominant = _dominantBody?.Name ?? "—";
-            var target = TargetBody()?.Name ?? "—";
-            Text(context, $"Доминирующее тело: {dominant}   цель: {target}", x, y, TextBrush, 11);
-            y += line;
-
-            var step = _snapshot is null ? "—" : Formatting.Duration(_snapshot.StepSec);
-            var prediction = _shipPrediction is null
-                ? (_predictionError ?? "нет")
-                : $"{Formatting.Duration(_shipPrediction.HorizonEndGameTimeSec - _shipPrediction.AnchorGameTimeSec)}" +
-                  (_shipPrediction.IsTruncated ? ", обрезан" : string.Empty);
-            Text(context, $"Шаг: {step}   прогноз: {prediction}", x, y, TextBrush, 11);
-            y += line;
-
-            if (_time.StopMessage is { } stop)
-            {
-                Text(context, Truncate(stop, 120), x, y, WarningBrush, 11);
-                y += line;
-            }
-
-            if (_settingsWarnings.Count > 0)
-            {
-                Text(
-                    context,
-                    $"Настройки: {_settingsWarnings.Count} предупреждений; F1 — помощь.",
-                    x,
-                    y,
-                    MutedBrush,
-                    10);
-                y += line - 2;
-            }
-
-            var warnings = _journal
-                .Where(entry => entry.Severity >= JournalSeverity.Warning)
-                .TakeLast(2)
-                .ToArray();
-            foreach (var warning in warnings)
-            {
-                var brush = warning.Severity == JournalSeverity.Danger ? DangerBrush : WarningBrush;
-                Text(context, Truncate(warning.ToString(), 130), x, y, brush, 10);
-                y += line - 2;
-            }
-        }
-    }
-
-    private void DrawManeuverPanel(DrawingContext context)
-    {
-        var rect = PanelRect("maneuver");
-        FillPanel(context, rect);
-
-        using (context.PushClip(rect))
-        {
-            var x = rect.X + 12;
-            var y = rect.Y + 8;
-            var line = 17.0;
-            Text(context, "Прожиг", x, y, PanelHeaderBrush, 13, bold: true);
-            y += line + 2;
-
-            if (_observation?.OwnShip is not { } ship)
-            {
-                Text(context, "В сценарии нет своего корабля.", x, y, WarningBrush, 11);
-                Text(context, "Карта и время работают; прожиг недоступен.", x, y + line, MutedBrush, 11);
-                return;
-            }
-
-            Text(context, $"Корабль: {ship.ShipName}", x, y, TextBrush, 11);
-            y += line;
-
-            var orbit = ship.Orbit;
-            var orbitText = orbit.IsClosed
-                ? $"Орбита: a = {Formatting.Distance(orbit.SemiMajorAxisM)}, e = {Formatting.Sig(orbit.Eccentricity)}"
-                : $"Орбита: незамкнутая, e = {Formatting.Sig(orbit.Eccentricity)}";
-            Text(context, orbitText, x, y, TextBrush, 11);
-            y += line;
-
-            var maneuver = DescribeManeuver(ship);
-            Text(context, Truncate(maneuver.Text, 80), x, y, maneuver.Brush, 11);
-            y += line + 6;
-
-            Text(context, "Δv:", x, y + 4, TextBrush, 12);
-            var minusRect = new Rect(x + 34, y, 34, 26);
-            var plusRect = new Rect(x + 74, y, 34, 26);
-            DrawButton(context, minusRect, "−", () => AdjustBurn(-1));
-            DrawButton(context, plusRect, "+", () => AdjustBurn(1));
-            Text(context, $"{Formatting.Sig(_burnDeltaVMS)} м/с", x + 118, y + 4, AccentBrush, 13, bold: true);
-            y += 34;
-
-            var presetRect = new Rect(x, y, 170, 26);
-            DrawButton(
-                context,
-                presetRect,
-                _burnRetrograde ? "против движения" : "по движению",
-                ToggleBurnPreset);
-            y += 34;
-
-            var burnRect = new Rect(x, y, Math.Min(190, rect.Width - 24), 32);
-            var enabled = _snapshot?.Ended != true;
-            DrawButton(context, burnRect, "ПРОЖИГ", ExecuteBurn, enabled);
-            y += 40;
-
-            Text(context, "Enter — прожиг, ↑/↓ — Δv, B — направление.", x, y, MutedBrush, 10);
-            y += line;
-            if (!enabled)
-            {
-                Text(context, "Бой окончен: приказ будет отклонён.", x, y, WarningBrush, 10);
-            }
-        }
-    }
-
-    private static ManeuverView DescribeManeuver(ShipSnapshot ship)
-    {
-        if (ship.State.Maneuver is not { } maneuver)
-        {
-            return new ManeuverView("Маневр: нет", TextBrush);
-        }
-
-        return maneuver.Phase switch
-        {
-            ManeuverPhase.Waiting => new("Маневр: ожидание разворота корпуса", TextBrush),
-            ManeuverPhase.Turning => new("Маневр: автопилот разворачивает корпус", AccentBrush),
-            ManeuverPhase.Holding => new("Маневр: корпус довёрнут, ожидание прожига", TextBrush),
-            ManeuverPhase.Burning => new(
-                $"Маневр: прожиг, остаток {Formatting.Speed(maneuver.DeltaVRemainingMS)}",
-                WarningBrush),
-            ManeuverPhase.Completed => new(
-                $"Маневр: завершён, остаток {Formatting.Speed(maneuver.DeltaVRemainingMS)}",
-                TextBrush),
-            _ => new("Маневр: неизвестно", MutedBrush),
-        };
-    }
-
-    private void FillPanel(DrawingContext context, Rect rect)
-    {
-        context.FillRectangle(PanelBrush, rect, 6);
-        context.DrawRectangle(PanelBorderPen, rect, 6f);
     }
 
     private void DrawButton(
@@ -1577,8 +1812,10 @@ internal sealed class GameView : Control
             "P — пауза, E — до события, , / . — ступени множителя, Пробел — ×1",
             "F5 / F6 / F7 — раскладки «Перелёт», «Бой», «Отладка скриптов»",
             "G — сетка, Enter — прожиг, ↑ / ↓ — Δv, B — направление прожига",
+            "A — параметры сближения в панели «Навигация»",
             "F2 — «Всевидящее око»: истина пунктиром; в Ironman недоступно",
-            "Левый клик по телу — сделать целью; клик по указателю — перейти к объекту",
+            "Левый клик по треку или телу — сделать целью; по указателю — перейти",
+            "Заголовок панели — перетащить панель по экрану",
             "F1 — эта справка, Esc — пауза или закрыть справку",
         };
 
@@ -1592,6 +1829,14 @@ internal sealed class GameView : Control
         Text(context, "Сценарные файлы", x, y, PanelHeaderBrush, 12, bold: true);
         y += line;
         Text(context, _scenarioPath ?? "—", x, y, MutedBrush, 10);
+        y += line;
+        Text(
+            context,
+            "Запуск: --ironman (без «Всевидящего ока»), --radar (включить радар на старте).",
+            x,
+            y,
+            MutedBrush,
+            10);
         y += line;
         Text(context, "Настройки", x, y, PanelHeaderBrush, 12, bold: true);
         y += line;

@@ -30,12 +30,16 @@ internal sealed class ShipModel
         var sensorCount = 0;
         var radiatorHeatRejectionW = 0.0;
         var moduleDryMassKg = 0.0;
+        double? engineMaxContinuousSec = null;
+        double? engineLifeSec = null;
+        double? maxTemperatureK = null;
 
         foreach (var entry in definition.Loadout)
         {
             var module = definition.Modules[entry.ModuleId];
             moduleDryMassKg += module.DryMassKg * entry.Count;
             radiatorHeatRejectionW += (module.HeatRejectionW ?? 0) * entry.Count;
+            maxTemperatureK = MinimumLimit(maxTemperatureK, module.MaxTemperatureK);
 
             switch (module.Kind)
             {
@@ -62,6 +66,8 @@ internal sealed class ShipModel
                         module.IspS!.Value,
                         module.ThrottleMin ?? 0,
                         entry.Count));
+                    engineMaxContinuousSec = MinimumLimit(engineMaxContinuousSec, module.EngineMaxContinuousSec);
+                    engineLifeSec = MinimumLimit(engineLifeSec, module.EngineLifeSec);
                     break;
 
                 case ModuleKind.Rcs:
@@ -104,6 +110,9 @@ internal sealed class ShipModel
         _engines = [.. engines];
         _launchers = [.. launchers];
         _moduleDryMassKg = moduleDryMassKg;
+        EngineMaxContinuousSec = engineMaxContinuousSec;
+        EngineLifeSec = engineLifeSec;
+        MaxTemperatureK = maxTemperatureK;
 
         if (_engines.Length == 0)
         {
@@ -232,6 +241,15 @@ internal sealed class ShipModel
 
     public double RcsPropellantCapacityKg { get; }
 
+    /// <summary>Предел непрерывной работы двигателя, с: самый строгий из данных; null — не задан.</summary>
+    public double? EngineMaxContinuousSec { get; }
+
+    /// <summary>Назначенный ресурс двигателя, с: самый строгий из данных; null — не задан.</summary>
+    public double? EngineLifeSec { get; }
+
+    /// <summary>Самая низкая предельная температура среди модулей, К; null — не задана ни у одного.</summary>
+    public double? MaxTemperatureK { get; }
+
     public ShipRcs Rcs { get; }
 
     /// <summary>Сенсорные средства корабля; null — сенсорного модуля в загрузке нет.</summary>
@@ -357,6 +375,30 @@ internal sealed class ShipModel
     /// <summary>Тяга на текущем режиме, Н.</summary>
     public double ThrustN(double throttle) => MainThrustN * throttle;
 
+    /// <summary>Тяга на текущем режиме: 0, пока маршевый двигатель не работает.</summary>
+    public double CurrentThrustN(ShipState state) =>
+        state.Maneuver is { Kind: ManeuverKind.Burn, Phase: ManeuverPhase.Burning } maneuver
+            ? ThrustN(maneuver.Throttle)
+            : 0;
+
+    /// <summary>
+    /// Стоимость разворота корпуса на 180° в RCS-топливе, кг. Разворот — разгон моментом до половины
+    /// угла и торможение тем же моментом: <c>θ = (τ/I)·t²</c>, значит <c>t = √(π·I/τ)</c>,
+    /// а расход за разгон и торможение — <c>2·τ·t·(ṁ/τ)</c> по правилу тикета 18.
+    /// </summary>
+    public double RcsHalfTurnPropellantKg(ShipState state)
+    {
+        var torque = Rcs.TorqueNm;
+        var momentOfInertiaKgM2 = MomentOfInertiaKgM2(state);
+        if (!(torque > 0) || !(momentOfInertiaKgM2 > 0))
+        {
+            return 0;
+        }
+
+        var turnSec = Math.Sqrt(Math.PI * momentOfInertiaKgM2 / torque);
+        return 2 * torque * turnSec * Rcs.MassFlowPerTorqueKgPerSecPerNm;
+    }
+
     /// <summary>Расход маршевого топлива на текущем режиме, кг/с.</summary>
     public double MainMassFlowKgPerSecAt(double throttle) => MainMassFlowKgPerSec * throttle;
 
@@ -428,6 +470,15 @@ internal sealed class ShipModel
     }
 
     public ShipTank TankAt(int index) => _tanks[index];
+
+    /// <summary>Самый строгий из заданных пределов: у нескольких модулей действует минимальный.</summary>
+    private static double? MinimumLimit(double? current, double? candidate) => (current, candidate) switch
+    {
+        ({ } left, { } right) => Math.Min(left, right),
+        ({ } left, null) => left,
+        (null, { } right) => right,
+        _ => null,
+    };
 
     private bool IsTankPropellant(int tankIndex, ShipState state, string propellant) =>
         IsTankPropellant(tankIndex, state.Tanks, propellant);

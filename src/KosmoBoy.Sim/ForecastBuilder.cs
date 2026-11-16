@@ -70,7 +70,8 @@ internal sealed class ForecastBuilder
                     endTimeSec,
                     approachBody,
                     _bodyStateAt,
-                    _field,
+                    (sampleState, sampleStartSec, deltaSec) =>
+                        OrbitPropagator.Step(sampleState, sampleStartSec, deltaSec, _field),
                     _config.EventToleranceSec);
 
             // Событие, уже найденное на прошлом шаге, не записывается второй раз: правая граница

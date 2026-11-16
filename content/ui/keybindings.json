@@ -19,6 +19,7 @@
     "layout.preset2": "F6",
     "layout.preset3": "F7",
     "grid.toggle": "G",
+    "approach.toggle": "A",
     "burn.execute": "Enter",
     "burn.preset": "B",
     "burn.magnitudeUp": "Up",
