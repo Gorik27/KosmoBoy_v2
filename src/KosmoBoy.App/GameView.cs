@@ -1273,18 +1273,23 @@ internal sealed partial class GameView : Control
             && !string.Equals(prediction.AnchorStateHash, _snapshot.StateHash, StringComparison.Ordinal);
         var pen = stale ? StalePredictionPen : PredictionPen;
 
+        var frameBody = Bodies.FirstOrDefault(body =>
+            string.Equals(body.Id, prediction.FrameBodyId, StringComparison.Ordinal));
+
         for (var index = 1; index < prediction.Nodes.Count; index++)
         {
-            var previous = _camera.WorldToScreen(prediction.Nodes[index - 1].State.Motion.PositionM);
-            var current = _camera.WorldToScreen(prediction.Nodes[index].State.Motion.PositionM);
-            if (!IsFarOutside(previous) || !IsFarOutside(current))
+            var previous = WorldPosition(prediction.Nodes[index - 1]);
+            var current = WorldPosition(prediction.Nodes[index]);
+            var previousScreen = _camera.WorldToScreen(previous);
+            var currentScreen = _camera.WorldToScreen(current);
+            if (!IsFarOutside(previousScreen) || !IsFarOutside(currentScreen))
             {
-                context.DrawLine(pen, previous, current);
+                context.DrawLine(pen, previousScreen, currentScreen);
             }
         }
 
         var last = prediction.Nodes[^1];
-        var lastPoint = _camera.WorldToScreen(last.State.Motion.PositionM);
+        var lastPoint = _camera.WorldToScreen(WorldPosition(last));
         if (IsInside(lastPoint))
         {
             var label = prediction.IsTruncated
@@ -1292,6 +1297,11 @@ internal sealed partial class GameView : Control
                 : stale ? "прогноз устарел" : "прогноз";
             Text(context, label, lastPoint.X + 8, lastPoint.Y - 16, stale ? MutedBrush : AccentBrush, 10);
         }
+
+        Vec2 WorldPosition(ShipPredictionNode node) =>
+            frameBody is null
+                ? node.State.Motion.PositionM
+                : frameBody.PositionM + node.RelativePositionM;
     }
 
     private void DrawBodies(DrawingContext context)

@@ -14,17 +14,26 @@ internal sealed class ShipForecastBuilder
 {
     private readonly StepRule _stepRule;
     private readonly GravityField _field;
+    private readonly StarSystemDefinition _system;
+    private readonly IEphemeris _ephemeris;
+    private readonly double _ephemerisOffsetSec;
     private readonly Func<EventBody, double, BodyState> _bodyStateAt;
     private readonly SimulationConfig _config;
 
     public ShipForecastBuilder(
         StepRule stepRule,
         GravityField field,
+        StarSystemDefinition system,
+        IEphemeris ephemeris,
+        double ephemerisOffsetSec,
         Func<EventBody, double, BodyState> bodyStateAt,
         SimulationConfig config)
     {
         _stepRule = stepRule;
         _field = field;
+        _system = system;
+        _ephemeris = ephemeris;
+        _ephemerisOffsetSec = ephemerisOffsetSec;
         _bodyStateAt = bodyStateAt;
         _config = config;
     }
@@ -39,7 +48,8 @@ internal sealed class ShipForecastBuilder
         int anchorRevision)
     {
         var horizonEndSec = startTimeSec + horizonSec;
-        var nodes = new List<ShipPredictionNode> { new(startTimeSec, startState) };
+        var frameBody = ChooseFrameBody(startState.Motion.PositionM, startTimeSec);
+        var nodes = new List<(double GameTimeSec, ShipState State)> { (startTimeSec, startState) };
         var events = new List<PredictedEvent>();
         var state = startState;
         var timeSec = startTimeSec;
@@ -125,7 +135,7 @@ internal sealed class ShipForecastBuilder
                     _config.AttitudeQuantumSec,
                     _config.MinimumStepSec).State;
                 timeSec = closest.GameTimeSec;
-                nodes.Add(new ShipPredictionNode(timeSec, state));
+                nodes.Add((timeSec, state));
                 events.Add(new PredictedEvent
                 {
                     Kind = PredictedEventKind.ClosestApproach,
@@ -139,9 +149,18 @@ internal sealed class ShipForecastBuilder
             {
                 state = endState;
                 timeSec = endTimeSec;
-                nodes.Add(new ShipPredictionNode(timeSec, state));
+                nodes.Add((timeSec, state));
             }
         }
+
+        // После прогона досчитываем положение узлов в системе тела рамки на время каждого узла.
+        // Относительный вектор нужен только отрисовке: состояние узла остаётся гелиоцентрическим.
+        var relativeNodes = nodes
+            .Select(node => new ShipPredictionNode(
+                node.GameTimeSec,
+                node.State,
+                RelativePosition(node.State.Motion.PositionM, frameBody, node.GameTimeSec)))
+            .ToArray();
 
         return new ShipPrediction
         {
@@ -151,13 +170,28 @@ internal sealed class ShipForecastBuilder
             ComputedUntilGameTimeSec = nodes[^1].GameTimeSec,
             Stop = stop,
             StepCount = stepCount,
-            Nodes = nodes.AsReadOnly(),
+            Nodes = relativeNodes,
             Events = events.AsReadOnly(),
             ApproachBodyId = approachBody?.Id,
+            FrameBodyId = frameBody.Id,
             Side = startState.Side,
             AnchorRevision = anchorRevision,
         };
     }
+
+    /// <summary>
+    /// Тело рамки прогноза — доминирующее тело в точке корабля на момент якоря; правило общее
+    /// с <see cref="DominantBodySearch"/>. В худшем случае это звезда, поэтому null не возвращается.
+    /// </summary>
+    private EventBody ChooseFrameBody(Vec2 positionM, double gameTimeSec)
+    {
+        var found = DominantBodySearch.Find(_system, _ephemeris, _ephemerisOffsetSec, positionM, gameTimeSec);
+        return new EventBody(found.Id, found.Name, found.EphemerisIndex);
+    }
+
+    /// <summary>Положение узла в системе отсчёта тела рамки на время этого узла.</summary>
+    private Vec2 RelativePosition(Vec2 absolutePositionM, EventBody frameBody, double gameTimeSec) =>
+        absolutePositionM - _bodyStateAt(frameBody, gameTimeSec).PositionM;
 
     /// <summary>
     /// Перевести маневр на фазу, которая наступает на границе шага. Мир делает то же самое

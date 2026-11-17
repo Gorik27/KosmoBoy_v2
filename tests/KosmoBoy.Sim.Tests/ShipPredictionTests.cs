@@ -157,4 +157,46 @@ public sealed class ShipPredictionTests
         Assert.Throws<ArgumentOutOfRangeException>(
             () => simulation.PredictShip(ShipOrders.Player, double.PositiveInfinity));
     }
+
+    [Fact]
+    public void Ship_prediction_has_frame_body_matching_dominant_body()
+    {
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        var prediction = simulation.PredictShip(ShipOrders.Player, 5685);
+
+        Assert.Equal("earth", prediction.FrameBodyId);
+    }
+
+    [Fact]
+    public void Ship_prediction_relative_position_keeps_constant_orbit_radius()
+    {
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        var prediction = simulation.PredictShip(ShipOrders.Player, 5685);
+        const double expectedRadiusM = 6_678_000;
+
+        // Точность интегратора на горизонте 1,05 периода даёт расхождение радиуса меньше метра;
+        // запас взят на накопление ошибки. Если бы вычиталась Земля на момент якоря, а не на
+        // время узла, радиус к концу горизонта вырос бы до сотен тысяч километров.
+        const double RadiusToleranceM = 10;
+
+        Assert.All(
+            prediction.Nodes,
+            node =>
+            {
+                var deviationM = Math.Abs(node.RelativePositionM.Length - expectedRadiusM);
+                Assert.True(
+                    deviationM <= RadiusToleranceM,
+                    $"Radius relative to Earth is {node.RelativePositionM.Length:0.###} m, off the orbital radius by {deviationM:0.###} m.");
+            });
+    }
+
+    [Fact]
+    public void Ship_prediction_frame_body_is_independent_of_approach_body()
+    {
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        var prediction = simulation.PredictShip(ShipOrders.Player, 4000, approachBodyId: "mars");
+
+        Assert.Equal("earth", prediction.FrameBodyId);
+        Assert.Equal("mars", prediction.ApproachBodyId);
+    }
 }

@@ -112,7 +112,14 @@ public sealed class Simulation
             config.MaxStepSec,
             config.MinimumStepSec);
         _forecastBuilder = new ForecastBuilder(_stepRule, _field, BodyStateAt, config);
-        _shipForecastBuilder = new ShipForecastBuilder(_stepRule, _field, BodyStateAt, config);
+        _shipForecastBuilder = new ShipForecastBuilder(
+            _stepRule,
+            _field,
+            _system,
+            _ephemeris,
+            _ephemerisOffsetSec,
+            BodyStateAt,
+            config);
 
         _sides = new SideId[world.Sides.Count];
         for (var index = 0; index < world.Sides.Count; index++)
@@ -1874,33 +1881,8 @@ public sealed class Simulation
     /// <summary>Тело с наибольшим гравитационным ускорением в точке корабля, а не по расстоянию.</summary>
     private (string Id, string Name, BodyState State, double GravitationalParameter) DominantBody(Vec2 positionM)
     {
-        var star = _system.Star;
-        var ephemerisTime = _gameTimeSec + _ephemerisOffsetSec;
-        var bestId = star.Id;
-        var bestName = star.Name;
-        var bestState = new BodyState(Vec2.Zero, Vec2.Zero);
-        var bestMu = PhysicsConstants.GravitationalConstant * star.MassKg;
-        var starDistance = Math.Max(positionM.DistanceTo(Vec2.Zero), 1);
-        var bestAcceleration = bestMu / (starDistance * starDistance);
-
-        for (var index = 0; index < _system.Bodies.Count; index++)
-        {
-            var definition = _system.Bodies[index];
-            var state = _ephemeris.StateAt(index, ephemerisTime);
-            var mu = PhysicsConstants.GravitationalConstant * definition.MassKg;
-            var distance = Math.Max(state.PositionM.DistanceTo(positionM), 1);
-            var acceleration = mu / (distance * distance);
-            if (acceleration > bestAcceleration)
-            {
-                bestAcceleration = acceleration;
-                bestId = definition.Id;
-                bestName = definition.Name;
-                bestState = state;
-                bestMu = mu;
-            }
-        }
-
-        return (bestId, bestName, bestState, bestMu);
+        var found = DominantBodySearch.Find(_system, _ephemeris, _ephemerisOffsetSec, positionM, _gameTimeSec);
+        return (found.Id, found.Name, found.State, found.GravitationalParameter);
     }
 
     private IReadOnlyList<PendingOrderSnapshot> BuildPendingOrderSnapshots()
