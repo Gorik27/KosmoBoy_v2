@@ -31,7 +31,7 @@ public static class CliRunner
           <сценарий.json>  файл сценария (формат 2)
           --seed           зерно случайности, целое неотрицательное; по умолчанию 1
           --until          игровое время в секундах, до которого продвинуть мир;
-                           по умолчанию — лимит времени сценария
+                           обязательный ключ: боя по времени сценария нет
           --checkpoint     напечатать состояние мира на указанном игровом времени;
                            можно повторять, моменты должны возрастать
           --predict        напечатать прогноз траектории от текущего момента
@@ -337,8 +337,12 @@ public static class CliRunner
             return ExitUsage;
         }
 
-        var end = until ?? world.TimeLimitSeconds;
-        var runEnd = Math.Min(end, world.TimeLimitSeconds);
+        if (until is not { } runEnd)
+        {
+            error.WriteLine("Ключ --until обязателен: конца прогона по времени сценария больше нет.");
+            WriteUsage(error);
+            return ExitUsage;
+        }
 
         for (var index = 0; index < checkpoints.Count; index++)
         {

@@ -231,8 +231,7 @@ public sealed class ShipPredictionTests
                 semiMajorAxisM: 1.496e11,
                 eccentricity: 0,
                 periapsisLongitudeRad: 0,
-                meanAnomalyRad: 1),
-            timeLimitSec: 700_000);
+                meanAnomalyRad: 1));
         var simulation = Simulation.Create(scenario, SandboxScenario.Seed);
 
         const double HorizonSec = 600_000;
@@ -281,8 +280,7 @@ public sealed class ShipPredictionTests
                 semiMajorAxisM: 42_000_000,
                 eccentricity: 0,
                 periapsisLongitudeRad: 0,
-                meanAnomalyRad: 1),
-            timeLimitSec: 20_000);
+                meanAnomalyRad: 1));
         var simulation = Simulation.Create(scenario, SandboxScenario.Seed);
 
         var first = simulation.PredictShip(ShipOrders.Player, 4_000, approachBodyId: "earth");

@@ -5,13 +5,16 @@ namespace KosmoBoy.Sim.Tests;
 /// <summary>T21: повторный прогон того же сценария даёт тот же отчёт и хеш.</summary>
 public sealed class DeterminismTests
 {
+    /// <summary>Конец прогона для тестов: лимита времени сценария больше нет, цель задаёт клиент.</summary>
+    private const double UntilSec = 86_400;
+
     [Fact]
     public void Repeated_run_of_same_scenario_gives_same_report_and_hash()
     {
         var world = SandboxScenario.Load();
 
-        var first = SandboxScenario.Run(world);
-        var second = SandboxScenario.Run(world);
+        var first = SandboxScenario.Run(world, UntilSec);
+        var second = SandboxScenario.Run(world, UntilSec);
 
         Assert.Equal(first.StateHash, second.StateHash);
         Assert.Equal(first.GameTimeSec, second.GameTimeSec);
@@ -28,8 +31,8 @@ public sealed class DeterminismTests
     [Fact]
     public void New_scenario_instance_gives_the_same_hash()
     {
-        var first = SandboxScenario.Run(SandboxScenario.Load());
-        var second = SandboxScenario.Run(SandboxScenario.Load());
+        var first = SandboxScenario.Run(SandboxScenario.Load(), UntilSec);
+        var second = SandboxScenario.Run(SandboxScenario.Load(), UntilSec);
 
         Assert.Equal(first.StateHash, second.StateHash);
     }
@@ -40,11 +43,11 @@ public sealed class DeterminismTests
         var world = SandboxScenario.Load();
 
         var direct = Simulation.Create(world, SandboxScenario.Seed);
-        direct.AdvanceTo(world.TimeLimitSeconds);
+        direct.AdvanceTo(UntilSec);
 
         var interrupted = Simulation.Create(world, SandboxScenario.Seed);
-        interrupted.AdvanceTo(world.TimeLimitSeconds / 3);
-        interrupted.AdvanceTo(world.TimeLimitSeconds);
+        interrupted.AdvanceTo(UntilSec / 3);
+        interrupted.AdvanceTo(UntilSec);
 
         Assert.Equal(direct.Snapshot().StateHash, interrupted.Snapshot().StateHash);
     }
@@ -55,10 +58,10 @@ public sealed class DeterminismTests
         var world = SandboxScenario.Load();
 
         var clean = Simulation.Create(world, SandboxScenario.Seed);
-        clean.AdvanceTo(world.TimeLimitSeconds);
+        clean.AdvanceTo(UntilSec);
 
         var noisy = Simulation.Create(world, SandboxScenario.Seed);
-        noisy.AdvanceTo(world.TimeLimitSeconds);
+        noisy.AdvanceTo(UntilSec);
         noisy.Submit(new Order { Kind = OrderKind.Launch, Side = new SideId("player") });
 
         Assert.Equal(clean.Snapshot().StateHash, noisy.Snapshot().StateHash);

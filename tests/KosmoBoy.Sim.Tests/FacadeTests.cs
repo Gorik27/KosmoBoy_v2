@@ -32,47 +32,23 @@ public sealed class FacadeTests
     }
 
     [Fact]
-    public void AdvanceTo_time_limit_ends_battle()
+    public void AdvanceTo_a_far_time_reaches_the_goal_and_battle_continues()
     {
-        var world = SandboxScenario.Load();
-        var simulation = Simulation.Create(world, SandboxScenario.Seed);
+        var simulation = Simulation.Create(SandboxScenario.Load(), SandboxScenario.Seed);
 
-        var result = simulation.AdvanceTo(world.TimeLimitSeconds);
+        // Лимита времени сценария больше нет: на какое бы время ни продвинули мир,
+        // бой продолжается и никакого события battle_ended не появляется.
+        var farTimeSec = 365.0 * 86_400;
 
-        Assert.Equal(world.TimeLimitSeconds, result.ReachedGameTimeSec);
-        Assert.Equal(AdvanceStop.BattleEnded, result.Reason);
-        Assert.True(simulation.Snapshot().Ended);
+        var result = simulation.AdvanceTo(farTimeSec);
 
-        var lastEvent = simulation.Report().Timeline[^1];
-        Assert.Equal(SimEventKind.BattleEnded, lastEvent.Kind);
-        Assert.Equal("battle_ended", lastEvent.KindName);
-    }
-
-    [Fact]
-    public void Advancing_beyond_time_limit_stops_at_limit()
-    {
-        var world = SandboxScenario.Load();
-        var simulation = Simulation.Create(world, SandboxScenario.Seed);
-
-        var result = simulation.AdvanceTo(world.TimeLimitSeconds * 2);
-
-        Assert.Equal(world.TimeLimitSeconds, result.ReachedGameTimeSec);
-        Assert.Equal(AdvanceStop.BattleEnded, result.Reason);
-        Assert.Equal(world.TimeLimitSeconds, simulation.GameTimeSec);
-    }
-
-    [Fact]
-    public void AdvanceTo_after_battle_end_stays_put()
-    {
-        var world = SandboxScenario.Load();
-        var simulation = Simulation.Create(world, SandboxScenario.Seed);
-        simulation.AdvanceTo(world.TimeLimitSeconds);
-
-        var result = simulation.AdvanceTo(world.TimeLimitSeconds);
-
-        Assert.Equal(AdvanceStop.BattleEnded, result.Reason);
-        Assert.Equal(world.TimeLimitSeconds, simulation.GameTimeSec);
-        Assert.Single(simulation.Report().Timeline, item => item.Kind == SimEventKind.BattleEnded);
+        Assert.Equal(farTimeSec, result.ReachedGameTimeSec);
+        Assert.Equal(AdvanceStop.ReachedTarget, result.Reason);
+        Assert.Equal(farTimeSec, simulation.GameTimeSec);
+        Assert.False(simulation.Snapshot().Ended);
+        Assert.DoesNotContain(
+            simulation.Report().Timeline,
+            item => item.Kind == SimEventKind.BattleEnded);
     }
 
     [Fact]
@@ -168,22 +144,6 @@ public sealed class FacadeTests
     }
 
     [Fact]
-    public void Order_after_battle_end_is_rejected()
-    {
-        var world = SandboxScenario.Load();
-        var simulation = Simulation.Create(world, SandboxScenario.Seed);
-        simulation.AdvanceTo(world.TimeLimitSeconds);
-        simulation.DrainEvents();
-
-        simulation.Submit(new Order { Kind = OrderKind.Sensors, Side = new SideId("player") });
-
-        var simEvent = Assert.Single(simulation.DrainEvents());
-        Assert.Equal(SimEventKind.OrderRejected, simEvent.Kind);
-        Assert.NotNull(simEvent.Message);
-        Assert.Contains("Бой окончен", simEvent.Message ?? string.Empty, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void DrainEvents_returns_only_new_events()
     {
         var simulation = Simulation.Create(SandboxScenario.Load(), SandboxScenario.Seed);
@@ -202,12 +162,13 @@ public sealed class FacadeTests
     {
         var world = SandboxScenario.Load();
         var simulation = Simulation.Create(world, SandboxScenario.Seed);
-        simulation.AdvanceTo(world.TimeLimitSeconds);
+        simulation.AdvanceTo(3600);
         simulation.DrainEvents();
 
         var report = simulation.Report();
 
-        Assert.Equal(2, report.EventCount);
+        // Лимита времени сценария больше нет: за час доходит только battle_started.
+        Assert.Equal(1, report.EventCount);
         Assert.Equal(report.Timeline.Count, report.EventCount);
         Assert.Empty(simulation.DrainEvents());
     }
@@ -265,7 +226,6 @@ public sealed class FacadeTests
             Name = "Сценарий без сторон",
             SystemId = "sol",
             EpochUnixSeconds = 0,
-            TimeLimitSeconds = 60,
             Sides = Array.Empty<SideDefinition>(),
         };
 

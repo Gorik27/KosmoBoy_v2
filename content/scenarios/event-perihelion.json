@@ -4,7 +4,6 @@
   "name": "Событие: прохождение перигелия",
   "system": "one-star",
   "epoch_unix_s": 4102444800,
-  "time_limit_s": 7776000,
   "probe": {
     "around": "star",
     "orbit": {

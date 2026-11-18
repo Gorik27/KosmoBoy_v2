@@ -110,7 +110,6 @@ internal sealed class TimeController
         {
             AdvanceStop.Order => "Остановка: пришло время приказа.",
             AdvanceStop.Resource => "Остановка: кончился ресурс.",
-            AdvanceStop.BattleEnded => "Бой окончен по времени сценария.",
             AdvanceStop.Detection => "Остановка: обнаружение.",
             AdvanceStop.Launch => "Остановка: пуск ракеты.",
             AdvanceStop.Impact => "Остановка: поражение.",

@@ -4,7 +4,6 @@
   "name": "Сближение с обнаружением",
   "system": "sol",
   "epoch_unix_s": 4102444800,
-  "time_limit_s": 21600,
   "sides": [
     {
       "id": "player",

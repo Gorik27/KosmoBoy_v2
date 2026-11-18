@@ -9,8 +9,8 @@ public sealed class CliTests
     [Fact]
     public void Repeated_runs_print_identical_report() // T21 через консоль
     {
-        var first = CliHarness.Run(SandboxScenario.FilePath);
-        var second = CliHarness.Run(SandboxScenario.FilePath);
+        var first = CliHarness.Run(SandboxScenario.FilePath, "--until", "86400");
+        var second = CliHarness.Run(SandboxScenario.FilePath, "--until", "86400");
 
         Assert.Equal(CliRunner.ExitOk, first.ExitCode);
         Assert.Equal(string.Empty, first.Error);
@@ -22,21 +22,21 @@ public sealed class CliTests
     public void Report_has_time_hash_and_event_count()
     {
         var world = SandboxScenario.Load();
-        var report = SandboxScenario.Run(world);
+        var report = SandboxScenario.Run(world, 86400);
 
-        var result = CliHarness.Run(SandboxScenario.FilePath);
+        var result = CliHarness.Run(SandboxScenario.FilePath, "--until", "86400");
 
         Assert.Equal(CliRunner.ExitOk, result.ExitCode);
         Assert.Contains("Сценарий: sandbox-default", result.Output, StringComparison.Ordinal);
         Assert.Contains($"Отпечаток сценария: {world.Fingerprint}", result.Output, StringComparison.Ordinal);
         Assert.Contains($"Карта: {world.SystemId} (отпечаток {world.StarSystem!.Fingerprint})", result.Output, StringComparison.Ordinal);
         Assert.Contains($"Зерно: {CliRunner.DefaultSeed.ToString(CultureInfo.InvariantCulture)}", result.Output, StringComparison.Ordinal);
-        Assert.Contains($"Игровое время: {Seconds(world.TimeLimitSeconds)} с", result.Output, StringComparison.Ordinal);
+        Assert.Contains($"Игровое время: {Seconds(86400)} с", result.Output, StringComparison.Ordinal);
         Assert.Contains($"Состояние мира: {report.StateHash}", result.Output, StringComparison.Ordinal);
         Assert.Contains($"Событий: {report.EventCount.ToString(CultureInfo.InvariantCulture)}", result.Output, StringComparison.Ordinal);
-        Assert.Contains("Бой: окончен", result.Output, StringComparison.Ordinal);
+        Assert.Contains("Бой: идёт", result.Output, StringComparison.Ordinal);
         Assert.Contains("battle_started", result.Output, StringComparison.Ordinal);
-        Assert.Contains("battle_ended", result.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("battle_ended", result.Output, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -53,8 +53,8 @@ public sealed class CliTests
     [Fact]
     public void Seed_changes_state_hash()
     {
-        var first = CliHarness.Run(SandboxScenario.FilePath, "--seed", "1");
-        var second = CliHarness.Run(SandboxScenario.FilePath, "--seed", "2");
+        var first = CliHarness.Run(SandboxScenario.FilePath, "--seed", "1", "--until", "86400");
+        var second = CliHarness.Run(SandboxScenario.FilePath, "--seed", "2", "--until", "86400");
 
         Assert.Equal(CliRunner.ExitOk, first.ExitCode);
         Assert.Equal(CliRunner.ExitOk, second.ExitCode);
@@ -118,7 +118,7 @@ public sealed class CliTests
     {
         var scenarioPath = Path.Combine(SandboxScenario.ContentRoot, "scenarios", "orbit-earth-geo.json");
 
-        var result = CliHarness.Run(scenarioPath);
+        var result = CliHarness.Run(scenarioPath, "--until", "86400");
 
         Assert.Equal(CliRunner.ExitOk, result.ExitCode);
         Assert.Equal(string.Empty, result.Error);
@@ -133,6 +133,7 @@ public sealed class CliTests
 
         var result = CliHarness.Run(
             scenarioPath,
+            "--until", "2592000",
             "--checkpoint", "86400",
             "--checkpoint", "2592000");
 
@@ -148,7 +149,7 @@ public sealed class CliTests
     [Fact]
     public void Checkpoint_after_run_end_is_usage_error()
     {
-        var result = CliHarness.Run(SandboxScenario.FilePath, "--checkpoint", "86401");
+        var result = CliHarness.Run(SandboxScenario.FilePath, "--until", "86400", "--checkpoint", "86401");
 
         Assert.Equal(CliRunner.ExitUsage, result.ExitCode);
         Assert.Contains("позже конца прогона", result.Error, StringComparison.Ordinal);
@@ -158,7 +159,7 @@ public sealed class CliTests
     [Fact]
     public void Checkpoints_must_grow()
     {
-        var result = CliHarness.Run(SandboxScenario.FilePath, "--checkpoint", "600", "--checkpoint", "300");
+        var result = CliHarness.Run(SandboxScenario.FilePath, "--until", "3600", "--checkpoint", "600", "--checkpoint", "300");
 
         Assert.Equal(CliRunner.ExitUsage, result.ExitCode);
         Assert.Contains("должны возрастать", result.Error, StringComparison.Ordinal);
@@ -186,7 +187,7 @@ public sealed class CliTests
     [Fact]
     public void Predict_reports_truncation_by_the_step_limit() // тикет 17
     {
-        var result = CliHarness.Run(MapPath("orbit-earth-low"), "--until", "0", "--predict", "200000");
+        var result = CliHarness.Run(MapPath("orbit-earth-low"), "--until", "0", "--predict", "10000000");
 
         Assert.Equal(CliRunner.ExitOk, result.ExitCode);
         Assert.Equal(string.Empty, result.Error);

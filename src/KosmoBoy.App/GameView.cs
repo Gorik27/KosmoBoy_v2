@@ -488,20 +488,24 @@ internal sealed partial class GameView : Control
             return;
         }
 
-        var horizonSec = ship.Orbit.PeriodSec is { } periodSec
-            ? Math.Clamp(periodSec * 1.05, 60, 30 * 86_400)
-            : 30 * 86_400;
+        // Горизонт — минимум из замыкания орбиты (×1,05) и выхода за край экрана с запасом
+        // в один экран (тикет 19). Самодельного потолка нет: на гиперболическом участке
+        // периода нет, и экранная ветка диктует горизонт сама. Технический предел шагов
+        // проверяет уже сам PredictShip.
+        double? horizonSec = ship.Orbit.PeriodSec is { } periodSec ? periodSec * 1.05 : null;
 
-        // Горизонт — минимум из замыкания орбиты и выхода за край экрана с запасом
-        // в один экран. Технический предел шагов проверяет уже сам PredictShip.
         var speedMS = RelativeVelocity(ship).Length;
         if (speedMS > 1e-6)
         {
             var viewportWidth = Bounds.Width > 0 ? Bounds.Width : 1280;
             var viewportHeight = Bounds.Height > 0 ? Bounds.Height : 720;
             var screenSpanM = Math.Max(viewportWidth, viewportHeight) * _camera.MetersPerPixel;
-            horizonSec = Math.Min(horizonSec, Math.Max(60, (screenSpanM * 2) / speedMS));
+            horizonSec = Math.Min(horizonSec ?? double.PositiveInfinity, (screenSpanM * 2) / speedMS);
         }
+
+        // Ни периода, ни заметной скорости нет: дегенеративный минимум этой ветки,
+        // а не глобальный потолок.
+        var goal = Math.Max(60, horizonSec ?? 30 * 86_400);
 
         try
         {
@@ -511,8 +515,8 @@ internal sealed partial class GameView : Control
             var approachBodyId = TargetBody()?.Id ?? _dominantBody?.Id;
             var stepBudget = SimulationConfig.Default.ShipPredictionStepBudget;
             _shipPrediction = approachBodyId is null
-                ? _simulation.PredictShip(_playerSide, horizonSec, stepBudget)
-                : _simulation.PredictShip(_playerSide, horizonSec, approachBodyId, stepBudget);
+                ? _simulation.PredictShip(_playerSide, goal, stepBudget)
+                : _simulation.PredictShip(_playerSide, goal, approachBodyId, stepBudget);
             _predictionError = null;
         }
         catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
@@ -1279,12 +1283,51 @@ internal sealed partial class GameView : Control
         var frameBody = Bodies.FirstOrDefault(body =>
             string.Equals(body.Id, prediction.FrameBodyId, StringComparison.Ordinal));
 
-        for (var index = 1; index < prediction.Nodes.Count; index++)
+        Vec2 WorldPosition(ShipPredictionNode node) =>
+            frameBody is null
+                ? node.State.Motion.PositionM
+                : frameBody.PositionM + node.RelativePositionM;
+
+        // Прореживание от масштаба камеры: при сотнях тысяч узлов рисуем через шаг так,
+        // чтобы на экран приходило порядка 1–2 тыс. сегментов, а соседние нарисованные
+        // точки расходились не меньше ~1,5 px — линия остаётся гладкой. Событийные узлы —
+        // корни минимальных сближений — через шаг не пропускаются.
+        var nodes = prediction.Nodes;
+        var stride = Math.Max(1, (int)Math.Ceiling(nodes.Count / 2000.0));
+        if (nodes.Count > 1)
         {
-            var previous = WorldPosition(prediction.Nodes[index - 1]);
-            var current = WorldPosition(prediction.Nodes[index]);
-            var previousScreen = _camera.WorldToScreen(previous);
-            var currentScreen = _camera.WorldToScreen(current);
+            var first = _camera.WorldToScreen(WorldPosition(nodes[0]));
+            var second = _camera.WorldToScreen(WorldPosition(nodes[1]));
+            var dxPx = second.X - first.X;
+            var dyPx = second.Y - first.Y;
+            var spacingPx = Math.Sqrt(dxPx * dxPx + dyPx * dyPx);
+            if (spacingPx > 0)
+            {
+                stride = Math.Max(stride, (int)Math.Ceiling(1.5 / spacingPx));
+            }
+        }
+
+        var drawnIndexes = new List<int>(nodes.Count / stride + 2) { 0 };
+        for (var index = stride; index < nodes.Count - 1; index += stride)
+        {
+            drawnIndexes.Add(index);
+        }
+
+        drawnIndexes.Add(nodes.Count - 1);
+        foreach (var eventIndex in EventNodeIndexes(prediction, nodes))
+        {
+            if (eventIndex > 0 && eventIndex < nodes.Count - 1)
+            {
+                drawnIndexes.Add(eventIndex);
+            }
+        }
+
+        drawnIndexes.Sort();
+
+        for (var index = 1; index < drawnIndexes.Count; index++)
+        {
+            var previousScreen = _camera.WorldToScreen(WorldPosition(nodes[drawnIndexes[index - 1]]));
+            var currentScreen = _camera.WorldToScreen(WorldPosition(nodes[drawnIndexes[index]]));
             if (!IsFarOutside(previousScreen) || !IsFarOutside(currentScreen))
             {
                 context.DrawLine(pen, previousScreen, currentScreen);
@@ -1300,11 +1343,45 @@ internal sealed partial class GameView : Control
                 : stale ? "прогноз устарел" : "прогноз";
             Text(context, label, lastPoint.X + 8, lastPoint.Y - 16, stale ? MutedBrush : AccentBrush, 10);
         }
+    }
 
-        Vec2 WorldPosition(ShipPredictionNode node) =>
-            frameBody is null
-                ? node.State.Motion.PositionM
-                : frameBody.PositionM + node.RelativePositionM;
+    /// <summary>
+    /// Индексы узлов прогноза, ближайших к моментам событий: событие ищется внутри шага,
+    /// и его корень не должен пропасть при прореживании линии. Поиск ручной, а не
+    /// <c>List.BinarySearch</c>: нужен ближайший узел, а не позиция вставки.
+    /// </summary>
+    private static List<int> EventNodeIndexes(ShipPrediction prediction, IReadOnlyList<ShipPredictionNode> nodes)
+    {
+        var indexes = new List<int>();
+        foreach (var predicted in prediction.Events)
+        {
+            var time = predicted.GameTimeSec;
+            var low = 0;
+            var high = nodes.Count - 1;
+            while (low < high)
+            {
+                var middle = low + ((high - low) / 2);
+                if (nodes[middle].GameTimeSec < time)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+
+            var index = low;
+            if (index > 0
+                && Math.Abs(nodes[index - 1].GameTimeSec - time) < Math.Abs(nodes[index].GameTimeSec - time))
+            {
+                index--;
+            }
+
+            indexes.Add(index);
+        }
+
+        return indexes;
     }
 
     private void DrawBodies(DrawingContext context)
@@ -1829,6 +1906,7 @@ internal sealed partial class GameView : Control
             "Левый клик по треку или телу — сделать целью; по указателю — перейти",
             "Заголовок панели — перетащить панель по экрану",
             "F1 — эта справка, Esc — пауза или закрыть справку",
+            "Подробная справка — docs/ui-controls.md",
         };
 
         foreach (var item in lines)

@@ -24,7 +24,6 @@ public sealed class SensorPictureTests
             "light-delay",
             SensorScenarios.Orbit(null, AuM, 0, 0, 0),
             SensorScenarios.Orbit(null, AuM, 0, 0, Math.PI / 3),
-            timeLimitSec: 3000,
             ship: SensorScenarios.WidePassiveShip());
 
         var simulation = Simulation.Create(world, SandboxScenario.Seed);
@@ -64,7 +63,6 @@ public sealed class SensorPictureTests
             "t10",
             chordM: 690_000,
             ship: SensorScenarios.RadarOnlyShip(),
-            timeLimitSec: 1200,
             radarActive: true);
 
         SandboxScenario.AdvanceThrough(simulation, 30);
@@ -103,7 +101,6 @@ public sealed class SensorPictureTests
             "t10-hysteresis",
             chordM: 500_000,
             ship: SensorScenarios.RadarOnlyShip(),
-            timeLimitSec: 900,
             radarActive: true);
 
         SandboxScenario.AdvanceThrough(simulation, 30);
@@ -126,7 +123,6 @@ public sealed class SensorPictureTests
             "ellipse",
             chordM: 690_000,
             ship: SensorScenarios.RadarOnlyShip(),
-            timeLimitSec: 900,
             radarActive: true);
 
         SandboxScenario.AdvanceThrough(simulation, 30);
@@ -163,7 +159,6 @@ public sealed class SensorPictureTests
             "noise-clear",
             chordM: 690_000,
             ship: SensorScenarios.RadarOnlyShip(),
-            timeLimitSec: 300,
             radarActive: true);
         SandboxScenario.AdvanceThrough(clear, 60);
         Assert.Single(clear.Observe(SensorScenarios.Player).Sensors.Tracks);
@@ -172,7 +167,6 @@ public sealed class SensorPictureTests
             "noise-jammed",
             chordM: 690_000,
             ship: SensorScenarios.RadarOnlyShip(),
-            timeLimitSec: 300,
             radarActive: true);
         jammed.Submit(ShipOrders.Radar(active: true, side: SensorScenarios.Enemy));
         jammed.Submit(ShipOrders.Ecm(EcmMode.Noise, SensorScenarios.Enemy));
@@ -184,7 +178,6 @@ public sealed class SensorPictureTests
             "noise-self",
             chordM: 690_000,
             ship: SensorScenarios.RadarOnlyShip(),
-            timeLimitSec: 300,
             radarActive: false);
         selfDeaf.Submit(ShipOrders.Radar(active: true, side: SensorScenarios.Enemy));
         selfDeaf.Submit(ShipOrders.Ecm(EcmMode.Noise, SensorScenarios.Enemy));
@@ -196,7 +189,7 @@ public sealed class SensorPictureTests
     [Fact]
     public void Noise_jamming_leaves_only_a_passive_bearing()
     {
-        var (simulation, _) = CreateContact("noise-passive", 300_000, ship: null, timeLimitSec: 300);
+        var (simulation, _) = CreateContact("noise-passive", 300_000, ship: null);
         simulation.Submit(ShipOrders.Radar(active: true, side: SensorScenarios.Player));
         simulation.Submit(ShipOrders.Radar(active: true, side: SensorScenarios.Enemy));
         simulation.Submit(ShipOrders.Ecm(EcmMode.Noise, SensorScenarios.Enemy));
@@ -211,7 +204,7 @@ public sealed class SensorPictureTests
     [Fact]
     public void Thermal_decoy_is_a_world_object_that_is_seen_identified_and_burns_out() // T23
     {
-        var (simulation, _) = CreateContact("decoy", 300_000, ship: null, timeLimitSec: 600);
+        var (simulation, _) = CreateContact("decoy", 300_000, ship: null);
         simulation.Submit(ShipOrders.Radar(active: true, side: SensorScenarios.Player));
         SandboxScenario.AdvanceThrough(simulation, 20);
 
@@ -274,7 +267,7 @@ public sealed class SensorPictureTests
     [Fact]
     public void Deception_adds_false_tracks_that_vanish_when_ecm_or_own_radar_turns_off() // T24
     {
-        var (simulation, _) = CreateContact("deceive", 300_000, ship: null, timeLimitSec: 900);
+        var (simulation, _) = CreateContact("deceive", 300_000, ship: null);
         simulation.Submit(ShipOrders.Radar(active: true, side: SensorScenarios.Player));
         simulation.Submit(ShipOrders.Ecm(EcmMode.Deceive, SensorScenarios.Enemy));
         SandboxScenario.AdvanceThrough(simulation, 5);
@@ -388,7 +381,7 @@ public sealed class SensorPictureTests
             item => item.Kind == SimEventKind.OrderRejected);
         Assert.Contains("отстрельщика", rejection.Message ?? string.Empty, StringComparison.Ordinal);
 
-        var (simulation, _) = CreateContact("decoys-spent", 300_000, ship: null, timeLimitSec: 60);
+        var (simulation, _) = CreateContact("decoys-spent", 300_000, ship: null);
         for (var index = 0; index < 9; index++)
         {
             simulation.Submit(ShipOrders.Decoys(SensorScenarios.Player));
@@ -406,7 +399,7 @@ public sealed class SensorPictureTests
     [Fact]
     public void Contact_lowers_the_warp_ceiling()
     {
-        var (simulation, _) = CreateContact("warp-contact", 300_000, ship: null, timeLimitSec: 300);
+        var (simulation, _) = CreateContact("warp-contact", 300_000, ship: null);
         SandboxScenario.AdvanceThrough(simulation, 5);
 
         var status = simulation.WarpStatus(SensorScenarios.Player);
@@ -485,7 +478,7 @@ public sealed class SensorPictureTests
 
     private static BattleReport RunWithEcmAndDecoy()
     {
-        var (simulation, _) = CreateContact("repeatable", 300_000, ship: null, timeLimitSec: 120);
+        var (simulation, _) = CreateContact("repeatable", 300_000, ship: null);
         simulation.Submit(ShipOrders.Radar(active: true, side: SensorScenarios.Player));
         simulation.Submit(ShipOrders.Ecm(EcmMode.Deceive, SensorScenarios.Enemy));
         simulation.Submit(ShipOrders.Decoys(SensorScenarios.Player));
@@ -498,7 +491,6 @@ public sealed class SensorPictureTests
         string scenarioId,
         double chordM,
         ShipDefinition? ship,
-        double timeLimitSec = 3600,
         bool radarActive = false)
     {
         var meanAnomaly = SensorScenarios.MeanAnomalyForChord(GeoRadiusM, chordM);
@@ -508,7 +500,6 @@ public sealed class SensorPictureTests
             scenarioId,
             SensorScenarios.Orbit("earth", GeoRadiusM, 0, 0, 0),
             SensorScenarios.Orbit("earth", GeoRadiusM, 0, 0, meanAnomaly, lineOfSight + (Math.PI / 2)),
-            timeLimitSec,
             ship);
 
         var simulation = Simulation.Create(world, SandboxScenario.Seed);

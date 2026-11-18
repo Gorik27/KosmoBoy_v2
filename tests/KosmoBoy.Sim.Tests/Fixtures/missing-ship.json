@@ -3,7 +3,6 @@
   "id": "missing-ship",
   "name": "Сценарий с отсутствующим файлом корабля",
   "system": "sol",
-  "time_limit_s": 60,
   "sides": [
     {
       "id": "player",

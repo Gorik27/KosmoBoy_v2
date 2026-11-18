@@ -261,7 +261,6 @@ public sealed class WorldTests
               "id": "no-map",
               "name": "Сценарий без карты",
               "system": "sol",
-              "time_limit_s": 60,
               "sides": [ { "id": "player", "name": "Игрок" } ]
             }
             """);
@@ -279,7 +278,6 @@ public sealed class WorldTests
               "id": "probe-check",
               "name": "Проверка пробного тела",
               "system": "sol",
-              "time_limit_s": 3600,
               "probe": {{probeJson}},
               "sides": [ { "id": "player", "name": "Игрок" } ]
             }

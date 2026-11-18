@@ -292,8 +292,7 @@ public sealed class PanelDataTests
     private static WorldDefinition EccentricPlayerScenario() => SensorScenarios.TwoShips(
         "panel-approach",
         SensorScenarios.Orbit("earth", semiMajorAxisM: 6_800_000, eccentricity: 0.15, periapsisLongitudeRad: 0, meanAnomalyRad: Math.PI),
-        SensorScenarios.Orbit("earth", semiMajorAxisM: 42_000_000, eccentricity: 0, periapsisLongitudeRad: 0, meanAnomalyRad: 1),
-        timeLimitSec: 20_000);
+        SensorScenarios.Orbit("earth", semiMajorAxisM: 42_000_000, eccentricity: 0, periapsisLongitudeRad: 0, meanAnomalyRad: 1));
 
     private static ShipSnapshot AdvanceUntilBurning(Simulation simulation)
     {

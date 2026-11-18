@@ -4,7 +4,6 @@
   "name": "Инерционный полёт: низкая околоземная орбита",
   "system": "sol",
   "epoch_unix_s": 4102444800,
-  "time_limit_s": 2592000,
   "probe": {
     "around": "earth",
     "orbit": {

@@ -4,7 +4,6 @@
   "name": "Инерционный полёт: круговая орбита вокруг одной звезды",
   "system": "one-star",
   "epoch_unix_s": 4102444800,
-  "time_limit_s": 2592000,
   "probe": {
     "around": "star",
     "orbit": {

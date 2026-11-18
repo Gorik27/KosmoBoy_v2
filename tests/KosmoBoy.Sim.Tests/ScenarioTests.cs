@@ -13,7 +13,6 @@ public sealed class ScenarioTests
           "name": "Тестовый сценарий",
           "system": "sol",
           "epoch_unix_s": 4102444800,
-          "time_limit_s": 3600,
           "sides": [
             { "id": "a", "name": "Сторона A" },
             { "id": "b", "name": "Сторона B" }
@@ -31,7 +30,6 @@ public sealed class ScenarioTests
         Assert.Equal(2, world.Sides.Count);
         Assert.Equal("player", world.Sides[0].Id);
         Assert.Equal("enemy", world.Sides[1].Id);
-        Assert.True(world.TimeLimitSeconds > 0);
     }
 
     [Fact]
@@ -40,7 +38,6 @@ public sealed class ScenarioTests
         var world = WorldDefinition.Parse(ValidScenario);
 
         Assert.Equal(4102444800d, world.EpochUnixSeconds);
-        Assert.Equal(3600d, world.TimeLimitSeconds);
     }
 
     [Fact]
@@ -71,7 +68,7 @@ public sealed class ScenarioTests
     [Fact]
     public void Scenario_fingerprint_changes_with_content()
     {
-        var changed = Change(ValidScenario, scenario => scenario["time_limit_s"] = 7200);
+        var changed = Change(ValidScenario, scenario => scenario["name"] = "Другое имя");
 
         Assert.NotEqual(WorldDefinition.Parse(ValidScenario).Fingerprint, WorldDefinition.Parse(changed).Fingerprint);
     }
@@ -149,15 +146,6 @@ public sealed class ScenarioTests
 
         var exception = Assert.Throws<ContentFormatException>(() => WorldDefinition.Parse(json));
         Assert.Contains("больше одного раза", exception.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Non_positive_time_limit_is_rejected()
-    {
-        var json = Change(ValidScenario, scenario => scenario["time_limit_s"] = 0);
-
-        var exception = Assert.Throws<ContentFormatException>(() => WorldDefinition.Parse(json));
-        Assert.Contains("time_limit_s", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]

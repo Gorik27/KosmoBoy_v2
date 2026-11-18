@@ -28,11 +28,11 @@ internal static class SandboxScenario
     public static StarSystemDefinition LoadSystem(string systemId) =>
         StarSystemDefinition.Parse(File.ReadAllText(Path.Combine(ContentRoot, "systems", systemId + ".json")));
 
-    /// <summary>Прогон до конца сценария (или до указанного времени) через единственный шов.</summary>
-    public static BattleReport Run(WorldDefinition world, double? until = null, ulong seed = Seed)
+    /// <summary>Прогон до указанного времени через единственный шов. Лимита времени сценария больше нет: <c>until</c> обязателен.</summary>
+    public static BattleReport Run(WorldDefinition world, double until, ulong seed = Seed)
     {
         var simulation = Simulation.Create(world, seed);
-        AdvanceThrough(simulation, until ?? world.TimeLimitSeconds);
+        AdvanceThrough(simulation, until);
         return simulation.Report();
     }
 

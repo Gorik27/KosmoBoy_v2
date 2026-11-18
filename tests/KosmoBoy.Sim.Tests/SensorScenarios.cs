@@ -18,7 +18,6 @@ internal static class SensorScenarios
         string scenarioId,
         string playerStartJson,
         string enemyStartJson,
-        double timeLimitSec = 3600,
         ShipDefinition? ship = null)
     {
         ArgumentNullException.ThrowIfNull(scenarioId);
@@ -32,7 +31,6 @@ internal static class SensorScenarios
           "id": {{Quote(scenarioId)}},
           "name": "Сенсорный тест",
           "system": "sol",
-          "time_limit_s": {{Number(timeLimitSec)}},
           "sides": [
             {
               "id": "player",

@@ -172,7 +172,8 @@ public sealed class ShipTests
     {
         // Отпечаток sandbox-default посчитан до появления у стороны полей ship/start и угла корпуса.
         // Необязательные поля не должны менять идентичность неизменённого контента.
-        Assert.Equal("99465ca2ba60b578", SandboxScenario.Load().Fingerprint);
+        // Значение пересчитано в тикете 42: из канонической формы ушло поле time_limit_s.
+        Assert.Equal("71a47b69ea79810e", SandboxScenario.Load().Fingerprint);
     }
 
     [Fact]
@@ -185,7 +186,6 @@ public sealed class ShipTests
               "id": "broken-side",
               "name": "Сторона без корабля",
               "system": "sol",
-              "time_limit_s": 60,
               "sides": [
                 {
                   "id": "player",
@@ -217,7 +217,6 @@ public sealed class ShipTests
               "id": "broken-side",
               "name": "Сторона без старта",
               "system": "sol",
-              "time_limit_s": 60,
               "sides": [ { "id": "player", "name": "Игрок", "ship": "korvet" } ]
             }
             """));

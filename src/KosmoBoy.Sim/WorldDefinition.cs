@@ -37,10 +37,6 @@ public sealed class WorldDefinition
     [JsonPropertyName("epoch_unix_s")]
     public double EpochUnixSeconds { get; init; } = DefaultEpochUnixSeconds;
 
-    /// <summary>Лимит времени боя: при его достижении бой заканчивается вничью по времени.</summary>
-    [JsonPropertyName("time_limit_s")]
-    public required double TimeLimitSeconds { get; init; }
-
     /// <summary>Стартовое состояние пробного тела; отсутствие — в мире нет пробного тела.</summary>
     [JsonPropertyName("probe")]
     public StartStateDefinition? Probe { get; init; }
@@ -130,11 +126,6 @@ public sealed class WorldDefinition
         if (!double.IsFinite(EpochUnixSeconds))
         {
             throw new ContentFormatException("Эпоха сценария (epoch_unix_s) должна быть конечным числом.");
-        }
-
-        if (!double.IsFinite(TimeLimitSeconds) || TimeLimitSeconds <= 0)
-        {
-            throw new ContentFormatException("Лимит времени сценария (time_limit_s) должен быть положительным конечным числом.");
         }
 
         if (Sides is null || Sides.Count == 0)
@@ -228,7 +219,6 @@ public sealed class WorldDefinition
         name = Name,
         system = SystemId,
         epoch_unix_s = EpochUnixSeconds,
-        time_limit_s = TimeLimitSeconds,
         probe = Probe?.Canonical(),
         sides = Sides.Select(side => side.Canonical()).ToArray(),
     });

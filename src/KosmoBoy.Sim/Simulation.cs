@@ -93,7 +93,11 @@ public sealed class Simulation
     private ShipState[] _stepBoundaryShipStates;
     private List<DecoyState> _stepBoundaryDecoys = [];
     private bool _detectionPending;
+    // Задел тикета 42: установка значения убрана вместе с лимитом времени сценария;
+    // путь боевого конца (BattleEnded, «Бой окончен» в снимке и отчёте) сохранён для будущих тикетов.
+    #pragma warning disable CS0649
     private bool _ended;
+    #pragma warning restore CS0649
     private readonly int[] _trajectoryGenerations;
 
     private Simulation(WorldDefinition world, SimulationConfig config, ulong seed)
@@ -224,24 +228,10 @@ public sealed class Simulation
             return new AdvanceResult(_gameTimeSec, AdvanceStop.BattleEnded);
         }
 
-        var limit = _world.TimeLimitSeconds;
-        var goal = Math.Min(gameTimeSec, limit);
-        var stop = AdvanceToTarget(goal);
+        var stop = AdvanceToTarget(gameTimeSec);
         if (stop is { } reason)
         {
             return new AdvanceResult(_gameTimeSec, reason);
-        }
-
-        if (goal >= limit)
-        {
-            if (!_ended)
-            {
-                _ended = true;
-                OnStateChanged();
-            }
-
-            Emit(SimEventKind.BattleEnded, side: null, orderKind: null, message: "Лимит времени сценария исчерпан.");
-            return new AdvanceResult(_gameTimeSec, AdvanceStop.BattleEnded);
         }
 
         return new AdvanceResult(_gameTimeSec, AdvanceStop.ReachedTarget);
@@ -628,7 +618,10 @@ public sealed class Simulation
             ComputedUntilGameTimeSec = Math.Min(cache.CoveredUntilGameTimeSec, horizonEndSec),
             Stop = complete ? PredictionStop.ReachedHorizon : cache.LastStop,
             StepCount = extended ? cache.LastStepCount : 0,
-            Nodes = cache.Nodes.Take(nodeCount).ToArray(),
+            // Срез без копирования: массив из 200 000 узлов на каждый кадр — ~50 МБ мусора
+            // и сборки Gen2 (тикет 42). Снимок живёт один кадр, кэш мутирует только в момент
+            // следующего вызова PredictShip.
+            Nodes = new ShipForecastNodeView(cache.Nodes, nodeCount),
             Events = cache.Events.Take(eventCount).ToArray(),
             ApproachBodyId = approachBody?.Id,
             FrameBodyId = cache.FrameBody.Id,
@@ -644,14 +637,29 @@ public sealed class Simulation
     /// </summary>
     private void SlideShipForecastCache(ShipForecastCache cache, ShipState displayedState, double anchorGameTimeSec)
     {
-        while (cache.Nodes.Count > 0 && cache.Nodes[0].GameTimeSec < anchorGameTimeSec - TimeEpsilon)
+        // Разом, а не по одному: RemoveAt(0) на списке из 200 000 узлов перетаскивает хвост
+        // массива на каждый выброшенный узел — кадр тонет в memmove (тикет 42).
+        int CountDrops(Func<int, double> timeAt, int total)
         {
-            cache.Nodes.RemoveAt(0);
+            var dropCount = 0;
+            while (dropCount < total && timeAt(dropCount) < anchorGameTimeSec - TimeEpsilon)
+            {
+                dropCount++;
+            }
+
+            return dropCount;
         }
 
-        while (cache.Events.Count > 0 && cache.Events[0].GameTimeSec < anchorGameTimeSec - TimeEpsilon)
+        var nodeDropCount = CountDrops(index => cache.Nodes[index].GameTimeSec, cache.Nodes.Count);
+        if (nodeDropCount > 0)
         {
-            cache.Events.RemoveAt(0);
+            cache.Nodes.RemoveRange(0, nodeDropCount);
+        }
+
+        var eventDropCount = CountDrops(index => cache.Events[index].GameTimeSec, cache.Events.Count);
+        if (eventDropCount > 0)
+        {
+            cache.Events.RemoveRange(0, eventDropCount);
         }
 
         // Показанное состояние строится частичным шагом от границы и может немного расходиться
