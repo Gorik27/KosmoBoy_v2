@@ -80,7 +80,7 @@ public sealed class Simulation
     private long _nextOrderSequence;
     private int _returnedEventCount;
     private Prediction? _prediction;
-    private readonly Dictionary<(SideId Side, string? ApproachBodyId), ShipPrediction> _shipPredictions = [];
+    private readonly Dictionary<(SideId Side, string? ApproachBodyId), ShipForecastCache> _shipForecastCaches = [];
     private int _stateRevision;
     private int _nextDecoyId = DecoySystem.FirstDecoyId;
 
@@ -94,6 +94,7 @@ public sealed class Simulation
     private List<DecoyState> _stepBoundaryDecoys = [];
     private bool _detectionPending;
     private bool _ended;
+    private readonly int[] _trajectoryGenerations;
 
     private Simulation(WorldDefinition world, SimulationConfig config, ulong seed)
     {
@@ -163,6 +164,7 @@ public sealed class Simulation
         _shipFingerprints = _shipRuntimes.Select(runtime => runtime.Definition.Fingerprint).ToArray();
         _shipStates = [.. shipStates];
         _stepBoundaryShipStates = (ShipState[])_shipStates.Clone();
+        _trajectoryGenerations = new int[_sides.Length];
 
         _sensors = new SensorSystem(
             _shipRuntimes.Select(runtime => runtime.Model).ToArray(),
@@ -358,6 +360,10 @@ public sealed class Simulation
             _stepBoundaryShipStates[shipIndex] = _stepBoundaryShipStates[shipIndex] with { Maneuver = null };
             replaced = true;
 
+            // Хвост без прежнего маневра недействителен от границы; с границы же начнётся
+            // новый хвост, когда приказ дойдёт до применения.
+            InvalidateShipForecast(shipIndex, _stepBoundaryTimeSec, _stepBoundaryShipStates[shipIndex], null);
+
             if (immediateMidStep)
             {
                 dueTimeSec = Math.Min(_stepBoundaryTimeSec + ChooseStepSec(), NextInternalEventTime());
@@ -377,6 +383,23 @@ public sealed class Simulation
                 _stepBoundaryShipStates[shipIndex],
                 isImmediate: !timed);
             _stepBoundaryShipStates[shipIndex] = ApplyManeuverAtBoundary(shipIndex, maneuver);
+
+            if (canceledManeuver || maneuver.TurnStartTimeSec <= _stepBoundaryTimeSec + TimeEpsilon)
+            {
+                // Рестарт на границе шага: прежний маневр отменён или разворот начинается
+                // прямо сейчас — хвост от границы недействителен.
+                InvalidateShipForecast(
+                    shipIndex,
+                    _stepBoundaryTimeSec,
+                    _stepBoundaryShipStates[shipIndex],
+                    null);
+            }
+            else
+            {
+                // Приказ со временем без прежнего маневра: берег от границы до начала разворота
+                // инертен (Waiting-фаза не интегрирует), хвост срезается от начала разворота.
+                InvalidateShipForecast(shipIndex, maneuver.TurnStartTimeSec, null, maneuver);
+            }
         }
 
         if (replaced)
@@ -457,6 +480,7 @@ public sealed class Simulation
             SystemId = _system.Id,
             SystemFingerprint = _system.Fingerprint,
             Sides = Array.AsReadOnly(_sides),
+            TrajectoryGenerations = Array.AsReadOnly((int[])_trajectoryGenerations.Clone()),
             Probe = _probe,
             Ships = BuildShipSnapshots(),
             Decoys = BuildDecoySnapshots(),
@@ -496,9 +520,11 @@ public sealed class Simulation
     /// <summary>
     /// Прогноз траектории своего корабля на горизонт. В отличие от прогноза пробного тела он
     /// учитывает уже запланированный маневр: разворот, тягу, расход топлива и отсечку.
-    /// Это чтение, а не изменение мира; кэш привязан к ревизии состояния.
+    /// Прогноз скользящий: линия каждый раз строится от текущего показанного состояния, а посчитанный
+    /// хвост хранится в кэше и доращивается кусочками (тикет 40). Это чтение, а не изменение мира.
     /// </summary>
-    public ShipPrediction PredictShip(SideId side, double horizonSec) => PredictShipCore(side, horizonSec, approachBody: null);
+    public ShipPrediction PredictShip(SideId side, double horizonSec, int? stepBudget = null) =>
+        PredictShipCore(side, horizonSec, approachBody: null, stepBudget);
 
     /// <summary>
     /// То же с поиском минимальных сближений с телом карты: панели «Навигация» и «События» берут
@@ -506,13 +532,13 @@ public sealed class Simulation
     /// что у предрасчёта пробного тела (тикет 17), но пробы внутри шага идут динамикой корабля
     /// с уже запланированным маневром.
     /// </summary>
-    public ShipPrediction PredictShip(SideId side, double horizonSec, string approachBodyId)
+    public ShipPrediction PredictShip(SideId side, double horizonSec, string approachBodyId, int? stepBudget = null)
     {
         ArgumentNullException.ThrowIfNull(approachBodyId);
-        return PredictShipCore(side, horizonSec, ResolveApproachBody(approachBodyId));
+        return PredictShipCore(side, horizonSec, ResolveApproachBody(approachBodyId), stepBudget);
     }
 
-    private ShipPrediction PredictShipCore(SideId side, double horizonSec, EventBody? approachBody)
+    private ShipPrediction PredictShipCore(SideId side, double horizonSec, EventBody? approachBody, int? stepBudget)
     {
         if (!_knownSides.Contains(side))
         {
@@ -542,25 +568,113 @@ public sealed class Simulation
                 "Горизонт прогноза выходит за пределы представимого игрового времени.");
         }
 
+        var sideIndex = SideIndexOf(side);
+        var runtime = _shipRuntimes[shipIndex];
         var cacheKey = (side, approachBody?.Id);
-        if (_shipPredictions.TryGetValue(cacheKey, out var cached)
-            && cached.Matches(_stateRevision, side, _gameTimeSec, horizonEndSec))
+        if (!_shipForecastCaches.TryGetValue(cacheKey, out var cache))
         {
-            return cached;
+            cache = _shipForecastBuilder.StartCache(
+                _shipStates[shipIndex],
+                _gameTimeSec,
+                side,
+                approachBody?.Id,
+                _trajectoryGenerations[sideIndex]);
+            _shipForecastCaches[cacheKey] = cache;
         }
 
-        var runtime = _shipRuntimes[shipIndex];
-        var prediction = _shipForecastBuilder.Compute(
-            _shipStates[shipIndex],
-            runtime.Model,
-            _gameTimeSec,
-            horizonSec,
-            approachBody,
-            ComputeStateHash(ChooseStepSec()),
-            _stateRevision);
+        SlideShipForecastCache(cache, _shipStates[shipIndex], _gameTimeSec);
 
-        _shipPredictions[cacheKey] = prediction;
-        return prediction;
+        // Тело рамки выбирается заново на каждом снимке: при смене доминирующего тела относительные
+        // положения узлов пересчитываются по эфемеридам, без переинтегрирования траектории.
+        var frameBody = _shipForecastBuilder.ChooseFrameBody(_shipStates[shipIndex].Motion.PositionM, _gameTimeSec);
+        _shipForecastBuilder.RebaseFrameBody(cache, frameBody);
+
+        cache.LastHorizonEndGameTimeSec = horizonEndSec;
+        var extended = false;
+        if (cache.CoveredUntilGameTimeSec < horizonEndSec - TimeEpsilon)
+        {
+            _shipForecastBuilder.Extend(cache, runtime.Model, horizonEndSec, approachBody, stepBudget);
+            extended = true;
+        }
+
+        // Полное покрытие отвечает текущему поколению: хвост после изменения достроен и линия снова
+        // свежая. Неполное — отвечает поколению, при котором покрытие в последний раз было полным:
+        // пока оно отстаёт, хвост после изменения траектории ещё недостроен и помечается «устарел».
+        var complete = cache.CoveredUntilGameTimeSec >= horizonEndSec - TimeEpsilon;
+        if (complete)
+        {
+            cache.CompleteGeneration = _trajectoryGenerations[sideIndex];
+        }
+
+        // Срез кэша по запрошенному горизонту: укорачивание горизонта (зум) не переинтегрирует
+        // линию, наружные узлы остаются в кэше для возврата к дальнему обзору.
+        var nodeCount = cache.Nodes.Count;
+        while (nodeCount > 1 && cache.Nodes[nodeCount - 1].GameTimeSec > horizonEndSec + TimeEpsilon)
+        {
+            nodeCount--;
+        }
+
+        var eventCount = cache.Events.Count;
+        while (eventCount > 0 && cache.Events[eventCount - 1].GameTimeSec > horizonEndSec + TimeEpsilon)
+        {
+            eventCount--;
+        }
+
+        return new ShipPrediction
+        {
+            AnchorGameTimeSec = _gameTimeSec,
+            AnchorStateHash = ComputeStateHash(ChooseStepSec()),
+            HorizonEndGameTimeSec = horizonEndSec,
+            ComputedUntilGameTimeSec = Math.Min(cache.CoveredUntilGameTimeSec, horizonEndSec),
+            Stop = complete ? PredictionStop.ReachedHorizon : cache.LastStop,
+            StepCount = extended ? cache.LastStepCount : 0,
+            Nodes = cache.Nodes.Take(nodeCount).ToArray(),
+            Events = cache.Events.Take(eventCount).ToArray(),
+            ApproachBodyId = approachBody?.Id,
+            FrameBodyId = cache.FrameBody.Id,
+            Side = side,
+            Generation = complete ? _trajectoryGenerations[sideIndex] : cache.CompleteGeneration,
+        };
+    }
+
+    /// <summary>
+    /// Скольжение кэша к текущему моменту: прошедшие узлы и события выбрасываются, первым узлом
+    /// становится показанное состояние — то, от которого карта рисует линию. Будущие узлы
+    /// удерживаются, поэтому хвост не переинтегрируется заново каждый кадр.
+    /// </summary>
+    private void SlideShipForecastCache(ShipForecastCache cache, ShipState displayedState, double anchorGameTimeSec)
+    {
+        while (cache.Nodes.Count > 0 && cache.Nodes[0].GameTimeSec < anchorGameTimeSec - TimeEpsilon)
+        {
+            cache.Nodes.RemoveAt(0);
+        }
+
+        while (cache.Events.Count > 0 && cache.Events[0].GameTimeSec < anchorGameTimeSec - TimeEpsilon)
+        {
+            cache.Events.RemoveAt(0);
+        }
+
+        // Показанное состояние строится частичным шагом от границы и может немного расходиться
+        // с узлом кэша: на якоре линия обязана начинаться точно с того, что видит игрок.
+        var anchorNode = new ShipPredictionNode(
+            anchorGameTimeSec,
+            displayedState,
+            displayedState.Motion.PositionM - BodyStateAt(cache.FrameBody, anchorGameTimeSec).PositionM);
+        if (cache.Nodes.Count == 0)
+        {
+            cache.Nodes.Add(anchorNode);
+            // Всё прошлое выброшено: покрытие отныне только от якоря, старая величина отсылала
+            // к выброшенным узлам.
+            cache.CoveredUntilGameTimeSec = anchorGameTimeSec;
+        }
+        else if (cache.Nodes[0].GameTimeSec > anchorGameTimeSec + TimeEpsilon)
+        {
+            cache.Nodes.Insert(0, anchorNode);
+        }
+        else
+        {
+            cache.Nodes[0] = anchorNode;
+        }
     }
 
     /// <summary>
@@ -819,6 +933,14 @@ public sealed class Simulation
                         _stepBoundaryShipStates[shipIndex],
                         isImmediate: pending.Order.AtGameTimeSec is null);
                     _stepBoundaryShipStates[shipIndex] = ApplyManeuverAtBoundary(shipIndex, planned);
+
+                    // Непланированный приказ применяется на границе немедленно: разворот
+                    // начинается сейчас, хвост от границы недействителен.
+                    InvalidateShipForecast(
+                        shipIndex,
+                        _stepBoundaryTimeSec,
+                        _stepBoundaryShipStates[shipIndex],
+                        null);
                 }
 
                 Emit(
@@ -862,6 +984,9 @@ public sealed class Simulation
                 var massAfterKg = model.WetMassKg(jettisonedState);
                 var deltaVAfterMS = model.DeltaVMS(jettisonedState, jettisonEmpty: true);
                 _stepBoundaryShipStates[shipIndex] = jettisonedState;
+
+                // Масса изменилась: будущая траектория считается заново от границы.
+                InvalidateShipForecast(shipIndex, _stepBoundaryTimeSec, jettisonedState, null);
                 Emit(
                     SimEventKind.TankJettisoned,
                     order.Side,
@@ -872,6 +997,13 @@ public sealed class Simulation
 
             case TankOrderCommand tankOrder:
                 _stepBoundaryShipStates[shipIndex] = state with { TankOrder = tankOrder.Tanks };
+
+                // Порядок расхода баков меняет будущий прожиг: хвост от границы заново.
+                InvalidateShipForecast(
+                    shipIndex,
+                    _stepBoundaryTimeSec,
+                    _stepBoundaryShipStates[shipIndex],
+                    null);
                 Emit(
                     SimEventKind.OrderApplied,
                     order.Side,
@@ -950,6 +1082,13 @@ public sealed class Simulation
                     _stepBoundaryTimeSec);
                 _stepBoundaryDecoys.Add(decoy);
                 _stepBoundaryShipStates[shipIndex] = state with { DecoyCount = state.DecoyCount - 1 };
+
+                // Приманка в массе корабля: траектория от границы считается заново.
+                InvalidateShipForecast(
+                    shipIndex,
+                    _stepBoundaryTimeSec,
+                    _stepBoundaryShipStates[shipIndex],
+                    null);
                 Emit(
                     SimEventKind.DecoyLaunched,
                     order.Side,
@@ -1444,6 +1583,98 @@ public sealed class Simulation
         return false;
     }
 
+    private int SideIndexOf(SideId side)
+    {
+        for (var index = 0; index < _sides.Length; index++)
+        {
+            if (_sides[index] == side)
+            {
+                return index;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// Сдвиг поколения траектории стороны и срез кэшей прогнозов от точки изменения. Будущее меняет
+    /// только принятый приказ, поэтому после него хвосты считаются заново, а префикс до точки
+    /// изменения сохраняется: до неё старая и новая траектории совпадают.
+    /// </summary>
+    /// <param name="shipIndex">Индекс корабля, чья траектория изменилась.</param>
+    /// <param name="changePointGameTimeSec">Момент, с которого хвост прогноза недействителен.</param>
+    /// <param name="restartState">
+    /// Состояние, с которого хвост начинается заново (граница шага); добавляется узлом в точку
+    /// изменения. Null — рестарта на границе нет.
+    /// </param>
+    /// <param name="tailManeuver">
+    /// Маневр, который встанет на последний сохранённый узел: берег от него до начала разворота
+    /// инертен и не переинтегрируется. Null — рестарт не в начале разворота.
+    /// </param>
+    private void InvalidateShipForecast(
+        int shipIndex,
+        double changePointGameTimeSec,
+        ShipState? restartState,
+        ShipManeuver? tailManeuver)
+    {
+        var side = _stepBoundaryShipStates[shipIndex].Side;
+        var sideIndex = SideIndexOf(side);
+        var generation = ++_trajectoryGenerations[sideIndex];
+
+        foreach (var (_, cache) in _shipForecastCaches)
+        {
+            if (cache.Side != side)
+            {
+                continue;
+            }
+
+            while (cache.Nodes.Count > 0 && cache.Nodes[^1].GameTimeSec >= changePointGameTimeSec - TimeEpsilon)
+            {
+                cache.Nodes.RemoveAt(cache.Nodes.Count - 1);
+            }
+
+            while (cache.Events.Count > 0 && cache.Events[^1].GameTimeSec >= changePointGameTimeSec - TimeEpsilon)
+            {
+                cache.Events.RemoveAt(cache.Events.Count - 1);
+            }
+
+            if (restartState is { } restart)
+            {
+                // Хвост начинается заново с узла в точке изменения; относительное положение
+                // считается по текущему телу рамки кэша.
+                cache.Nodes.Add(new ShipPredictionNode(
+                    changePointGameTimeSec,
+                    restart,
+                    restart.Motion.PositionM - BodyStateAt(cache.FrameBody, changePointGameTimeSec).PositionM));
+                cache.CoveredUntilGameTimeSec = changePointGameTimeSec;
+            }
+            else if (tailManeuver is { } maneuver && cache.Nodes.Count > 0)
+            {
+                // Берег от последнего узла до начала разворота не изменился; маневр встанет
+                // на последний сохранённый узел, и продление продолжит траекторию оттуда.
+                var last = cache.Nodes[^1];
+                cache.Nodes[^1] = last with { State = last.State with { Maneuver = maneuver } };
+                cache.CoveredUntilGameTimeSec = last.GameTimeSec;
+            }
+            else if (cache.Nodes.Count > 0)
+            {
+                cache.CoveredUntilGameTimeSec = cache.Nodes[^1].GameTimeSec;
+            }
+            else
+            {
+                // Узлов не осталось: следующий прогноз пересоберёт кэш от показанного состояния.
+                cache.CoveredUntilGameTimeSec = double.NegativeInfinity;
+            }
+
+            // Покрытие всё ещё достаёт до запрошенного горизонта — линия целиком отвечает новому
+            // поколению и «устаревшей» не считается.
+            if (cache.CoveredUntilGameTimeSec >= cache.LastHorizonEndGameTimeSec - TimeEpsilon)
+            {
+                cache.CompleteGeneration = generation;
+            }
+        }
+    }
+
     /// <summary>
     /// Предрасчёт с проверкой кэша. Кэш привязан к ревизии состояния, моменту, горизонту и телу
     /// сближения: пока мир не изменился, повторный вопрос возвращает тот же расчёт, а после
@@ -1526,13 +1757,14 @@ public sealed class Simulation
 
     /// <summary>
     /// Пометка об изменении состояния мира: увеличивает ревизию и выбрасывает посчитанный прогноз.
-    /// Одна точка для всех изменений — продвижения времени и принятых приказов.
+    /// Одна точка для всех изменений — продвижения времени и принятых приказов. Кэш скользящего
+    /// прогноза корабля не сбрасывается: приказы сами срезают его хвосты (InvalidateShipForecast),
+    /// а продвижение времени — скольжение (SlideShipForecastCache).
     /// </summary>
     private void OnStateChanged()
     {
         _stateRevision++;
         _prediction = null;
-        _shipPredictions.Clear();
     }
 
     private string ComputeStateHash(double stepSec) => StateHash.Compute(

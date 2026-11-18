@@ -246,8 +246,20 @@ public sealed class PanelDataTests
         Assert.Empty(plain.Events);
         Assert.NotEmpty(withApproach.Events);
         Assert.NotSame(plain, withApproach);
-        Assert.Same(plain, simulation.PredictShip(Player, 4_000));
-        Assert.Same(withApproach, simulation.PredictShip(Player, 4_000, "earth"));
+
+        // Кэши раздельны, повторный вызов не интегрирует: покрытие уже за горизонтом, снимок
+        // собирается из тех же узлов (кадр отдаёт новый экземпляр снимка с теми же состояниями).
+        var plainAgain = simulation.PredictShip(Player, 4_000);
+        Assert.Equal(0, plainAgain.StepCount);
+        Assert.Equal(plain.Nodes[^1].GameTimeSec, plainAgain.Nodes[^1].GameTimeSec, 6);
+        Assert.Same(plain.Nodes[^1].State, plainAgain.Nodes[^1].State);
+        Assert.Empty(plainAgain.Events);
+
+        var withApproachAgain = simulation.PredictShip(Player, 4_000, "earth");
+        Assert.Equal(0, withApproachAgain.StepCount);
+        Assert.Equal(withApproach.Nodes[^1].GameTimeSec, withApproachAgain.Nodes[^1].GameTimeSec, 6);
+        Assert.Same(withApproach.Nodes[^1].State, withApproachAgain.Nodes[^1].State);
+        Assert.Equal(withApproach.Events.Count, withApproachAgain.Events.Count);
     }
 
     [Fact]

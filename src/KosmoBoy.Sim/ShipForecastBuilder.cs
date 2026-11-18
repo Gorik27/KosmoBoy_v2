@@ -6,6 +6,11 @@ namespace KosmoBoy.Sim;
 /// делает мир на границе шага: ожидание → разворот → удержание → прожиг. Поэтому линия прогноза
 /// совпадает с траекторией, которой корабль действительно полетит после принятого приказа.
 ///
+/// Прогноз скользящий (тикет 40): <see cref="StartCache"/> создаёт кэш с якорным узлом,
+/// <see cref="Extend"/> продлевает его от последнего узла до горизонта, тратя за один вызов не
+/// больше бюджета шагов. Прошедшие узлы выбрасывает <c>Simulation.PredictShip</c>, поэтому линия
+/// на карте каждый кадр начинается с текущего показанного состояния, а хвост дозревает вызовами.
+///
 /// Если задано тело сближения, на каждом шаге ищется минимальное сближение с ним той же событийной
 /// функцией, что и у пробного тела (тикет 17). Пробы внутри шага идут той же динамикой корабля
 /// с уже запланированным маневром, а найденный корень дробит шаг: узел ставится в момент события.
@@ -38,25 +43,59 @@ internal sealed class ShipForecastBuilder
         _config = config;
     }
 
-    public ShipPrediction Compute(
+    /// <summary>
+    /// Создать кэш прогноза с якорным узлом в текущем показанном состоянии. Дальше хвост доращивает
+    /// <see cref="Extend"/>; кэш считается действительным с поколения <paramref name="generation"/>.
+    /// </summary>
+    public ShipForecastCache StartCache(
         ShipState startState,
-        ShipModel model,
-        double startTimeSec,
-        double horizonSec,
-        EventBody? approachBody,
-        string anchorStateHash,
-        int anchorRevision)
+        double anchorGameTimeSec,
+        SideId side,
+        string? approachBodyId,
+        int generation)
     {
-        var horizonEndSec = startTimeSec + horizonSec;
-        var frameBody = ChooseFrameBody(startState.Motion.PositionM, startTimeSec);
-        var nodes = new List<(double GameTimeSec, ShipState State)> { (startTimeSec, startState) };
-        var events = new List<PredictedEvent>();
-        var state = startState;
-        var timeSec = startTimeSec;
+        var frameBody = ChooseFrameBody(startState.Motion.PositionM, anchorGameTimeSec);
+        var cache = new ShipForecastCache
+        {
+            Side = side,
+            ApproachBodyId = approachBodyId,
+            FrameBody = frameBody,
+            CoveredUntilGameTimeSec = anchorGameTimeSec,
+            CompleteGeneration = generation,
+        };
+        cache.Nodes.Add(new ShipPredictionNode(
+            anchorGameTimeSec,
+            startState,
+            RelativePosition(startState.Motion.PositionM, frameBody, anchorGameTimeSec)));
+        return cache;
+    }
+
+    /// <summary>
+    /// Продлить кэш от его последнего узла до конца горизонта тем же циклом, что и полный прогон.
+    /// Бюджет шагов <paramref name="stepBudget"/> ограничивает один вызов (кадр карты); сетка шагов
+    /// до края горизонта от этого не зависит: шаг, достающий до горизонта, обрезается по горизонту
+    /// в любом прогоне, поэтому продление кусками совпадает с полным расчётом узел за узлом.
+    /// Бюджет null — считать без ограничения вызова (полный прогон, консоль и тесты).
+    /// </summary>
+    public void Extend(
+        ShipForecastCache cache,
+        ShipModel model,
+        double horizonEndGameTimeSec,
+        EventBody? approachBody,
+        int? stepBudget)
+    {
+        if (cache.Nodes.Count == 0 || cache.CoveredUntilGameTimeSec >= horizonEndGameTimeSec - 1e-9)
+        {
+            return;
+        }
+
+        var frameBody = cache.FrameBody;
+        var state = cache.Nodes[^1].State;
+        var timeSec = cache.Nodes[^1].GameTimeSec;
         var stepCount = 0;
         var stop = PredictionStop.ReachedHorizon;
 
-        while (horizonEndSec - timeSec > 0)
+        while (horizonEndGameTimeSec - timeSec > 0)
         {
             if (stepCount >= _config.PredictionMaxStepCount)
             {
@@ -64,9 +103,15 @@ internal sealed class ShipForecastBuilder
                 break;
             }
 
+            if (stepBudget is { } budget && stepCount >= budget)
+            {
+                stop = PredictionStop.StepBudget;
+                break;
+            }
+
             state = AdvanceManeuverBoundary(state, model, timeSec);
 
-            var stepSec = Math.Min(_stepRule.Choose(state.Motion.PositionM, timeSec), horizonEndSec - timeSec);
+            var stepSec = Math.Min(_stepRule.Choose(state.Motion.PositionM, timeSec), horizonEndGameTimeSec - timeSec);
             stepSec = Math.Min(stepSec, NextManeuverEventSec(state, model, timeSec) - timeSec);
 
             if (state.Maneuver is { Phase: ManeuverPhase.Turning }
@@ -116,8 +161,8 @@ internal sealed class ShipForecastBuilder
             // Событие, уже найденное на прошлом шаге, не записывается второй раз: правая граница
             // корня может дать смену знака ещё раз на микроскопическом удалении от узла.
             if (found is { } repeated
-                && events.Count > 0
-                && repeated.GameTimeSec - events[^1].GameTimeSec <= _config.EventToleranceSec)
+                && cache.Events.Count > 0
+                && repeated.GameTimeSec - cache.Events[^1].GameTimeSec <= _config.EventToleranceSec)
             {
                 found = null;
             }
@@ -135,8 +180,11 @@ internal sealed class ShipForecastBuilder
                     _config.AttitudeQuantumSec,
                     _config.MinimumStepSec).State;
                 timeSec = closest.GameTimeSec;
-                nodes.Add((timeSec, state));
-                events.Add(new PredictedEvent
+                cache.Nodes.Add(new ShipPredictionNode(
+                    timeSec,
+                    state,
+                    RelativePosition(state.Motion.PositionM, frameBody, timeSec)));
+                cache.Events.Add(new PredictedEvent
                 {
                     Kind = PredictedEventKind.ClosestApproach,
                     GameTimeSec = closest.GameTimeSec,
@@ -149,41 +197,47 @@ internal sealed class ShipForecastBuilder
             {
                 state = endState;
                 timeSec = endTimeSec;
-                nodes.Add((timeSec, state));
+                cache.Nodes.Add(new ShipPredictionNode(
+                    timeSec,
+                    state,
+                    RelativePosition(state.Motion.PositionM, frameBody, timeSec)));
             }
+
+            cache.CoveredUntilGameTimeSec = timeSec;
         }
 
-        // После прогона досчитываем положение узлов в системе тела рамки на время каждого узла.
-        // Относительный вектор нужен только отрисовке: состояние узла остаётся гелиоцентрическим.
-        var relativeNodes = nodes
-            .Select(node => new ShipPredictionNode(
-                node.GameTimeSec,
-                node.State,
-                RelativePosition(node.State.Motion.PositionM, frameBody, node.GameTimeSec)))
-            .ToArray();
+        cache.LastStop = stop;
+        cache.LastStepCount = stepCount;
+    }
 
-        return new ShipPrediction
+    /// <summary>
+    /// Смена тела рамки: пересчитать относительные положения всех узлов по эфемеридам на время
+    /// каждого узла. Траектория не переинтегрируется — меняется только система отсчёта рисунка.
+    /// </summary>
+    public void RebaseFrameBody(ShipForecastCache cache, EventBody frameBody)
+    {
+        if (cache.FrameBody == frameBody)
         {
-            AnchorGameTimeSec = startTimeSec,
-            AnchorStateHash = anchorStateHash,
-            HorizonEndGameTimeSec = horizonEndSec,
-            ComputedUntilGameTimeSec = nodes[^1].GameTimeSec,
-            Stop = stop,
-            StepCount = stepCount,
-            Nodes = relativeNodes,
-            Events = events.AsReadOnly(),
-            ApproachBodyId = approachBody?.Id,
-            FrameBodyId = frameBody.Id,
-            Side = startState.Side,
-            AnchorRevision = anchorRevision,
-        };
+            return;
+        }
+
+        for (var index = 0; index < cache.Nodes.Count; index++)
+        {
+            var node = cache.Nodes[index];
+            cache.Nodes[index] = node with
+            {
+                RelativePositionM = RelativePosition(node.State.Motion.PositionM, frameBody, node.GameTimeSec),
+            };
+        }
+
+        cache.FrameBody = frameBody;
     }
 
     /// <summary>
     /// Тело рамки прогноза — доминирующее тело в точке корабля на момент якоря; правило общее
     /// с <see cref="DominantBodySearch"/>. В худшем случае это звезда, поэтому null не возвращается.
     /// </summary>
-    private EventBody ChooseFrameBody(Vec2 positionM, double gameTimeSec)
+    internal EventBody ChooseFrameBody(Vec2 positionM, double gameTimeSec)
     {
         var found = DominantBodySearch.Find(_system, _ephemeris, _ephemerisOffsetSec, positionM, gameTimeSec);
         return new EventBody(found.Id, found.Name, found.EphemerisIndex);

@@ -55,16 +55,13 @@ public sealed record ShipPrediction
     /// <summary>Сторона, чей корабль прогнозируется.</summary>
     public required SideId Side { get; init; }
 
-    /// <summary>Ревизия состояния мира, к которой привязан прогноз; клиенту не нужна.</summary>
-    internal int AnchorRevision { get; init; }
+    /// <summary>
+    /// Поколение траектории стороны, на которое прогноз отвечает. Меньше текущего поколения в
+    /// <c>WorldSnapshot.TrajectoryGenerations</c> — хвост после изменения траектории ещё
+    /// достраивается, линия на карте помечается «прогноз устарел».
+    /// </summary>
+    public required int Generation { get; init; }
 
     /// <summary>Правда ли, что прогноз короче запрошенного горизонта из-за предела шагов.</summary>
     public bool IsTruncated => Stop == PredictionStop.StepLimit;
-
-    /// <summary>Годится ли прогноз как кэш для того же мира и того же вопроса.</summary>
-    internal bool Matches(int stateRevision, SideId side, double anchorGameTimeSec, double horizonEndGameTimeSec) =>
-        AnchorRevision == stateRevision
-        && Side == side
-        && AnchorGameTimeSec == anchorGameTimeSec
-        && HorizonEndGameTimeSec == horizonEndGameTimeSec;
 }

@@ -39,6 +39,13 @@ public sealed record SimulationConfig
     public int PredictionMaxStepCount { get; init; } = 10_000;
 
     /// <summary>
+    /// Бюджет шагов продления прогноза корабля за один вызов, шагов. Карта вызывает прогноз каждый
+    /// кадр, поэтому он доращивает хвост кусочками: столько шагов интегратора на кадр, чтобы кадр
+    /// оставался кадром. Без бюджета (консоль, тесты) прогноз считается целиком за один вызов.
+    /// </summary>
+    public int ShipPredictionStepBudget { get; init; } = 100;
+
+    /// <summary>
     /// Нижняя граница шага интегрирования, с. Шаг меньше неё не дробится: она же задаёт
     /// минимальный импульс отсечки по Δv и минимальную длительность последнего прожига.
     /// </summary>
@@ -145,6 +152,14 @@ public sealed record SimulationConfig
                 nameof(PredictionMaxStepCount),
                 PredictionMaxStepCount,
                 "Предел шагов предрасчёта (PredictionMaxStepCount) должен быть положительным целым числом.");
+        }
+
+        if (ShipPredictionStepBudget <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(ShipPredictionStepBudget),
+                ShipPredictionStepBudget,
+                "Бюджет шагов продления прогноза (ShipPredictionStepBudget) должен быть положительным целым числом.");
         }
 
         if (!double.IsFinite(MinimumStepSec) || MinimumStepSec <= 0)

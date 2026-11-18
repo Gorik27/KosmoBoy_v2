@@ -22,6 +22,15 @@ public sealed record WorldSnapshot
 
     public required IReadOnlyList<SideId> Sides { get; init; }
 
+    /// <summary>
+    /// Поколения траекторий по сторонам, в порядке <see cref="Sides"/>: счётчик, который растёт при
+    /// каждом изменении будущей траектории стороны (принятый приказ прожига, разворота, сброса
+    /// бака, порядок баков, отстрел приманки). Продвижение времени и сенсорная картина поколение
+    /// не поднимают. Прогноз, чьё поколение меньше, догоняет изменённый мир и показывается
+    /// «устаревшим», пока не достроит хвост.
+    /// </summary>
+    public required IReadOnlyList<int> TrajectoryGenerations { get; init; }
+
     /// <summary>Пробное тело на момент снимка; null — в мире нет пробного тела.</summary>
     public required ProbeState? Probe { get; init; }
 

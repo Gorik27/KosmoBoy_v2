@@ -86,8 +86,6 @@ internal sealed partial class GameView : Control
 
     private DispatcherTimer? _timer;
     private double _lastRealTimeSec;
-    private double _predictionRefreshAt;
-    private bool _predictionDirty = true;
     private double _bannerUntil;
     private double _levelTransitionStartedAt = double.NegativeInfinity;
     private double _dominantHintUntil;
@@ -352,8 +350,6 @@ internal sealed partial class GameView : Control
 
         var factor = Math.Pow(1.25, e.Delta.Y);
         _camera.ZoomAt(point, factor);
-        _predictionDirty = true;
-        _predictionRefreshAt = 0;
         e.Handled = true;
         InvalidateVisual();
     }
@@ -401,7 +397,7 @@ internal sealed partial class GameView : Control
                 });
             }
 
-            RefreshState(forcePrediction: true);
+            RefreshState();
             UpdateTargetSelection();
             CenterOnLevelFocus();
             _camera.SetMetersPerPixel(20_000);
@@ -439,7 +435,7 @@ internal sealed partial class GameView : Control
                 _bannerUntil = now + 8;
             }
 
-            RefreshState(forcePrediction: false);
+            RefreshState();
         }
 
         UpdateDerivedWarnings(now);
@@ -447,15 +443,14 @@ internal sealed partial class GameView : Control
         UpdateTargetSelection();
         FollowLevelAnchor();
         UpdateOrientation();
-        if (_predictionDirty && now >= _predictionRefreshAt)
-        {
-            UpdateShipPrediction(now);
-        }
+
+        // Прогноз скользит и достраивается каждый кадр: скольжение дёшево, дроссель не нужен.
+        UpdateShipPrediction();
 
         InvalidateVisual();
     }
 
-    private void RefreshState(bool forcePrediction)
+    private void RefreshState()
     {
         if (_simulation is null)
         {
@@ -463,26 +458,15 @@ internal sealed partial class GameView : Control
         }
 
         var snapshot = _simulation.Snapshot();
-        var changed = _snapshot is null || !string.Equals(_snapshot.StateHash, snapshot.StateHash, StringComparison.Ordinal);
         _snapshot = snapshot;
         _observation = _simulation.Observe(_playerSide);
-
-        if (changed || forcePrediction)
-        {
-            _predictionDirty = true;
-            if (forcePrediction)
-            {
-                UpdateShipPrediction(RealTimeSec);
-            }
-        }
     }
 
-    private void UpdateShipPrediction(double now)
+    private void UpdateShipPrediction()
     {
         if (_simulation is null || _observation?.OwnShip is not { } ship)
         {
             _shipPrediction = null;
-            _predictionDirty = false;
             return;
         }
 
@@ -507,9 +491,10 @@ internal sealed partial class GameView : Control
             // сближения, а панель «Навигация» — время до минимума. Если цель — трек, его будущая
             // траектория неизвестна, поэтому сближение считается с выбранным телом карты.
             var approachBodyId = TargetBody()?.Id ?? _dominantBody?.Id;
+            var stepBudget = SimulationConfig.Default.ShipPredictionStepBudget;
             _shipPrediction = approachBodyId is null
-                ? _simulation.PredictShip(_playerSide, horizonSec)
-                : _simulation.PredictShip(_playerSide, horizonSec, approachBodyId);
+                ? _simulation.PredictShip(_playerSide, horizonSec, stepBudget)
+                : _simulation.PredictShip(_playerSide, horizonSec, approachBodyId, stepBudget);
             _predictionError = null;
         }
         catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
@@ -517,9 +502,6 @@ internal sealed partial class GameView : Control
             _shipPrediction = null;
             _predictionError = exception.Message;
         }
-
-        _predictionDirty = false;
-        _predictionRefreshAt = now + 0.3;
     }
 
     /// <summary>
@@ -765,7 +747,6 @@ internal sealed partial class GameView : Control
                 RealTimeSec);
             _targetTrackId = null;
             _targetIsManual = false;
-            InvalidatePrediction();
         }
 
         if (!_targetIsManual && tracks.Count > 0)
@@ -778,7 +759,6 @@ internal sealed partial class GameView : Control
             if (_targetTrackId != nearestId)
             {
                 _targetTrackId = nearestId;
-                InvalidatePrediction();
             }
         }
 
@@ -835,7 +815,6 @@ internal sealed partial class GameView : Control
             _targetTrackId = bestTrack;
             _targetIsManual = true;
             _targetBodyId = null;
-            InvalidatePrediction();
             _banner = $"Цель: трек {bestTrack}.";
             _bannerUntil = RealTimeSec + 3;
             return;
@@ -859,17 +838,9 @@ internal sealed partial class GameView : Control
             _targetBodyId = bestBody.Id;
             _targetTrackId = null;
             _targetIsManual = true;
-            InvalidatePrediction();
             _banner = $"Цель: {bestBody.Name}.";
             _bannerUntil = RealTimeSec + 3;
         }
-    }
-
-    /// <summary>Цель сменилась — предрасчёт сближения спрашивается заново, не дожидаясь шага мира.</summary>
-    private void InvalidatePrediction()
-    {
-        _predictionDirty = true;
-        _predictionRefreshAt = 0;
     }
 
     private void SetLevel(ViewLevel level)
@@ -947,8 +918,6 @@ internal sealed partial class GameView : Control
         _camera.SetMetersPerPixel((radius * 2.4) / Math.Max(1, Math.Min(Bounds.Width, Bounds.Height)));
         _levelTransitionStartedAt = RealTimeSec;
         CaptureLevelAnchor();
-        _predictionDirty = true;
-        _predictionRefreshAt = 0;
         _banner = "Показана вся система.";
         _bannerUntil = RealTimeSec + 3;
     }
@@ -1068,7 +1037,7 @@ internal sealed partial class GameView : Control
         });
 
         DrainEvents();
-        RefreshState(forcePrediction: true);
+        RefreshState();
         _banner =
             $"Прожиг {Formatting.Sig(_burnDeltaVMS)} м/с " +
             $"{(_burnRetrograde ? "против движения" : "по движению")} отдан из интерфейса.";
@@ -1269,8 +1238,23 @@ internal sealed partial class GameView : Control
             return;
         }
 
-        var stale = _snapshot is not null
-            && !string.Equals(prediction.AnchorStateHash, _snapshot.StateHash, StringComparison.Ordinal);
+        // Свежесть — по поколению траектории, не по хешу состояния: время и сенсорная картина
+        // хеш меняют, а будущую траекторию нет. Прогноз отстаёт от поколения, пока достраивает
+        // хвост после принятого приказа.
+        var playerGeneration = 0;
+        if (_snapshot is not null)
+        {
+            for (var sideIndex = 0; sideIndex < _snapshot.Sides.Count; sideIndex++)
+            {
+                if (_snapshot.Sides[sideIndex] == _playerSide)
+                {
+                    playerGeneration = _snapshot.TrajectoryGenerations[sideIndex];
+                    break;
+                }
+            }
+        }
+
+        var stale = prediction.Generation < playerGeneration;
         var pen = stale ? StalePredictionPen : PredictionPen;
 
         var frameBody = Bodies.FirstOrDefault(body =>
