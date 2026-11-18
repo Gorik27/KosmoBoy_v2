@@ -33,8 +33,6 @@ internal sealed partial class GameView : Control
     private static readonly IBrush AccentBrush = Solid("#78dce8");
     private static readonly IBrush ShipBrush = Solid("#ffd166");
     private static readonly IBrush TargetBrush = Solid("#ff7b8a");
-    private static readonly IBrush BodyBrush = Solid("#9fb8d8");
-    private static readonly IBrush StarBrush = Solid("#ffe9a8");
     private static readonly IBrush VelocityBrush = Solid("#7ee787");
     private static readonly IBrush WarningBrush = Solid("#ffb86b");
     private static readonly IBrush DangerBrush = Solid("#ff5d6c");
@@ -46,8 +44,6 @@ internal sealed partial class GameView : Control
     private static readonly IBrush TruthBrush = Solid("#7d8ba0");
 
     private static readonly IPen PanelBorderPen = new Pen(Solid("#3c5574"), 1);
-    private static readonly IPen BodyPen = new Pen(Solid("#6f8db3"), 1);
-    private static readonly IPen StarPen = new Pen(Solid("#c9a54b"), 1);
     private static readonly IPen PredictionPen = new Pen(Solid("#4f9bd9"), 1.5);
     private static readonly IPen StalePredictionPen = new Pen(Solid("#4a5668"), 1.2);
     private static readonly IPen ShipPen = new Pen(Solid("#ffd166"), 1.2);
@@ -63,6 +59,28 @@ internal sealed partial class GameView : Control
     private static readonly IPen TrackPen = new Pen(Solid("#ff7b8a"), 1.2);
     private static readonly IPen TrackEllipsePen = new Pen(Solid("#ff7b8a66"), 1);
     private static readonly IPen TrackRayPen = new Pen(Solid("#ff7b8a88"), 1, DashStyle.Dash);
+
+    // Цвета тел карты — временное решение тикета 41: привязка «id тела → цвет» живёт в коде
+    // интерфейса и работает только для солнечной системы (content/systems/sol.json), чтобы не
+    // менять отпечаток карт систем (SystemFingerprint). У тел без записи в словаре — серый
+    // цвет по умолчанию; при переносе цветов в данные карт систем (format_version 2) словарь
+    // из кода убирается.
+    private static readonly IBrush BodyDefaultBrush = Solid("#8a94a6");
+    private static readonly IPen BodyDefaultPen = new Pen(Solid("#5b626e"), 1);
+
+    private static readonly IReadOnlyDictionary<string, (IBrush Fill, IPen Outline)> BodyColors =
+        new Dictionary<string, (IBrush, IPen)>
+        {
+            ["sun"] = (Solid("#ffd93d"), new Pen(Solid("#a8862a"), 1)),
+            ["mercury"] = (Solid("#9aa0a6"), new Pen(Solid("#676c71"), 1)),
+            ["venus"] = (Solid("#e8c98f"), new Pen(Solid("#99855f"), 1)),
+            ["earth"] = (Solid("#4a90d9"), new Pen(Solid("#31608f"), 1)),
+            ["mars"] = (Solid("#e2703a"), new Pen(Solid("#974a27"), 1)),
+            ["jupiter"] = (Solid("#d8a56b"), new Pen(Solid("#8f6e47"), 1)),
+            ["saturn"] = (Solid("#e6c88a"), new Pen(Solid("#99855c"), 1)),
+            ["uranus"] = (Solid("#7fd4d4"), new Pen(Solid("#548d8d"), 1)),
+            ["neptune"] = (Solid("#3b5bdb"), new Pen(Solid("#273d92"), 1)),
+        };
 
     private static readonly Typeface RegularTypeface = new("Segoe UI", FontStyle.Normal, FontWeight.Normal);
     private static readonly Typeface BoldTypeface = new("Segoe UI", FontStyle.Normal, FontWeight.SemiBold);
@@ -1306,13 +1324,12 @@ internal sealed partial class GameView : Control
 
             var isTarget = targetBody is not null
                            && string.Equals(body.Id, targetBody.Id, StringComparison.Ordinal);
-            var brush = body.IsStar ? StarBrush : BodyBrush;
-            var pen = body.IsStar ? StarPen : BodyPen;
+            var (brush, pen) = BodyColors.GetValueOrDefault(body.Id, (BodyDefaultBrush, BodyDefaultPen));
 
             var trueRadiusPx = body.RadiusM / _camera.MetersPerPixel;
             if (trueRadiusPx > 7 && trueRadiusPx < 4_000)
             {
-                context.DrawEllipse(null, pen, point, trueRadiusPx, trueRadiusPx);
+                context.DrawEllipse(brush, pen, point, trueRadiusPx, trueRadiusPx);
             }
 
             context.DrawEllipse(brush, pen, point, 4, 4);
