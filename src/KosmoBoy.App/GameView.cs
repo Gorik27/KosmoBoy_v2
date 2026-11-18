@@ -619,18 +619,19 @@ internal sealed partial class GameView : Control
             return;
         }
 
-        var angleRad = _orientation == MapOrientation.FacingUp
-            ? ship.State.AngleRad
-            : RelativeVelocityDirection(ship);
+        var progradeDirectionRad = RelativeVelocityDirection(ship);
+        var facingAngleRad = ship.State.AngleRad;
 
-        if (double.IsNaN(angleRad))
+        // «Вверх» на экране — это поворот мира на π/2 минус опорное направление режима:
+        // после поворота вектор смотрит в +Y мира, а экранная ось Y направлена вниз.
+        // Неопределённый опорный угол (NaN) оставляет камеру в прежнем повороте.
+        var rotationRad = OrientationMath.RotationRad(_orientation, progradeDirectionRad, facingAngleRad);
+        if (double.IsNaN(rotationRad))
         {
             return;
         }
 
-        // «Вверх» на экране — это поворот мира на π/2 минус направление вектора:
-        // после поворота вектор смотрит в +Y мира, а экранная ось Y направлена вниз.
-        _camera.RotationRad = Math.IEEERemainder((Math.PI / 2) - angleRad, 2 * Math.PI);
+        _camera.RotationRad = rotationRad;
     }
 
     private double RelativeVelocityDirection(ShipSnapshot ship)

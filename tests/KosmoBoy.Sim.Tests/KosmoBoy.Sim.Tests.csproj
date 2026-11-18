@@ -19,6 +19,12 @@
   <ItemGroup>
     <ProjectReference Include="../../src/KosmoBoy.Sim/KosmoBoy.Sim.csproj" />
     <ProjectReference Include="../../src/KosmoBoy.Cli/KosmoBoy.Cli.csproj" />
+    <!-- App попадает в тесты ради юнит-тестов камеры и ориентации карты (тикет 43).
+         Внешний псевдоним обязателен: ContentFiles.cs компилируется и в App, и в Cli,
+         без псевдонима тип ContentFiles в тестах становится двусмысленным (CS0433). -->
+    <ProjectReference Include="../../src/KosmoBoy.App/KosmoBoy.App.csproj">
+      <Aliases>KosmoBoyApp</Aliases>
+    </ProjectReference>
   </ItemGroup>
 
   <ItemGroup>

@@ -35,11 +35,7 @@ internal sealed class MapCamera
     /// <summary>Точка мира в координатах окна.</summary>
     public Point WorldToScreen(Vec2 world)
     {
-        var (cosine, sine) = Math.SinCos(RotationRad);
-        var dx = world.X - CenterM.X;
-        var dy = world.Y - CenterM.Y;
-        var rotatedX = (dx * cosine) - (dy * sine);
-        var rotatedY = (dx * sine) + (dy * cosine);
+        var (rotatedX, rotatedY) = Rotate(RotationRad, world.X - CenterM.X, world.Y - CenterM.Y);
         var center = Viewport.Center;
 
         return new Point(
@@ -70,11 +66,7 @@ internal sealed class MapCamera
     /// <summary>Панорама: сдвиг мыши в пикселях переводится в сдвиг камеры по миру.</summary>
     public void PanBy(Vector screenDelta)
     {
-        var (cosine, sine) = Math.SinCos(RotationRad);
-        var rotatedX = screenDelta.X * MetersPerPixel;
-        var rotatedY = -screenDelta.Y * MetersPerPixel;
-        var worldX = (rotatedX * cosine) + (rotatedY * sine);
-        var worldY = (-rotatedX * sine) + (rotatedY * cosine);
+        var (worldX, worldY) = ScreenVectorToWorld(screenDelta.X, screenDelta.Y);
         CenterM = new Vec2(CenterM.X - worldX, CenterM.Y - worldY);
     }
 
@@ -82,6 +74,27 @@ internal sealed class MapCamera
     public void RotateBy(double deltaRad)
     {
         RotationRad = Math.IEEERemainder(RotationRad + deltaRad, 2 * Math.PI);
+    }
+
+    /// <summary>Поворот дельты (x, y) на угол против часовой стрелки.</summary>
+    private static (double X, double Y) Rotate(double angleRad, double x, double y)
+    {
+        // Math.SinCos возвращает (sin, cos): первый элемент — синус.
+        var (sine, cosine) = Math.SinCos(angleRad);
+        return ((x * cosine) - (y * sine), (x * sine) + (y * cosine));
+    }
+
+    /// <summary>
+    /// Смещение в пикселях экрана — в мировые метры: переворот оси Y
+    /// и поворот на угол, обратный повороту камеры.
+    /// </summary>
+    private Vec2 ScreenVectorToWorld(double dxPixels, double dyPixels)
+    {
+        var (worldX, worldY) = Rotate(
+            -RotationRad,
+            dxPixels * MetersPerPixel,
+            -dyPixels * MetersPerPixel);
+        return new Vec2(worldX, worldY);
     }
 
     /// <summary>
@@ -103,9 +116,7 @@ internal sealed class MapCamera
             return default;
         }
 
-        var (cosine, sine) = Math.SinCos(RotationRad);
-        var rotatedX = (worldDelta.X * cosine) - (worldDelta.Y * sine);
-        var rotatedY = (worldDelta.X * sine) + (worldDelta.Y * cosine);
+        var (rotatedX, rotatedY) = Rotate(RotationRad, worldDelta.X, worldDelta.Y);
         return new Vector(rotatedX / length, -rotatedY / length);
     }
 
@@ -122,13 +133,8 @@ internal sealed class MapCamera
     /// <summary>Смещение точки окна от центра камеры в мировых осях, метры.</summary>
     private Vec2 WorldOffsetAt(Point screen)
     {
-        var (cosine, sine) = Math.SinCos(RotationRad);
         var center = Viewport.Center;
-        var rotatedX = (screen.X - center.X) * MetersPerPixel;
-        var rotatedY = -(screen.Y - center.Y) * MetersPerPixel;
-        return new Vec2(
-            (rotatedX * cosine) + (rotatedY * sine),
-            (-rotatedX * sine) + (rotatedY * cosine));
+        return ScreenVectorToWorld(screen.X - center.X, screen.Y - center.Y);
     }
 
     /// <summary>Точка на краю карты по направлению от центра; нужна указателям за экраном.</summary>

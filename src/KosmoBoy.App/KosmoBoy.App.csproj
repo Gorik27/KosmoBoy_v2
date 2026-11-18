@@ -21,6 +21,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Внутренности App видны юнит-тестам камеры и ориентации карты (тикет 43). -->
+    <InternalsVisibleTo Include="KosmoBoy.Sim.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Include="../../content/scenarios/*.json"
           Link="scenarios/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest"
