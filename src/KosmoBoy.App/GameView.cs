@@ -462,7 +462,8 @@ internal sealed partial class GameView : Control
         FollowLevelAnchor();
         UpdateOrientation();
 
-        // Прогноз скользит и достраивается каждый кадр: скольжение дёшево, дроссель не нужен.
+        // Прогноз скользит и достраивается каждый кадр: скольжение дёшево, а достройка идёт
+        // в бюджете секунд реального времени на кадр — дроссель не нужен (тикет 50).
         UpdateShipPrediction();
 
         InvalidateVisual();
@@ -513,10 +514,23 @@ internal sealed partial class GameView : Control
             // сближения, а панель «Навигация» — время до минимума. Если цель — трек, его будущая
             // траектория неизвестна, поэтому сближение считается с выбранным телом карты.
             var approachBodyId = TargetBody()?.Id ?? _dominantBody?.Id;
-            var stepBudget = SimulationConfig.Default.ShipPredictionStepBudget;
+            // Часы реального времени подаёт интерфейс: ядро своих не имеет (тикет 50).
+            var wallClockBudgetSec = SimulationConfig.Default.ShipPredictionWallClockBudgetSec;
+            Func<double> wallClockSec = () => _clock.Elapsed.TotalSeconds;
             _shipPrediction = approachBodyId is null
-                ? _simulation.PredictShip(_playerSide, goal, stepBudget)
-                : _simulation.PredictShip(_playerSide, goal, approachBodyId, stepBudget);
+                ? _simulation.PredictShip(
+                    _playerSide,
+                    goal,
+                    stepBudget: null,
+                    wallClockBudgetSec,
+                    wallClockSec)
+                : _simulation.PredictShip(
+                    _playerSide,
+                    goal,
+                    approachBodyId,
+                    stepBudget: null,
+                    wallClockBudgetSec,
+                    wallClockSec);
             _predictionError = null;
         }
         catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)

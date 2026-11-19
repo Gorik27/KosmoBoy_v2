@@ -580,6 +580,108 @@ public sealed class ShipPredictionTests
         Assert.Equal(1, simulation.Snapshot().TrajectoryGenerations[0]);
     }
 
+    [Fact]
+    public void Ship_prediction_closes_at_the_same_rate_regardless_of_warp()
+    {
+        // Каденция интерфейса: каждый кадр — AdvanceTo на frameGameSec игрового времени
+        // и один вызов прогноза в бюджете секунд реального времени (тикет 50). Горизонт —
+        // 1,05 периода LEO, тело сближения — Земля. Замыкание линии обязано занимать
+        // считанные вызовы при любом ускорении времени, включая кадр «до события»
+        // (21600 с игрового времени за кадр): хвост растёт от свободного процессорного
+        // времени, а не от ускорения игры.
+        const int callCap = 50;
+        const int closeCallsBound = 5;
+        // Бюджет щедрее интерфейсного (0,008 с): тест держит независимость замыкания от
+        // ускорения, а абсолютную скорость продления меряет пробник каденции.
+        const double wallClockBudgetSec = 0.25;
+        double[] frameGameSecs = [1.0 / 60.0, 21600.0];
+
+        foreach (var frameGameSec in frameGameSecs)
+        {
+            var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+
+            // Горизонт — 1,05 периода орбиты, как в интерфейсе (GameView.UpdateShipPrediction).
+            var orbitPeriodSec = simulation.Snapshot().Ships[0].Orbit.PeriodSec;
+            Assert.NotNull(orbitPeriodSec);
+            var horizonSec = orbitPeriodSec.Value * 1.05;
+
+            // Приказ прожига, как из интерфейса: Δv — double в JSON, иначе парсер не примет.
+            simulation.Submit(ShipOrders.Burn(50.0));
+            Assert.Contains(
+                simulation.DrainEvents(),
+                simEvent => simEvent.Kind == SimEventKind.OrderApplied);
+
+            var calls = 0;
+            ShipPrediction last;
+            do
+            {
+                simulation.AdvanceTo(simulation.GameTimeSec + frameGameSec);
+                last = simulation.PredictShip(
+                    ShipOrders.Player,
+                    horizonSec,
+                    approachBodyId: "earth",
+                    stepBudget: null,
+                    wallClockBudgetSec: wallClockBudgetSec,
+                    wallClockSec: WallClockSec);
+                calls++;
+            }
+            while (last.Stop != PredictionStop.ReachedHorizon && calls < callCap);
+
+            Assert.True(
+                last.Stop == PredictionStop.ReachedHorizon,
+                $"Prediction did not close within {callCap} calls at frame {frameGameSec:G6} s: " +
+                $"stop {last.Stop}, coverage ahead {last.ComputedUntilGameTimeSec - last.AnchorGameTimeSec:0.#} s " +
+                $"of horizon {horizonSec:0.#} s.");
+            Assert.True(
+                calls <= closeCallsBound,
+                $"Prediction at frame {frameGameSec:G6} s closed in {calls} calls, " +
+                $"expected within {closeCallsBound}: closing rate must not depend on warp.");
+        }
+    }
+
+    [Fact]
+    public void Ship_prediction_with_step_budget_never_closes_at_until_event_warp()
+    {
+        // Механизм тикета 50, закреплён шаговым бюджетом: кадр «до события» сдвигает якорь
+        // на 21600 с, а бюджет в 100 шагов покрывает лишь ~1800 с за вызов — якорь обгоняет
+        // хвост, и линия не замыкается. Ровно от этого спасает бюджет секунд реального
+        // времени в тесте выше.
+        const double frameGameSec = 21600.0;
+        const int callCap = 300;
+
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+
+        // Горизонт — 1,05 периода орбиты, как в интерфейсе (GameView.UpdateShipPrediction).
+        var orbitPeriodSec = simulation.Snapshot().Ships[0].Orbit.PeriodSec;
+        Assert.NotNull(orbitPeriodSec);
+        var horizonSec = orbitPeriodSec.Value * 1.05;
+
+        // Приказ прожига, как из интерфейса: Δv — double в JSON, иначе парсер не примет.
+        simulation.Submit(ShipOrders.Burn(50.0));
+        Assert.Contains(
+            simulation.DrainEvents(),
+            simEvent => simEvent.Kind == SimEventKind.OrderApplied);
+
+        var calls = 0;
+        ShipPrediction last;
+        do
+        {
+            simulation.AdvanceTo(simulation.GameTimeSec + frameGameSec);
+            last = simulation.PredictShip(
+                ShipOrders.Player,
+                horizonSec,
+                approachBodyId: "earth",
+                stepBudget: 100);
+            calls++;
+        }
+        while (last.Stop != PredictionStop.ReachedHorizon && calls < callCap);
+
+        Assert.True(
+            last.Stop != PredictionStop.ReachedHorizon,
+            $"Step-budget prediction unexpectedly closed in {calls} calls at frame {frameGameSec:G6} s: " +
+            "the warp-dependence this suite pins would be gone.");
+    }
+
     /// <summary>
     /// Сравнение состояний по полям: запись ShipState сравнивает массивы баков и порядка баков
     /// по ссылке, поэтому два состояния с равными значениями, собранные в разных симуляциях,
@@ -596,4 +698,11 @@ public sealed class ShipPredictionTests
         && a.AmmoCount == b.AmmoCount
         && a.DecoyCount == b.DecoyCount
         && (ignoreManeuver || Nullable.Equals(a.Maneuver, b.Maneuver));
+
+    /// <summary>
+    /// Монотонные секунды реального времени для бюджета прогноза: ядро своих часов не имеет,
+    /// поэтому тест, как и интерфейс, подаёт их снаружи.
+    /// </summary>
+    private static double WallClockSec() =>
+        System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
 }

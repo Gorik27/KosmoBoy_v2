@@ -8,7 +8,8 @@ namespace KosmoBoy.Sim;
 ///
 /// Прогноз скользящий (тикет 40): <see cref="StartCache"/> создаёт кэш с якорным узлом,
 /// <see cref="Extend"/> продлевает его от последнего узла до горизонта, тратя за один вызов не
-/// больше бюджета шагов. Прошедшие узлы выбрасывает <c>Simulation.PredictShip</c>, поэтому линия
+/// больше бюджета вызова — шагов или секунд реального времени (тикет 50). Прошедшие узлы
+/// выбрасывает <c>Simulation.PredictShip</c>, поэтому линия
 /// на карте каждый кадр начинается с текущего показанного состояния, а хвост дозревает вызовами.
 ///
 /// Если задано тело сближения, на каждом шаге ищется минимальное сближение с ним той же событийной
@@ -72,17 +73,25 @@ internal sealed class ShipForecastBuilder
 
     /// <summary>
     /// Продлить кэш от его последнего узла до конца горизонта тем же циклом, что и полный прогон.
-    /// Бюджет шагов <paramref name="stepBudget"/> ограничивает один вызов (кадр карты); сетка шагов
-    /// до края горизонта от этого не зависит: шаг, достающий до горизонта, обрезается по горизонту
-    /// в любом прогоне, поэтому продление кусками совпадает с полным расчётом узел за узлом.
-    /// Бюджет null — считать без ограничения вызова (полный прогон, консоль и тесты).
+    /// Бюджет вызова двоякий: <paramref name="stepBudget"/> — потолок шагов (консоль, тесты),
+    /// <paramref name="wallClockBudgetSec"/> — потолок секунд реального времени (интерфейс, тикет 50).
+    /// Исчерпан любой из них — хвост обрывается со стопом StepBudget и дорастает следующим вызовом:
+    /// так замыкание линии не зависит от ускорения игрового времени, а только от свободных
+    /// процессорных секунд. Ядро своих часов не имеет (архитектурный запрет): отсчёт реального
+    /// времени даёт вызывающий через <paramref name="wallClockSec"/> — функцию монотонных секунд;
+    /// бюджет без часов не считается. Сетка шагов до края горизонта от бюджета не зависит: шаг,
+    /// достающий до горизонта, обрезается по горизонту в любом прогоне, поэтому продление кусками
+    /// совпадает с полным расчётом узел за узлом. Оба бюджета null — считать без ограничения
+    /// вызова (полный прогон, консоль и тесты), не заводя даже отсчёта времени.
     /// </summary>
     public void Extend(
         ShipForecastCache cache,
         ShipModel model,
         double horizonEndGameTimeSec,
         EventBody? approachBody,
-        int? stepBudget)
+        int? stepBudget,
+        double? wallClockBudgetSec,
+        Func<double>? wallClockSec)
     {
         if (cache.Nodes.Count == 0 || cache.CoveredUntilGameTimeSec >= horizonEndGameTimeSec - 1e-9)
         {
@@ -94,6 +103,8 @@ internal sealed class ShipForecastBuilder
         var timeSec = cache.Nodes[^1].GameTimeSec;
         var stepCount = 0;
         var stop = PredictionStop.ReachedHorizon;
+        // Часы не заводятся вовсе, если бюджета секунд нет: считающего времени вызов не делает.
+        var startWallSec = wallClockBudgetSec is { } && wallClockSec is { } startClock ? startClock() : 0;
 
         while (horizonEndGameTimeSec - timeSec > 0)
         {
@@ -104,6 +115,17 @@ internal sealed class ShipForecastBuilder
             }
 
             if (stepBudget is { } budget && stepCount >= budget)
+            {
+                stop = PredictionStop.StepBudget;
+                break;
+            }
+
+            // Бюджет реального времени: часы передаёт вызывающий, и проверяются они только после
+            // сделанного шага, поэтому каждый вызов продвигает хвост хотя бы на шаг.
+            if (wallClockBudgetSec is { } clockBudget
+                && wallClockSec is { } clock
+                && stepCount > 0
+                && clock() - startWallSec >= clockBudget)
             {
                 stop = PredictionStop.StepBudget;
                 break;

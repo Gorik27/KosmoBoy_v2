@@ -40,11 +40,22 @@ public sealed record SimulationConfig
     public int PredictionMaxStepCount { get; init; } = 200_000;
 
     /// <summary>
-    /// Бюджет шагов продления прогноза корабля за один вызов, шагов. Карта вызывает прогноз каждый
-    /// кадр, поэтому он доращивает хвост кусочками: столько шагов интегратора на кадр, чтобы кадр
-    /// оставался кадром. Без бюджета (консоль, тесты) прогноз считается целиком за один вызов.
+    /// Потолок шагов продления прогноза корабля за один вызов, шагов. До тикета 50 его передавал
+    /// интерфейс; теперь интерфейс тратит секунды реального времени
+    /// (<see cref="ShipPredictionWallClockBudgetSec"/>). Детерминированным вызывающим остаётся
+    /// параметр stepBudget вызова PredictShip (тесты подают его литералом); консоль считает
+    /// прогнозы целиком через Simulation.Predict и этого потолка не читает.
     /// </summary>
     public int ShipPredictionStepBudget { get; init; } = 100;
+
+    /// <summary>
+    /// Бюджет секунд реального времени на продление прогноза корабля за один вызов (тикет 50).
+    /// Интерфейс вызывает прогноз каждый кадр, поэтому хвост доращивается кусочками, тратя
+    /// на каждый вызов не больше этого бюджета реального (машинного) времени: замыкание линии
+    /// зависит только от свободного процессорного времени, а не от ускорения игрового времени —
+    /// на любом ускорении, включая «до события», хвост растёт с одинаковой скоростью.
+    /// </summary>
+    public double ShipPredictionWallClockBudgetSec { get; init; } = 0.008;
 
     /// <summary>
     /// Нижняя граница шага интегрирования, с. Шаг меньше неё не дробится: она же задаёт
@@ -161,6 +172,14 @@ public sealed record SimulationConfig
                 nameof(ShipPredictionStepBudget),
                 ShipPredictionStepBudget,
                 "Бюджет шагов продления прогноза (ShipPredictionStepBudget) должен быть положительным целым числом.");
+        }
+
+        if (!double.IsFinite(ShipPredictionWallClockBudgetSec) || ShipPredictionWallClockBudgetSec <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(ShipPredictionWallClockBudgetSec),
+                ShipPredictionWallClockBudgetSec,
+                "ShipPredictionWallClockBudgetSec must be a positive finite number.");
         }
 
         if (!double.IsFinite(MinimumStepSec) || MinimumStepSec <= 0)

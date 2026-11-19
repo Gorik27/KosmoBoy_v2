@@ -512,9 +512,17 @@ public sealed class Simulation
     /// учитывает уже запланированный маневр: разворот, тягу, расход топлива и отсечку.
     /// Прогноз скользящий: линия каждый раз строится от текущего показанного состояния, а посчитанный
     /// хвост хранится в кэше и доращивается кусочками (тикет 40). Это чтение, а не изменение мира.
+    /// Бюджет вызова задаётся шагами (<paramref name="stepBudget"/>) или секундами реального
+    /// времени (<paramref name="wallClockBudgetSec"/>): часы для второго подаёт вызывающий
+    /// через <paramref name="wallClockSec"/>, потому что ядро своих часов не имеет (тикет 50).
     /// </summary>
-    public ShipPrediction PredictShip(SideId side, double horizonSec, int? stepBudget = null) =>
-        PredictShipCore(side, horizonSec, approachBody: null, stepBudget);
+    public ShipPrediction PredictShip(
+        SideId side,
+        double horizonSec,
+        int? stepBudget = null,
+        double? wallClockBudgetSec = null,
+        Func<double>? wallClockSec = null) =>
+        PredictShipCore(side, horizonSec, approachBody: null, stepBudget, wallClockBudgetSec, wallClockSec);
 
     /// <summary>
     /// То же с поиском минимальных сближений с телом карты: панели «Навигация» и «События» берут
@@ -522,13 +530,31 @@ public sealed class Simulation
     /// что у предрасчёта пробного тела (тикет 17), но пробы внутри шага идут динамикой корабля
     /// с уже запланированным маневром.
     /// </summary>
-    public ShipPrediction PredictShip(SideId side, double horizonSec, string approachBodyId, int? stepBudget = null)
+    public ShipPrediction PredictShip(
+        SideId side,
+        double horizonSec,
+        string approachBodyId,
+        int? stepBudget = null,
+        double? wallClockBudgetSec = null,
+        Func<double>? wallClockSec = null)
     {
         ArgumentNullException.ThrowIfNull(approachBodyId);
-        return PredictShipCore(side, horizonSec, ResolveApproachBody(approachBodyId), stepBudget);
+        return PredictShipCore(
+            side,
+            horizonSec,
+            ResolveApproachBody(approachBodyId),
+            stepBudget,
+            wallClockBudgetSec,
+            wallClockSec);
     }
 
-    private ShipPrediction PredictShipCore(SideId side, double horizonSec, EventBody? approachBody, int? stepBudget)
+    private ShipPrediction PredictShipCore(
+        SideId side,
+        double horizonSec,
+        EventBody? approachBody,
+        int? stepBudget,
+        double? wallClockBudgetSec,
+        Func<double>? wallClockSec)
     {
         if (!_knownSides.Contains(side))
         {
@@ -547,6 +573,21 @@ public sealed class Simulation
                 nameof(horizonSec),
                 horizonSec,
                 "Горизонт прогноза должен быть неотрицательным конечным числом.");
+        }
+
+        if (wallClockBudgetSec is { } budgetSec && (!double.IsFinite(budgetSec) || budgetSec <= 0))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(wallClockBudgetSec),
+                budgetSec,
+                "The wall-clock budget of a ship prediction must be a positive finite number.");
+        }
+
+        if (wallClockBudgetSec is not null && wallClockSec is null)
+        {
+            throw new ArgumentException(
+                "A wall-clock budget needs a time source: pass wallClockSec.",
+                nameof(wallClockSec));
         }
 
         var horizonEndSec = _gameTimeSec + horizonSec;
@@ -583,7 +624,14 @@ public sealed class Simulation
         var extended = false;
         if (cache.CoveredUntilGameTimeSec < horizonEndSec - TimeEpsilon)
         {
-            _shipForecastBuilder.Extend(cache, runtime.Model, horizonEndSec, approachBody, stepBudget);
+            _shipForecastBuilder.Extend(
+                cache,
+                runtime.Model,
+                horizonEndSec,
+                approachBody,
+                stepBudget,
+                wallClockBudgetSec,
+                wallClockSec);
             extended = true;
         }
 
