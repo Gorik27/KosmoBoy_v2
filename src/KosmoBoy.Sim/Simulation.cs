@@ -56,7 +56,13 @@ internal readonly record struct WorldStep(
 /// </summary>
 public sealed class Simulation
 {
-    private const double TimeEpsilon = 1e-9;
+    /// <summary>
+    /// Допуск сравнения игровых моментов. Виден сборке (<see cref="ShipForecastProducer"/>):
+    /// фоновый расчёт делит то же правило среза кэша по горизонту, что и PredictShip.
+    /// </summary>
+    internal const double TimeEpsilonValue = 1e-9;
+
+    private const double TimeEpsilon = TimeEpsilonValue;
 
     private readonly WorldDefinition _world;
     private readonly StarSystemDefinition _system;
@@ -548,6 +554,106 @@ public sealed class Simulation
             wallClockSec);
     }
 
+    /// <summary>
+    /// Снять задание на фоновый прогноз корабля (тикет 52): входы прогноза фиксируются разом
+    /// на вызывающем потоке (потоке интерфейса), а сам интеграл считается вне кадрового цикла —
+    /// задание передаётся <see cref="ShipForecastProducer.Produce"/>. Поведение расчёта то же,
+    /// что у <see cref="PredictShip"/>: тот же строитель, то же скольжение и та же сетка шагов.
+    /// Горизонт задаётся секундами от текущего момента.
+    /// </summary>
+    /// <param name="anchorStateHash">Хеш состояния мира на момент снимка: у фонового расчёта нет доступа к миру, якорный хеш ему даёт вызывающий.</param>
+    public ShipForecastJob CaptureShipForecastJob(
+        SideId side,
+        string? approachBodyId,
+        double horizonSec,
+        string anchorStateHash)
+    {
+        ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
+
+        if (string.IsNullOrEmpty(anchorStateHash))
+        {
+            throw new ArgumentException("The anchor state hash cannot be empty.", nameof(anchorStateHash));
+        }
+
+        var horizonEndSec = _gameTimeSec + horizonSec;
+        if (!double.IsFinite(horizonEndSec))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(horizonSec),
+                horizonSec,
+                "The forecast horizon exceeds the representable game time.");
+        }
+
+        var shipIndex = ShipIndexOf(side);
+        return new ShipForecastJob(
+            _shipForecastBuilder,
+            _shipRuntimes[shipIndex].Model,
+            ResolveApproachBody(approachBodyId),
+            side,
+            _shipStates[shipIndex],
+            _gameTimeSec,
+            horizonEndSec,
+            _trajectoryGenerations[SideIndexOf(side)],
+            anchorStateHash);
+    }
+
+    /// <summary>
+    /// Потолок горизонта прогноза на гиперболическом участке (тикет 52): оценка времени выхода
+    /// корабля из сферы доминирования его тела — радиус, внутри которого тело перетягивает
+    /// звезду по μ/r², — с запасом-множителем, но не больше глобального потолка. У звезды сферы
+    /// доминирования нет: возвращается только потолок. Интерфейс берёт эту оценку как горизонт
+    /// (подрезая её снизу часом) — экранная ветка на гиперболе диктовала бы горизонты
+    /// в десятки лет.
+    /// </summary>
+    public double HyperbolicForecastCeilingSec(SideId side)
+    {
+        ValidateForecastArguments(side);
+
+        var ceilingSec = _config.ShipPredictionHyperbolicHorizonMaxSec;
+        var shipIndex = ShipIndexOf(side);
+        var shipState = _shipStates[shipIndex];
+        var found = DominantBodySearch.Find(
+            _system,
+            _ephemeris,
+            _ephemerisOffsetSec,
+            shipState.Motion.PositionM,
+            _gameTimeSec);
+        if (found.EphemerisIndex is null)
+        {
+            // Доминирует звезда: сферы выхода нет, действует только глобальный потолок.
+            return ceilingSec;
+        }
+
+        // Радиус доминирования: r_дом = D·√μ_тела /(√μ_зв + √μ_тела), D — расстояние тела от
+        // звезды (звезда покоится в начале координат). Грубая, но честная оценка: до этой
+        // границы тело точно сильнее звезды.
+        var starMu = PhysicsConstants.GravitationalConstant * _system.Star.MassKg;
+        var bodyDistanceM = found.State.PositionM.Length;
+        if (!(bodyDistanceM > 0))
+        {
+            return ceilingSec;
+        }
+
+        var dominanceRadiusM = bodyDistanceM * Math.Sqrt(found.GravitationalParameter)
+            / (Math.Sqrt(starMu) + Math.Sqrt(found.GravitationalParameter));
+        var remainingM = dominanceRadiusM - (shipState.Motion.PositionM - found.State.PositionM).Length;
+        if (!(remainingM > 0))
+        {
+            // Уже у границы сферы: линия должна показать сам уход, а не обрезаться в нуле.
+            return 0;
+        }
+
+        var relativeSpeedMS = (shipState.Motion.VelocityMS - found.State.VelocityMS).Length;
+        if (!(relativeSpeedMS > 0))
+        {
+            return ceilingSec;
+        }
+
+        // Множитель-запас покрывает и не-радиальное движение, и замедление о притяжение тела.
+        var exitSec = (remainingM / relativeSpeedMS) * _config.ShipPredictionEscapeMarginMultiplier;
+        return Math.Min(exitSec, ceilingSec);
+    }
+
     private ShipPrediction PredictShipCore(
         SideId side,
         double horizonSec,
@@ -556,24 +662,9 @@ public sealed class Simulation
         double? wallClockBudgetSec,
         Func<double>? wallClockSec)
     {
-        if (!_knownSides.Contains(side))
-        {
-            throw new ArgumentException($"Сторона «{side}» не участвует в сценарии.", nameof(side));
-        }
+        ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
 
-        if (!TryGetShipIndex(side, out var shipIndex))
-        {
-            throw new InvalidOperationException(
-                $"У стороны «{side}» нет корабля: прогноз траектории строить не из чего.");
-        }
-
-        if (!double.IsFinite(horizonSec) || horizonSec < 0)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(horizonSec),
-                horizonSec,
-                "Горизонт прогноза должен быть неотрицательным конечным числом.");
-        }
+        var shipIndex = ShipIndexOf(side);
 
         if (wallClockBudgetSec is { } budgetSec && (!double.IsFinite(budgetSec) || budgetSec <= 0))
         {
@@ -596,7 +687,7 @@ public sealed class Simulation
             throw new ArgumentOutOfRangeException(
                 nameof(horizonSec),
                 horizonSec,
-                "Горизонт прогноза выходит за пределы представимого игрового времени.");
+                "The forecast horizon exceeds the representable game time.");
         }
 
         var sideIndex = SideIndexOf(side);
@@ -613,11 +704,11 @@ public sealed class Simulation
             _shipForecastCaches[cacheKey] = cache;
         }
 
-        SlideShipForecastCache(cache, _shipStates[shipIndex], _gameTimeSec);
+        _shipForecastBuilder.Slide(cache, _shipStates[shipIndex], _gameTimeSec);
 
         // Тело рамки выбирается заново на каждом снимке: при смене доминирующего тела относительные
         // положения узлов пересчитываются по эфемеридам, без переинтегрирования траектории.
-        var frameBody = _shipForecastBuilder.ChooseFrameBody(_shipStates[shipIndex].Motion.PositionM, _gameTimeSec);
+        var frameBody = _shipForecastBuilder.ChooseFrameBody(_shipStates[shipIndex], _gameTimeSec);
         _shipForecastBuilder.RebaseFrameBody(cache, frameBody);
 
         cache.LastHorizonEndGameTimeSec = horizonEndSec;
@@ -676,61 +767,6 @@ public sealed class Simulation
             Side = side,
             Generation = complete ? _trajectoryGenerations[sideIndex] : cache.CompleteGeneration,
         };
-    }
-
-    /// <summary>
-    /// Скольжение кэша к текущему моменту: прошедшие узлы и события выбрасываются, первым узлом
-    /// становится показанное состояние — то, от которого карта рисует линию. Будущие узлы
-    /// удерживаются, поэтому хвост не переинтегрируется заново каждый кадр.
-    /// </summary>
-    private void SlideShipForecastCache(ShipForecastCache cache, ShipState displayedState, double anchorGameTimeSec)
-    {
-        // Разом, а не по одному: RemoveAt(0) на списке из 200 000 узлов перетаскивает хвост
-        // массива на каждый выброшенный узел — кадр тонет в memmove (тикет 42).
-        int CountDrops(Func<int, double> timeAt, int total)
-        {
-            var dropCount = 0;
-            while (dropCount < total && timeAt(dropCount) < anchorGameTimeSec - TimeEpsilon)
-            {
-                dropCount++;
-            }
-
-            return dropCount;
-        }
-
-        var nodeDropCount = CountDrops(index => cache.Nodes[index].GameTimeSec, cache.Nodes.Count);
-        if (nodeDropCount > 0)
-        {
-            cache.Nodes.RemoveRange(0, nodeDropCount);
-        }
-
-        var eventDropCount = CountDrops(index => cache.Events[index].GameTimeSec, cache.Events.Count);
-        if (eventDropCount > 0)
-        {
-            cache.Events.RemoveRange(0, eventDropCount);
-        }
-
-        // Показанное состояние строится частичным шагом от границы и может немного расходиться
-        // с узлом кэша: на якоре линия обязана начинаться точно с того, что видит игрок.
-        var anchorNode = new ShipPredictionNode(
-            anchorGameTimeSec,
-            displayedState,
-            displayedState.Motion.PositionM - BodyStateAt(cache.FrameBody, anchorGameTimeSec).PositionM);
-        if (cache.Nodes.Count == 0)
-        {
-            cache.Nodes.Add(anchorNode);
-            // Всё прошлое выброшено: покрытие отныне только от якоря, старая величина отсылала
-            // к выброшенным узлам.
-            cache.CoveredUntilGameTimeSec = anchorGameTimeSec;
-        }
-        else if (cache.Nodes[0].GameTimeSec > anchorGameTimeSec + TimeEpsilon)
-        {
-            cache.Nodes.Insert(0, anchorNode);
-        }
-        else
-        {
-            cache.Nodes[0] = anchorNode;
-        }
     }
 
     /// <summary>
@@ -1637,6 +1673,44 @@ public sealed class Simulation
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Общая проверка аргументов прогноза корабля (тикет 52): сторона участвует в сценарии,
+    /// у стороны есть корабль, горизонт (если задан) — неотрицательное конечное число.
+    /// Выбрасывает английские сообщения: ошибки программы — на английском (AGENTS.md).
+    /// </summary>
+    private void ValidateForecastArguments(SideId side, double? horizonSec = null, string? horizonParamName = null)
+    {
+        if (!_knownSides.Contains(side))
+        {
+            throw new ArgumentException($"Side '{side}' is not part of the scenario.", nameof(side));
+        }
+
+        if (!TryGetShipIndex(side, out _))
+        {
+            throw new InvalidOperationException(
+                $"Side '{side}' has no ship: there is nothing to build a trajectory forecast from.");
+        }
+
+        if (horizonSec is { } horizon && (!double.IsFinite(horizon) || horizon < 0))
+        {
+            throw new ArgumentOutOfRangeException(
+                horizonParamName ?? nameof(horizon),
+                horizon,
+                "The forecast horizon must be a non-negative finite number.");
+        }
+    }
+
+    private int ShipIndexOf(SideId side)
+    {
+        if (!TryGetShipIndex(side, out var shipIndex))
+        {
+            throw new InvalidOperationException(
+                $"Side '{side}' has no ship: there is nothing to build a trajectory forecast from.");
+        }
+
+        return shipIndex;
     }
 
     private int SideIndexOf(SideId side)

@@ -148,7 +148,7 @@ public sealed class ShipPredictionTests
 
         var exception = Assert.Throws<InvalidOperationException>(
             () => simulation.PredictShip(ShipOrders.Player, HourSec));
-        Assert.Contains("нет корабля", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("has no ship", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]

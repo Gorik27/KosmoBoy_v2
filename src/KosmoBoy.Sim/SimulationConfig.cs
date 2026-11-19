@@ -58,6 +58,21 @@ public sealed record SimulationConfig
     public double ShipPredictionWallClockBudgetSec { get; init; } = 0.008;
 
     /// <summary>
+    /// Запас-множитель оценки выхода из сферы доминирования тела для горизонта гиперболического
+    /// участка (тикет 52): оцененное время выхода умножается на него, покрывая не-радиальное
+    /// движение и замедление о притяжение тела. Должен быть больше единицы — иначе линия
+    /// обрезалась бы до сферы.
+    /// </summary>
+    public double ShipPredictionEscapeMarginMultiplier { get; init; } = 1.5;
+
+    /// <summary>
+    /// Глобальный потолок горизонта прогноза на гиперболическом участке, с (тикет 52). Оценка
+    /// выхода из сферы доминирования не бывает точной, поэтому сверху её подстраховывает потолок:
+    /// по умолчанию пять лет — дольше линия ухода не информативна.
+    /// </summary>
+    public double ShipPredictionHyperbolicHorizonMaxSec { get; init; } = 5 * 3.1556952e7;
+
+    /// <summary>
     /// Нижняя граница шага интегрирования, с. Шаг меньше неё не дробится: она же задаёт
     /// минимальный импульс отсечки по Δv и минимальную длительность последнего прожига.
     /// </summary>
@@ -180,6 +195,22 @@ public sealed record SimulationConfig
                 nameof(ShipPredictionWallClockBudgetSec),
                 ShipPredictionWallClockBudgetSec,
                 "ShipPredictionWallClockBudgetSec must be a positive finite number.");
+        }
+
+        if (!double.IsFinite(ShipPredictionEscapeMarginMultiplier) || ShipPredictionEscapeMarginMultiplier <= 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(ShipPredictionEscapeMarginMultiplier),
+                ShipPredictionEscapeMarginMultiplier,
+                "ShipPredictionEscapeMarginMultiplier must be a finite number greater than 1.");
+        }
+
+        if (!double.IsFinite(ShipPredictionHyperbolicHorizonMaxSec) || ShipPredictionHyperbolicHorizonMaxSec <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(ShipPredictionHyperbolicHorizonMaxSec),
+                ShipPredictionHyperbolicHorizonMaxSec,
+                "ShipPredictionHyperbolicHorizonMaxSec must be a positive finite number.");
         }
 
         if (!double.IsFinite(MinimumStepSec) || MinimumStepSec <= 0)

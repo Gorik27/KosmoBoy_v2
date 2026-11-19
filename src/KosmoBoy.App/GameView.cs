@@ -103,6 +103,24 @@ internal sealed partial class GameView : Control
     /// 8 мс/кадр — иначе скриншот ловит «растущий хвост» прогноза и не воспроизводим.
     /// </summary>
     private readonly bool _settlePrediction;
+
+    /// <summary>
+    /// Нижняя граница гиперболического горизонта прогноза (тикет 52). У самой границы сферы
+    /// доминирования оценка выхода из неё почти нулевая, а прогноз короче часа на
+    /// межпланетных масштабах не информативен — за час корабль едва меняет картину.
+    /// </summary>
+    private const double HyperbolicHorizonFloorSec = 3_600;
+
+    /// <summary>
+    /// Headless-режим скриншота (тикет 51) — синхронный и детерминированный, без фоновых
+    /// потоков. Живое окно считает прогноз в фоне (тикет 52): кадр больше не платит
+    /// бюджет интегрирования.
+    /// </summary>
+    private readonly bool _isHeadless;
+
+    /// <summary>Фоновый расчёт прогноза корабля; создаётся лениво, только живое окно.</summary>
+    private ForecastWorker? _forecastWorker;
+
     private readonly TimeController _time = new();
     private readonly MapCamera _camera = new();
     private readonly Keymap _keys;
@@ -169,6 +187,7 @@ internal sealed partial class GameView : Control
     internal GameView(string[] args, HeadlessOptions? headless)
     {
         _settlePrediction = headless?.SettlePrediction ?? false;
+        _isHeadless = headless is not null;
         _realTimeSec = headless is null
             ? () => _clock.Elapsed.TotalSeconds
             : () => _virtualTimeSec;
@@ -250,6 +269,9 @@ internal sealed partial class GameView : Control
     {
         _timer?.Stop();
         _timer = null;
+        // Фоновый поток прогноза живёт, пока жив вид: вместе с окном он гаснет.
+        _forecastWorker?.Dispose();
+        _forecastWorker = null;
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -651,24 +673,35 @@ internal sealed partial class GameView : Control
             return;
         }
 
-        // Горизонт — минимум из замыкания орбиты (×1,05) и выхода за край экрана с запасом
-        // в один экран (тикет 19). Самодельного потолка нет: на гиперболическом участке
-        // периода нет, и экранная ветка диктует горизонт сама. Технический предел шагов
-        // проверяет уже сам PredictShip.
-        double? horizonSec = ship.Orbit.PeriodSec is { } periodSec ? periodSec * 1.05 : null;
-
+        // Горизонт прогноза (тикет 52). Экранная ветка «за край экрана плюс ещё экран» (тикет 19)
+        // остаётся оценкой достаточности: на замкнутой орбите она теперь нижняя граница,
+        // а замыкание 1,05 периода — как раньше; раньше экранная ветка срезала эллипс до
+        // половины периода, и круг выглядел разомкнутым. На гиперболическом участке периода
+        // нет, и экранная ветка одна диктовала горизонт в десятки лет; горизонт задаёт только
+        // потолок выхода из сферы доминирования тела с запасом (экранную ветку не минимизируем —
+        // она резала бы линию медленно уходящему кораблю), подрезанный снизу часом: у самой
+        // границы сферы оценка выхода почти нулевая, а минутный прогноз бессмыслен.
+        var goalSec = 30 * 86_400.0;
         var speedMS = RelativeVelocity(ship).Length;
         if (speedMS > 1e-6)
         {
             var viewportWidth = Bounds.Width > 0 ? Bounds.Width : 1280;
             var viewportHeight = Bounds.Height > 0 ? Bounds.Height : 720;
             var screenSpanM = Math.Max(viewportWidth, viewportHeight) * _camera.MetersPerPixel;
-            horizonSec = Math.Min(horizonSec ?? double.PositiveInfinity, (screenSpanM * 2) / speedMS);
+            var screenBranchSec = (screenSpanM * 2) / speedMS;
+            goalSec = ship.Orbit.PeriodSec is { } periodSec
+                ? Math.Max(screenBranchSec, periodSec * 1.05)
+                : Math.Clamp(
+                    _simulation.HyperbolicForecastCeilingSec(_playerSide),
+                    HyperbolicHorizonFloorSec,
+                    SimulationConfig.Default.ShipPredictionHyperbolicHorizonMaxSec);
+        }
+        else if (ship.Orbit.PeriodSec is { } periodSec)
+        {
+            goalSec = periodSec * 1.05;
         }
 
-        // Ни периода, ни заметной скорости нет: дегенеративный минимум этой ветки,
-        // а не глобальный потолок.
-        var goal = Math.Max(60, horizonSec ?? 30 * 86_400);
+        var goal = Math.Max(60, goalSec);
 
         try
         {
@@ -676,27 +709,44 @@ internal sealed partial class GameView : Control
             // сближения, а панель «Навигация» — время до минимума. Если цель — трек, его будущая
             // траектория неизвестна, поэтому сближение считается с выбранным телом карты.
             var approachBodyId = TargetBody()?.Id ?? _dominantBody?.Id;
-            // Часы реального времени подаёт интерфейс: ядро своих не имеет (тикет 50).
-            // В headless-режиме --settle-prediction бюджет отключается: прогноз считается
-            // синхронно до полного горизонта (тикет 51).
-            var wallClockBudgetSec = _settlePrediction
-                ? (double?)null
-                : SimulationConfig.Default.ShipPredictionWallClockBudgetSec;
-            Func<double> wallClockSec = _realTimeSec;
-            _shipPrediction = approachBodyId is null
-                ? _simulation.PredictShip(
-                    _playerSide,
-                    goal,
-                    stepBudget: null,
-                    wallClockBudgetSec,
-                    wallClockSec)
-                : _simulation.PredictShip(
-                    _playerSide,
-                    goal,
-                    approachBodyId,
-                    stepBudget: null,
-                    wallClockBudgetSec,
-                    wallClockSec);
+            if (_isHeadless)
+            {
+                // Headless-скриншот детерминирован: прогноз считается синхронно на потоке
+                // драйвера, в режиме --settle-prediction — до полного горизонта (тикет 51).
+                var wallClockBudgetSec = _settlePrediction
+                    ? (double?)null
+                    : SimulationConfig.Default.ShipPredictionWallClockBudgetSec;
+                Func<double> wallClockSec = _realTimeSec;
+                _shipPrediction = approachBodyId is null
+                    ? _simulation.PredictShip(
+                        _playerSide,
+                        goal,
+                        stepBudget: null,
+                        wallClockBudgetSec,
+                        wallClockSec)
+                    : _simulation.PredictShip(
+                        _playerSide,
+                        goal,
+                        approachBodyId,
+                        stepBudget: null,
+                        wallClockBudgetSec,
+                        wallClockSec);
+            }
+            else
+            {
+                // Живое окно (тикет 52): интеграл вынесен из кадрового цикла. Здесь только
+                // снимается задание — состояние, поколение и горизонт фиксируются разом на
+                // потоке интерфейса, а фоновый поток считает прогноз на собственном кэше
+                // и публикует результат атомарной заменой ссылки.
+                _forecastWorker ??= new ForecastWorker(prediction => Volatile.Write(ref _shipPrediction, prediction));
+                _forecastWorker.Submit(
+                    _simulation.CaptureShipForecastJob(
+                        _playerSide,
+                        approachBodyId,
+                        goal,
+                        _snapshot?.StateHash ?? string.Empty));
+            }
+
             _predictionError = null;
         }
         catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
@@ -1468,54 +1518,44 @@ internal sealed partial class GameView : Control
                 ? node.State.Motion.PositionM
                 : frameBody.PositionM + node.RelativePositionM;
 
-        // Прореживание от масштаба камеры: при сотнях тысяч узлов рисуем через шаг так,
-        // чтобы на экран приходило порядка 1–2 тыс. сегментов, а соседние нарисованные
-        // точки расходились не меньше ~1,5 px — линия остаётся гладкой. Событийные узлы —
-        // корни минимальных сближений — через шаг не пропускаются.
+        // Прореживание накопленным экранным расстоянием (тикет 52): узел рисуется, когда
+        // отошёл от последнего нарисованного не меньше чем на ~1,5 px экрана. Шаг по номерам
+        // узлов (stride) алиасил линию: после схода с орбиты Земли шаг выбирался по паре
+        // первых узлов и превращал гиперболу в зигзаг из ~12 точек, на поворотах RCS шаг
+        // прыгал от кадра к кадру. Накопленное расстояние гладко в обоих случаях и не
+        // «танцует»: нарисованная точка не зависит от того, каким номером узел попал в кэш.
+        // Первый и последний узлы рисуются всегда: линия начинается на корабле и доходит
+        // до конца прогноза. Событийные узлы в линию не вставляются: корни сближений —
+        // в панели «События», а принудительные вставки ломали прореженный ряд.
+        const double thinningPx = 1.5;
         var nodes = prediction.Nodes;
-        var stride = Math.Max(1, (int)Math.Ceiling(nodes.Count / 2000.0));
-        if (nodes.Count > 1)
+        var lastScreen = _camera.WorldToScreen(WorldPosition(nodes[0]));
+        for (var index = 1; index < nodes.Count - 1; index++)
         {
-            var first = _camera.WorldToScreen(WorldPosition(nodes[0]));
-            var second = _camera.WorldToScreen(WorldPosition(nodes[1]));
-            var dxPx = second.X - first.X;
-            var dyPx = second.Y - first.Y;
-            var spacingPx = Math.Sqrt(dxPx * dxPx + dyPx * dyPx);
-            if (spacingPx > 0)
+            var currentScreen = _camera.WorldToScreen(WorldPosition(nodes[index]));
+            var dxPx = currentScreen.X - lastScreen.X;
+            var dyPx = currentScreen.Y - lastScreen.Y;
+            if (dxPx * dxPx + dyPx * dyPx < thinningPx * thinningPx)
             {
-                stride = Math.Max(stride, (int)Math.Ceiling(1.5 / spacingPx));
+                continue;
             }
+
+            if (!IsFarOutside(lastScreen) || !IsFarOutside(currentScreen))
+            {
+                context.DrawLine(pen, lastScreen, currentScreen);
+            }
+
+            lastScreen = currentScreen;
         }
 
-        var drawnIndexes = new List<int>(nodes.Count / stride + 2) { 0 };
-        for (var index = stride; index < nodes.Count - 1; index += stride)
+        var finalScreen = _camera.WorldToScreen(WorldPosition(nodes[^1]));
+        if (!IsFarOutside(lastScreen) || !IsFarOutside(finalScreen))
         {
-            drawnIndexes.Add(index);
-        }
-
-        drawnIndexes.Add(nodes.Count - 1);
-        foreach (var eventIndex in EventNodeIndexes(prediction, nodes))
-        {
-            if (eventIndex > 0 && eventIndex < nodes.Count - 1)
-            {
-                drawnIndexes.Add(eventIndex);
-            }
-        }
-
-        drawnIndexes.Sort();
-
-        for (var index = 1; index < drawnIndexes.Count; index++)
-        {
-            var previousScreen = _camera.WorldToScreen(WorldPosition(nodes[drawnIndexes[index - 1]]));
-            var currentScreen = _camera.WorldToScreen(WorldPosition(nodes[drawnIndexes[index]]));
-            if (!IsFarOutside(previousScreen) || !IsFarOutside(currentScreen))
-            {
-                context.DrawLine(pen, previousScreen, currentScreen);
-            }
+            context.DrawLine(pen, lastScreen, finalScreen);
         }
 
         var last = prediction.Nodes[^1];
-        var lastPoint = _camera.WorldToScreen(WorldPosition(last));
+        var lastPoint = finalScreen;
         if (IsInside(lastPoint))
         {
             var label = prediction.IsTruncated
@@ -1523,45 +1563,6 @@ internal sealed partial class GameView : Control
                 : stale ? "прогноз устарел" : "прогноз";
             Text(context, label, lastPoint.X + 8, lastPoint.Y - 16, stale ? MutedBrush : AccentBrush, 10);
         }
-    }
-
-    /// <summary>
-    /// Индексы узлов прогноза, ближайших к моментам событий: событие ищется внутри шага,
-    /// и его корень не должен пропасть при прореживании линии. Поиск ручной, а не
-    /// <c>List.BinarySearch</c>: нужен ближайший узел, а не позиция вставки.
-    /// </summary>
-    private static List<int> EventNodeIndexes(ShipPrediction prediction, IReadOnlyList<ShipPredictionNode> nodes)
-    {
-        var indexes = new List<int>();
-        foreach (var predicted in prediction.Events)
-        {
-            var time = predicted.GameTimeSec;
-            var low = 0;
-            var high = nodes.Count - 1;
-            while (low < high)
-            {
-                var middle = low + ((high - low) / 2);
-                if (nodes[middle].GameTimeSec < time)
-                {
-                    low = middle + 1;
-                }
-                else
-                {
-                    high = middle;
-                }
-            }
-
-            var index = low;
-            if (index > 0
-                && Math.Abs(nodes[index - 1].GameTimeSec - time) < Math.Abs(nodes[index].GameTimeSec - time))
-            {
-                index--;
-            }
-
-            indexes.Add(index);
-        }
-
-        return indexes;
     }
 
     private void DrawBodies(DrawingContext context)
@@ -2237,4 +2238,99 @@ internal sealed partial class GameView : Control
     private sealed record ManeuverView(string Text, IBrush Brush);
 
     private sealed record PointerHit(Rect Rect, Vec2 World);
+
+    /// <summary>
+    /// Фоновый поток прогноза траектории (тикет 52). Задание снимается на потоке интерфейса
+    /// разом (<see cref="Simulation.CaptureShipForecastJob"/>), здесь только интегрирование
+    /// на собственном кэше производителя и публикация готового неизменяемого результата
+    /// обратно атомарной заменой ссылки. Побеждает последнее задание: промежуточные кадры
+    /// не считаются, пока поток занят предыдущим расчётом. Полный горизонт (годы) считается
+    /// единожды ~секунду, дальше — только скольжение и доращивание хвоста.
+    /// </summary>
+    private sealed class ForecastWorker : IDisposable
+    {
+        private readonly Action<ShipPrediction> _publish;
+        private readonly AutoResetEvent _wake = new(initialState: false);
+        private readonly object _gate = new();
+        private readonly Thread _thread;
+        private ShipForecastJob? _pending;
+        private bool _stopped;
+
+        public ForecastWorker(Action<ShipPrediction> publish)
+        {
+            _publish = publish;
+            _thread = new Thread(Run)
+            {
+                IsBackground = true,
+                Name = "KosmoBoy.ShipForecast",
+            };
+            _thread.Start();
+        }
+
+        public void Submit(ShipForecastJob job)
+        {
+            lock (_gate)
+            {
+                if (_stopped)
+                {
+                    return;
+                }
+
+                _pending = job;
+            }
+
+            _wake.Set();
+        }
+
+        private void Run()
+        {
+            var producer = new ShipForecastProducer();
+            while (true)
+            {
+                _wake.WaitOne();
+                ShipForecastJob? job;
+                lock (_gate)
+                {
+                    if (_stopped)
+                    {
+                        return;
+                    }
+
+                    job = _pending;
+                    _pending = null;
+                }
+
+                if (job is null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    _publish(producer.Produce(job));
+                }
+                catch
+                {
+                    // Сбой фонового расчёта не роняет окно: следующий кадр подаст задание заново,
+                    // а линия до тех пор просто остаётся от предыдущего расчёта.
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            // Неблокирующе: интеграл горизонта в несколько лет занимает секунды, а Join на
+            // потоке интерфейса заморозил бы закрытие окна. Поток фоновый (IsBackground):
+            // он завершится сам на следующем пробуждении, а с ним и процесс не переживает.
+            // Событие _wake не освобождаем — его WaitOne после Dispose выбросил бы
+            // ObjectDisposedException в живой поток.
+            lock (_gate)
+            {
+                _stopped = true;
+                _pending = null;
+            }
+
+            _wake.Set();
+        }
+    }
 }

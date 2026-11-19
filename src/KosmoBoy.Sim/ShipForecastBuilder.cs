@@ -55,7 +55,7 @@ internal sealed class ShipForecastBuilder
         string? approachBodyId,
         int generation)
     {
-        var frameBody = ChooseFrameBody(startState.Motion.PositionM, anchorGameTimeSec);
+        var frameBody = ChooseFrameBody(startState, anchorGameTimeSec);
         var cache = new ShipForecastCache
         {
             Side = side,
@@ -233,6 +233,63 @@ internal sealed class ShipForecastBuilder
     }
 
     /// <summary>
+    /// Скольжение кэша к текущему моменту: прошедшие узлы и события выбрасываются, первым узлом
+    /// становится показанное состояние — то, от которого карта рисует линию. Будущие узлы
+    /// удерживаются, поэтому хвост не переинтегрируется заново каждый кадр. Выделено из
+    /// <c>Simulation.SlideShipForecastCache</c>, чтобы то же скольжение делал фоновый расчёт
+    /// на своём кэше (тикет 52).
+    /// </summary>
+    public void Slide(ShipForecastCache cache, ShipState displayedState, double anchorGameTimeSec)
+    {
+        // Разом, а не по одному: RemoveAt(0) на списке из 200 000 узлов перетаскивает хвост
+        // массива на каждый выброшенный узел — кадр тонет в memmove (тикет 42).
+        int CountDrops(Func<int, double> timeAt, int total)
+        {
+            var dropCount = 0;
+            while (dropCount < total && timeAt(dropCount) < anchorGameTimeSec - Simulation.TimeEpsilonValue)
+            {
+                dropCount++;
+            }
+
+            return dropCount;
+        }
+
+        var nodeDropCount = CountDrops(index => cache.Nodes[index].GameTimeSec, cache.Nodes.Count);
+        if (nodeDropCount > 0)
+        {
+            cache.Nodes.RemoveRange(0, nodeDropCount);
+        }
+
+        var eventDropCount = CountDrops(index => cache.Events[index].GameTimeSec, cache.Events.Count);
+        if (eventDropCount > 0)
+        {
+            cache.Events.RemoveRange(0, eventDropCount);
+        }
+
+        // Показанное состояние строится частичным шагом от границы и может немного расходиться
+        // с узлом кэша: на якоре линия обязана начинаться точно с того, что видит игрок.
+        var anchorNode = new ShipPredictionNode(
+            anchorGameTimeSec,
+            displayedState,
+            displayedState.Motion.PositionM - _bodyStateAt(cache.FrameBody, anchorGameTimeSec).PositionM);
+        if (cache.Nodes.Count == 0)
+        {
+            cache.Nodes.Add(anchorNode);
+            // Всё прошлое выброшено: покрытие отныне только от якоря, старая величина отсылала
+            // к выброшенным узлам.
+            cache.CoveredUntilGameTimeSec = anchorGameTimeSec;
+        }
+        else if (cache.Nodes[0].GameTimeSec > anchorGameTimeSec + Simulation.TimeEpsilonValue)
+        {
+            cache.Nodes.Insert(0, anchorNode);
+        }
+        else
+        {
+            cache.Nodes[0] = anchorNode;
+        }
+    }
+
+    /// <summary>
     /// Смена тела рамки: пересчитать относительные положения всех узлов по эфемеридам на время
     /// каждого узла. Траектория не переинтегрируется — меняется только система отсчёта рисунка.
     /// </summary>
@@ -258,11 +315,36 @@ internal sealed class ShipForecastBuilder
     /// <summary>
     /// Тело рамки прогноза — доминирующее тело в точке корабля на момент якоря; правило общее
     /// с <see cref="DominantBodySearch"/>. В худшем случае это звезда, поэтому null не возвращается.
+    ///
+    /// Гиперболический уход (тикет 52): если удельная энергия корабля относительно доминирующего
+    /// тела неотрицательна, корабль покидает его безвозвратно — линия рисуется в гелиоцентрической
+    /// рамке сразу, а не после того, как доминирующим станет звезда. Иначе вокруг уходящей
+    /// гиперболы линия рисовалась бы в системе убегающего тела и выглядела спиралью.
     /// </summary>
-    internal EventBody ChooseFrameBody(Vec2 positionM, double gameTimeSec)
+    internal EventBody ChooseFrameBody(ShipState shipState, double gameTimeSec)
     {
+        var positionM = shipState.Motion.PositionM;
         var found = DominantBodySearch.Find(_system, _ephemeris, _ephemerisOffsetSec, positionM, gameTimeSec);
-        return new EventBody(found.Id, found.Name, found.EphemerisIndex);
+        if (found.EphemerisIndex is { } ephemerisIndex)
+        {
+            var relativeVelocity = shipState.Motion.VelocityMS - found.State.VelocityMS;
+            var distanceM = (positionM - found.State.PositionM).Length;
+            if (distanceM > 0)
+            {
+                var specificEnergy = (relativeVelocity.LengthSquared / 2)
+                    - (found.GravitationalParameter / distanceM);
+                if (specificEnergy >= 0)
+                {
+                    var star = _system.Star;
+                    return new EventBody(star.Id, star.Name, EphemerisIndex: null);
+                }
+            }
+
+            return new EventBody(found.Id, found.Name, ephemerisIndex);
+        }
+
+        // Доминирует звезда: у неё EphemerisIndex null, сферы ухода нет.
+        return new EventBody(found.Id, found.Name, EphemerisIndex: null);
     }
 
     /// <summary>Положение узла в системе отсчёта тела рамки на время этого узла.</summary>
