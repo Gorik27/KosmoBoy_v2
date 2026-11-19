@@ -87,6 +87,22 @@ internal sealed partial class GameView : Control
     private static readonly CultureInfo TextCulture = CultureInfo.InvariantCulture;
 
     private readonly Stopwatch _clock = Stopwatch.StartNew();
+
+    /// <summary>
+    /// Источник «реального» времени интерфейса. В живом окне это Stopwatch (как и раньше),
+    /// в headless-режиме скриншота (тикет 51) — вручную управляемый счётчик виртуальных кадров:
+    /// подсказки, баннеры и бюджет прогноза обязаны быть одинаковыми между запусками.
+    /// </summary>
+    private readonly Func<double> _realTimeSec;
+
+    /// <summary>Виртуальные секунды headless-режима: один кадр драйвера = 1/60 с.</summary>
+    private double _virtualTimeSec;
+
+    /// <summary>
+    /// Headless-режим: прогноз считается синхронно до полного горизонта, без бюджета
+    /// 8 мс/кадр — иначе скриншот ловит «растущий хвост» прогноза и не воспроизводим.
+    /// </summary>
+    private readonly bool _settlePrediction;
     private readonly TimeController _time = new();
     private readonly MapCamera _camera = new();
     private readonly Keymap _keys;
@@ -146,8 +162,16 @@ internal sealed partial class GameView : Control
     private bool _rotating;
     private Point _lastPointerPoint;
 
-    public GameView(string[] args)
+    public GameView(string[] args) : this(args, headless: null)
     {
+    }
+
+    internal GameView(string[] args, HeadlessOptions? headless)
+    {
+        _settlePrediction = headless?.SettlePrediction ?? false;
+        _realTimeSec = headless is null
+            ? () => _clock.Elapsed.TotalSeconds
+            : () => _virtualTimeSec;
         ClipToBounds = true;
         Focusable = true;
         _keys = Keymap.Load(AppPaths.FindUiFile("keybindings.json"));
@@ -469,6 +493,144 @@ internal sealed partial class GameView : Control
         InvalidateVisual();
     }
 
+    /// <summary>Ошибка загрузки сценария: в живом окне она рисуется на экран, в консоли — в лог.</summary>
+    internal string? HeadlessStartupError => _startupError;
+
+    /// <summary>
+    /// Headless-приказ скриншота (--order): тот же приказ-данные, что отдаёт игрок, с той же
+    /// стороной. Подразумевается подача до прогона времени (--time).
+    /// </summary>
+    internal bool TrySubmitHeadlessOrder(JsonObject orderNode, out string error)
+    {
+        error = string.Empty;
+        if (_simulation is null)
+        {
+            error = "Simulation is not loaded.";
+            return false;
+        }
+
+        if (orderNode["kind"] is not JsonValue kindValue || !kindValue.TryGetValue<string>(out var kindName))
+        {
+            error = "Order JSON must contain a string field 'kind'.";
+            return false;
+        }
+
+        var kind = OrderKindNames.TryParse(kindName);
+        if (kind is null)
+        {
+            error = $"Unknown order kind '{kindName}'.";
+            return false;
+        }
+
+        double? atGameTimeSec = null;
+        if (orderNode["at_game_time_sec"] is { } atNode)
+        {
+            if (atNode is not JsonValue atValue
+                || !atValue.TryGetValue<double>(out var seconds)
+                || !double.IsFinite(seconds)
+                || seconds < 0)
+            {
+                error = "Order field 'at_game_time_sec' must be a non-negative finite number.";
+                return false;
+            }
+
+            atGameTimeSec = seconds;
+        }
+
+        if (orderNode["arguments"] is { } argumentsNode && argumentsNode is not JsonObject)
+        {
+            error = "Order field 'arguments' must be a JSON object.";
+            return false;
+        }
+
+        var unknownFields = orderNode
+            .Select(pair => pair.Key)
+            .Where(key => key is not ("kind" or "at_game_time_sec" or "arguments"))
+            .ToList();
+        if (unknownFields.Count > 0)
+        {
+            error = $"Unknown order fields: {string.Join(", ", unknownFields)}.";
+            return false;
+        }
+
+        _simulation.Submit(new Order
+        {
+            Kind = kind.Value,
+            Side = _playerSide,
+            AtGameTimeSec = atGameTimeSec,
+            Arguments = (JsonObject?)orderNode["arguments"]?.DeepClone(),
+        });
+        DrainEvents();
+        RefreshState();
+        return true;
+    }
+
+    /// <summary>
+    /// Headless-вариант уровня вида и масштаба (--view, --mpp): как клавиши игрока, но без
+    /// подсказок и баннеров — кадр скриншота остаётся чистым и воспроизводимым.
+    /// </summary>
+    internal void HeadlessSetView(ViewLevel level, double? metersPerPixel)
+    {
+        _level = level;
+        _orientation = MapOrientation.Inertial;
+        if (level == ViewLevel.Ship)
+        {
+            _camera.RotationRad = 0;
+        }
+
+        CenterOnLevelFocus();
+        if (metersPerPixel is { } mpp)
+        {
+            _camera.SetMetersPerPixel(mpp);
+        }
+
+        CaptureLevelAnchor();
+    }
+
+    /// <summary>
+    /// Один детерминированный кадр headless-драйвера: прогнать мир до <paramref name="targetGameTimeSec"/>
+    /// циклом AdvanceTo (как в .scratch/tools/shapeprobe), затем — тот же апдейт-проход, что
+    /// делает Tick живого окна, но на виртуальных часах. DispatcherTimer не участвует.
+    /// </summary>
+    internal void HeadlessAdvanceTo(double targetGameTimeSec)
+    {
+        _virtualTimeSec += 1.0 / 60;
+        if (_simulation is null || _snapshot is null)
+        {
+            return;
+        }
+
+        // AdvanceTo может останавливаться раньше цели (Order, Detection, Resource): крутим
+        // до цели, как это делает консоль. Опасности, ставящие живую игру на паузу, здесь
+        // прогон не останавливают — детерминированность важнее интерактива.
+        for (var i = 0; i < 100_000 && _simulation.GameTimeSec < targetGameTimeSec - 1e-9; i++)
+        {
+            var before = _simulation.GameTimeSec;
+            var result = _simulation.AdvanceTo(targetGameTimeSec);
+            DrainEvents();
+            if (result.Reason == AdvanceStop.ReachedTarget
+                || result.ReachedGameTimeSec >= targetGameTimeSec - 1e-9)
+            {
+                break;
+            }
+
+            if (result.ReachedGameTimeSec <= before + 1e-12)
+            {
+                // Время не двигается (BattleEnded и т. п.) — дальше не продвинуться.
+                break;
+            }
+        }
+
+        RefreshState();
+        var now = RealTimeSec;
+        UpdateDerivedWarnings(now);
+        UpdateDominantBody(now);
+        UpdateTargetSelection();
+        FollowLevelAnchor();
+        UpdateOrientation();
+        UpdateShipPrediction();
+    }
+
     private void RefreshState()
     {
         if (_simulation is null)
@@ -515,8 +677,12 @@ internal sealed partial class GameView : Control
             // траектория неизвестна, поэтому сближение считается с выбранным телом карты.
             var approachBodyId = TargetBody()?.Id ?? _dominantBody?.Id;
             // Часы реального времени подаёт интерфейс: ядро своих не имеет (тикет 50).
-            var wallClockBudgetSec = SimulationConfig.Default.ShipPredictionWallClockBudgetSec;
-            Func<double> wallClockSec = () => _clock.Elapsed.TotalSeconds;
+            // В headless-режиме --settle-prediction бюджет отключается: прогноз считается
+            // синхронно до полного горизонта (тикет 51).
+            var wallClockBudgetSec = _settlePrediction
+                ? (double?)null
+                : SimulationConfig.Default.ShipPredictionWallClockBudgetSec;
+            Func<double> wallClockSec = _realTimeSec;
             _shipPrediction = approachBodyId is null
                 ? _simulation.PredictShip(
                     _playerSide,
@@ -1213,7 +1379,7 @@ internal sealed partial class GameView : Control
         return true;
     }
 
-    private double RealTimeSec => _clock.Elapsed.TotalSeconds;
+    private double RealTimeSec => _realTimeSec();
 
     /// <summary>Тела карты из картины стороны: панели и карта не читают снимок мира.</summary>
     private IReadOnlyList<BodySnapshot> Bodies => _observation?.Bodies ?? [];
