@@ -78,7 +78,7 @@ function Invoke-DotNetPublish([string]$Project, [string]$OutputDir, [string]$Pac
         '--self-contained',
         '-o', $OutputDir,
         "-p:Version=$PackageVersion"
-    )
+    ) + $auditOffArguments
 
     Write-Host ("dotnet " + ($arguments -join ' '))
     & dotnet @arguments
@@ -147,6 +147,10 @@ if (Test-Path $outDir) {
 
 # Телеметрия Avalonia пишет в %LOCALAPPDATA% и падает в песочнице без доступа туда.
 $env:AVALONIA_TELEMETRY_OPTOUT = '1'
+
+# Аудит уязвимостей NuGet ходит по сети на api.nuget.org — в песочнице это даёт NU1900/NU1301.
+# Восстановление идёт из уже согретого глобального кэша (%USERPROFILE%\.nuget\packages) офлайн.
+$auditOffArguments = @('-p:NuGetAudit=false')
 
 Invoke-DotNetPublish -Project (Join-Path $repoRoot 'src/KosmoBoy.App/KosmoBoy.App.csproj') -OutputDir $outDir -PackageVersion $Version -RuntimeIdentifier $runtime
 Invoke-DotNetPublish -Project (Join-Path $repoRoot 'src/KosmoBoy.Cli/KosmoBoy.Cli.csproj') -OutputDir $outDir -PackageVersion $Version -RuntimeIdentifier $runtime

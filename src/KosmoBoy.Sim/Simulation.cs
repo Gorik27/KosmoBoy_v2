@@ -2191,6 +2191,14 @@ public sealed class Simulation
         var relativeState = new ProbeState(
             state.Motion.PositionM - bodyState.PositionM,
             state.Motion.VelocityMS - bodyState.VelocityMS);
+        // Солнечная орбита для горизонта прогноза (тикет 53); про звёздную систему отсчёта —
+        // см. doc-комментарий ShipSnapshot.SolarOrbit.
+        var star = _system.Star;
+        var solarOrbit = ShipOrbit.FromState(
+            star.Id,
+            star.Name,
+            new ProbeState(state.Motion.PositionM, state.Motion.VelocityMS),
+            PhysicsConstants.GravitationalConstant * star.MassKg);
         var currentThrustN = model.CurrentThrustN(state);
         var wetMassKg = model.WetMassKg(state);
         var halfTurnPropellantKg = model.RcsHalfTurnPropellantKg(state);
@@ -2237,6 +2245,7 @@ public sealed class Simulation
             DominantBodyId = bodyId,
             RelativeState = relativeState,
             Orbit = ShipOrbit.FromState(bodyId, bodyName, relativeState, gravitationalParameter),
+            SolarOrbit = solarOrbit,
         };
     }
 

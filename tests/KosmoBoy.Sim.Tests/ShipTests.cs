@@ -60,6 +60,39 @@ public sealed class ShipTests
     }
 
     [Fact]
+    public void Solar_orbit_is_bound_and_closed_for_a_ship_orbiting_earth() // T53
+    {
+        var snapshot = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed).Snapshot();
+        var ship = Assert.Single(snapshot.Ships);
+
+        Assert.Equal("sun", ship.SolarOrbit.BodyId);
+        Assert.True(ship.SolarOrbit.IsClosed);
+        Assert.NotNull(ship.SolarOrbit.PeriodSec);
+        // Годовой период: корабль у Земли делит её орбитальный период вокруг Солнца.
+        Assert.InRange(ship.SolarOrbit.PeriodSec!.Value, 30_000_000, 33_000_000);
+    }
+
+    [Fact]
+    public void Escape_burn_leaves_earth_orbit_unclosed_but_solar_orbit_closed() // T53
+    {
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        simulation.Submit(ShipOrders.Burn(5_000, preset: "prograde"));
+
+        // Прожиг Δv 5 000 м/с длится заметно меньше двух часов; отводим четыре часа
+        // с шагом 10 минут, чтобы маневр гарантированно завершился.
+        for (var step = 0; step < 24; step++)
+        {
+            simulation.AdvanceTo(simulation.GameTimeSec + 600);
+        }
+
+        Assert.Equal(0, simulation.Snapshot().Ships[0].Performance.CurrentThrustN);
+        var ship = Assert.Single(simulation.Snapshot().Ships);
+        Assert.Null(ship.Orbit.PeriodSec);      // отлётная траектория от Земли
+        Assert.True(ship.SolarOrbit.IsClosed);  // но звезда корабль ещё держит
+        Assert.NotNull(ship.SolarOrbit.PeriodSec);
+    }
+
+    [Fact]
     public void Tank_jettison_changes_mass_in_a_jump_and_recomputes_delta_v_and_inertia() // T06
     {
         var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);

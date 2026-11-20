@@ -673,14 +673,16 @@ internal sealed partial class GameView : Control
             return;
         }
 
-        // Горизонт прогноза (тикет 52). Экранная ветка «за край экрана плюс ещё экран» (тикет 19)
-        // остаётся оценкой достаточности: на замкнутой орбите она теперь нижняя граница,
-        // а замыкание 1,05 периода — как раньше; раньше экранная ветка срезала эллипс до
-        // половины периода, и круг выглядел разомкнутым. На гиперболическом участке периода
-        // нет, и экранная ветка одна диктовала горизонт в десятки лет; горизонт задаёт только
-        // потолок выхода из сферы доминирования тела с запасом (экранную ветку не минимизируем —
-        // она резала бы линию медленно уходящему кораблю), подрезанный снизу часом: у самой
+        // Горизонт прогноза (тикеты 19, 52, 53). Экранная ветка «за край экрана плюс ещё экран»
+        // остаётся оценкой достаточности: на замкнутой орбите она нижняя граница, а замыкание
+        // 1,05 периода — как раньше. Период для замыкания — только с гелиоцентрической орбиты
+        // (тикет 53): на отлётной траектории от тела орбита вокруг доминирующего тела
+        // незамкнута, но корабль ещё связан со звездой, и линия прогноза должна замыкаться
+        // солнечным эллипсом сразу после маневра, без «мёртвой точки» на выходе из сферы тела.
+        // Незамкнутая солнечная орбита (истинный уход от Солнца) — прежнее поведение:
+        // потолок выхода из сферы доминирования с запасом, подрезанный снизу часом: у самой
         // границы сферы оценка выхода почти нулевая, а минутный прогноз бессмыслен.
+        var horizonPeriodSec = ship.SolarOrbit.PeriodSec;
         var goalSec = 30 * 86_400.0;
         var speedMS = RelativeVelocity(ship).Length;
         if (speedMS > 1e-6)
@@ -689,14 +691,14 @@ internal sealed partial class GameView : Control
             var viewportHeight = Bounds.Height > 0 ? Bounds.Height : 720;
             var screenSpanM = Math.Max(viewportWidth, viewportHeight) * _camera.MetersPerPixel;
             var screenBranchSec = (screenSpanM * 2) / speedMS;
-            goalSec = ship.Orbit.PeriodSec is { } periodSec
+            goalSec = horizonPeriodSec is { } periodSec
                 ? Math.Max(screenBranchSec, periodSec * 1.05)
                 : Math.Clamp(
                     _simulation.HyperbolicForecastCeilingSec(_playerSide),
                     HyperbolicHorizonFloorSec,
                     SimulationConfig.Default.ShipPredictionHyperbolicHorizonMaxSec);
         }
-        else if (ship.Orbit.PeriodSec is { } periodSec)
+        else if (horizonPeriodSec is { } periodSec)
         {
             goalSec = periodSec * 1.05;
         }
