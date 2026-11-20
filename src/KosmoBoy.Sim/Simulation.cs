@@ -817,6 +817,51 @@ public sealed class Simulation
         };
     }
 
+    /// <summary>
+    /// Орбита корабля относительно произвольного тела карты — по текущему вектору состояния.
+    /// Чтение для автоподбора масштаба камеры (тикет 44): якорь планетного уровня и звезда могут
+    /// не быть доминирующим телом, а <see cref="ShipSnapshot.Orbit"/> считается только относительно
+    /// доминирующего. В состояние мира, его хеш и поколения не входит — шаблон
+    /// <see cref="DominantBodyAt"/>.
+    /// </summary>
+    public ShipOrbit ShipOrbitRelativeTo(SideId side, string bodyId)
+    {
+        ArgumentNullException.ThrowIfNull(bodyId);
+        var shipState = _shipStates[ShipIndexOf(side)];
+        var ephemerisTime = _gameTimeSec + _ephemerisOffsetSec;
+
+        var star = _system.Star;
+        if (string.Equals(star.Id, bodyId, StringComparison.Ordinal))
+        {
+            // Звезда стоит в начале координат и не движется: относительное состояние — само состояние.
+            return ShipOrbit.FromState(
+                star.Id,
+                star.Name,
+                new ProbeState(shipState.Motion.PositionM, shipState.Motion.VelocityMS),
+                PhysicsConstants.GravitationalConstant * star.MassKg);
+        }
+
+        for (var index = 0; index < _system.Bodies.Count; index++)
+        {
+            var definition = _system.Bodies[index];
+            if (!string.Equals(definition.Id, bodyId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var bodyState = _ephemeris.StateAt(index, ephemerisTime);
+            return ShipOrbit.FromState(
+                definition.Id,
+                definition.Name,
+                new ProbeState(
+                    shipState.Motion.PositionM - bodyState.PositionM,
+                    shipState.Motion.VelocityMS - bodyState.VelocityMS),
+                PhysicsConstants.GravitationalConstant * definition.MassKg);
+        }
+
+        throw new ArgumentException($"Unknown body id '{bodyId}'.", nameof(bodyId));
+    }
+
     /// <summary>Сводка прогона: время, хеш состояния, число событий и таймлайн.</summary>
     public BattleReport Report() => BattleReport.From(Snapshot(), Array.AsReadOnly(_timeline.ToArray()));
 

@@ -16,8 +16,9 @@ namespace KosmoBoy.App;
 /// так символы остаются постоянного экранного размера, а масштаб карты не влияет на читаемость.
 ///
 /// Камера живёт в мировых координатах и переводит их в пиксели только при отрисовке.
-/// Три уровня вида меняют точку отсчёта и ориентацию, но не двигают камеру: переход сохраняет
-/// экранное положение и масштаб фокуса. Смена доминирующего тела даёт подсказку, а не рывок камеры.
+/// Смена уровня вида (тикет 44) переносит камеру на якорь уровня и подбирает масштаб,
+/// анимируя переход ~0,4 с; между переходами зум и панорама свободны, а бездействие игрока
+/// камеру не двигает. Смена доминирующего тела даёт подсказку, а не рывок камеры.
 ///
 /// Данные панелей берутся из двух источников и только из них: из сенсорной картины
 /// (<see cref="Observation"/>) и из предрасчёта своей траектории (<see cref="ShipPrediction"/>).
@@ -111,6 +112,9 @@ internal sealed partial class GameView : Control
     /// </summary>
     private const double HyperbolicHorizonFloorSec = 3_600;
 
+    /// <summary>Длительность анимации перехода уровня/якоря; окно тикета 44 — 0,3–0,5 с.</summary>
+    private const double LevelTransitionDurationSec = 0.4;
+
     /// <summary>
     /// Headless-режим скриншота (тикет 51) — синхронный и детерминированный, без фоновых
     /// потоков. Живое окно считает прогноз в фоне (тикет 52): кадр больше не платит
@@ -158,6 +162,16 @@ internal sealed partial class GameView : Control
     private Vec2? _anchorPositionM;
     private ViewLevel _level = ViewLevel.Ship;
     private MapOrientation _orientation = MapOrientation.Inertial;
+
+    /// <summary>
+    /// Анимация перехода уровня/якоря (тикет 44): стартовые центр и масштаб зафиксированы,
+    /// цель пересчитывается каждый кадр — якорь движется, камера догоняет. null — перехода нет.
+    /// </summary>
+    private LevelTransitionState? _levelTransition;
+
+    /// <summary>Id якоря планетного уровня (ближайшая планета) на прошлый кадр — для подсказки о смене.</summary>
+    private string? _planetAnchorId;
+
     private string? _targetBodyId;
     private int? _targetTrackId;
     private bool _targetIsManual;
@@ -319,6 +333,7 @@ internal sealed partial class GameView : Control
             {
                 if (e.ClickCount >= 2)
                 {
+                    CancelLevelTransition();
                     _camera.CenterM = pointerHit.World;
                     CaptureLevelAnchor();
                 }
@@ -376,6 +391,8 @@ internal sealed partial class GameView : Control
         }
         else
         {
+            // Панорама во время анимации прерывает автоперенос: игрок взял управление (тикет 44).
+            CancelLevelTransition();
             _camera.PanBy(delta);
         }
 
@@ -413,6 +430,8 @@ internal sealed partial class GameView : Control
         }
 
         var factor = Math.Pow(1.25, e.Delta.Y);
+        // Колесо во время анимации прерывает автоперенос: игрок взял управление (тикет 44).
+        CancelLevelTransition();
         _camera.ZoomAt(point, factor);
         e.Handled = true;
         InvalidateVisual();
@@ -505,6 +524,8 @@ internal sealed partial class GameView : Control
         UpdateDerivedWarnings(now);
         UpdateDominantBody(now);
         UpdateTargetSelection();
+        UpdatePlanetAnchor(now);
+        UpdateLevelTransition();
         FollowLevelAnchor();
         UpdateOrientation();
 
@@ -589,7 +610,8 @@ internal sealed partial class GameView : Control
 
     /// <summary>
     /// Headless-вариант уровня вида и масштаба (--view, --mpp): как клавиши игрока, но без
-    /// подсказок и баннеров — кадр скриншота остаётся чистым и воспроизводимым.
+    /// подсказок и баннеров — кадр скриншота остаётся чистым и воспроизводимым. Без явного
+    /// --mpp масштаб подбирается правилами тикета 44 сразу, без анимации.
     /// </summary>
     internal void HeadlessSetView(ViewLevel level, double? metersPerPixel)
     {
@@ -600,12 +622,18 @@ internal sealed partial class GameView : Control
             _camera.RotationRad = 0;
         }
 
+        _planetAnchorId = PlanetAnchor()?.Id;
         CenterOnLevelFocus();
         if (metersPerPixel is { } mpp)
         {
             _camera.SetMetersPerPixel(mpp);
         }
+        else if (TransitionTarget() is { } target)
+        {
+            _camera.SetMetersPerPixel(target.MetersPerPixel);
+        }
 
+        _levelTransition = null;
         CaptureLevelAnchor();
     }
 
@@ -648,6 +676,8 @@ internal sealed partial class GameView : Control
         UpdateDerivedWarnings(now);
         UpdateDominantBody(now);
         UpdateTargetSelection();
+        UpdatePlanetAnchor(now);
+        UpdateLevelTransition();
         FollowLevelAnchor();
         UpdateOrientation();
         UpdateShipPrediction();
@@ -808,15 +838,11 @@ internal sealed partial class GameView : Control
         if (_dominantBody is { } previous
             && !string.Equals(previous.Id, dominant.Id, StringComparison.Ordinal))
         {
+            // Доминирующее тело — точка отсчёта панели «Навигация», подсказок и тела рамки
+            // прогноза; камеру оно не двигает. Якорь планетного уровня — ближайшая планета,
+            // за сменой якоря следит UpdatePlanetAnchor (тикет 44).
             _dominantHint = $"Доминирующее тело сменилось: {previous.Name} → {dominant.Name}. Камера не двигается.";
             _dominantHintUntil = now + 7;
-
-            // Планетный уровень следует за доминирующим телом, но сама смена тела камеру
-            // не двигает: новый якорь фиксируется там, где камера стоит сейчас.
-            if (_level == ViewLevel.Planet)
-            {
-                _anchorPositionM = dominant.PositionM;
-            }
         }
 
         _dominantBody = dominant;
@@ -834,7 +860,8 @@ internal sealed partial class GameView : Control
             return;
         }
 
-        if (_anchorPositionM is { } previous)
+        if (_anchorPositionM is { } previous
+            && _levelTransition is null)
         {
             var delta = focus - previous;
             if (delta.LengthSquared > 0)
@@ -1114,9 +1141,11 @@ internal sealed partial class GameView : Control
             _camera.RotationRad = 0;
         }
 
-        _levelTransitionStartedAt = RealTimeSec;
-        CaptureLevelAnchor();
-        _orientationHint = $"Уровень вида: {level.Russian()}. Экранное положение и масштаб сохранены.";
+        _planetAnchorId = PlanetAnchor()?.Id;
+        // Смена уровня переносит камеру на якорь и подбирает масштаб (тикет 44); вращение
+        // не анимируется: смена уровня задаёт инерциальный вид.
+        BeginLevelTransition();
+        _orientationHint = $"Уровень вида: {level.Russian()}. Камера на якоре, масштаб подобран.";
         _orientationHintUntil = RealTimeSec + 3;
     }
 
@@ -1130,6 +1159,7 @@ internal sealed partial class GameView : Control
         var point = LevelFocusPoint();
         if (point is { } world)
         {
+            _levelTransition = null;
             _camera.CenterM = world;
             CaptureLevelAnchor();
         }
@@ -1145,10 +1175,175 @@ internal sealed partial class GameView : Control
         return _level switch
         {
             ViewLevel.Ship => _observation.OwnShip?.State.Motion.PositionM,
-            ViewLevel.Planet => _dominantBody?.PositionM,
+            ViewLevel.Planet => PlanetAnchor()?.PositionM ?? _dominantBody?.PositionM,
             ViewLevel.Heliocentric => Bodies.FirstOrDefault(body => body.IsStar)?.PositionM ?? Vec2.Zero,
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// Якорь планетного уровня (тикет 44) — ближайшая к кораблю планета: тело карты без IsStar
+    /// с минимальным расстоянием центр–центр; при равенстве — меньший Id. Планет нет
+    /// (one-star) — звезда. Не путать с доминирующим телом: оно ведёт панель «Навигация»,
+    /// подсказки и тело рамки прогноза.
+    /// </summary>
+    private BodySnapshot? PlanetAnchor()
+    {
+        if (OwnShip is not { } ship)
+        {
+            return null;
+        }
+
+        var shipPosition = ship.State.Motion.PositionM;
+        return LevelFitMath.NearestPlanet(Bodies, shipPosition)
+            ?? Bodies.FirstOrDefault(body => body.IsStar);
+    }
+
+    /// <summary>
+    /// Смена якоря планетного уровня без смены уровня: тот же перенос камеры с автоподбором
+    /// масштаба и подсказкой (тикет 44). Ближайшая планета считается от корабля каждый кадр.
+    /// </summary>
+    private void UpdatePlanetAnchor(double now)
+    {
+        if (_level != ViewLevel.Planet || PlanetAnchor() is not { } anchor)
+        {
+            return;
+        }
+
+        if (_planetAnchorId is { } previousId
+            && !string.Equals(previousId, anchor.Id, StringComparison.Ordinal))
+        {
+            var previousName = Bodies.FirstOrDefault(
+                    body => string.Equals(body.Id, previousId, StringComparison.Ordinal))
+                ?.Name ?? previousId;
+            _dominantHint = $"Ближайшая планета сменилась: {previousName} → {anchor.Name}.";
+            _dominantHintUntil = now + 7;
+            BeginLevelTransition();
+        }
+
+        _planetAnchorId = anchor.Id;
+    }
+
+    /// <summary>Начать анимацию перехода: старт фиксируется, цель живёт текущим состоянием.</summary>
+    private void BeginLevelTransition()
+    {
+        _levelTransition = new LevelTransitionState(_camera.CenterM, _camera.MetersPerPixel, RealTimeSec);
+        _levelTransitionStartedAt = RealTimeSec;
+    }
+
+    /// <summary>
+    /// Игрок взял камеру на себя (колесо, панорама, перенос): автоперенос прерывается,
+    /// дальше камера ведёт себя как после обычного перехода (тикет 44).
+    /// </summary>
+    private void CancelLevelTransition()
+    {
+        if (_levelTransition is null)
+        {
+            return;
+        }
+
+        _levelTransition = null;
+        CaptureLevelAnchor();
+    }
+
+    /// <summary>
+    /// Ведёт анимацию перехода: цель (якорь и подобранный масштаб) пересчитывается каждый кадр,
+    /// камера догоняет по smoothstep для центра и по логарифму для масштаба.
+    /// </summary>
+    private void UpdateLevelTransition()
+    {
+        if (_levelTransition is not { } transition)
+        {
+            return;
+        }
+
+        var target = TransitionTarget();
+        var progress = (RealTimeSec - transition.StartedAtSec) / LevelTransitionDurationSec;
+        if (target is null || progress >= 1)
+        {
+            if (target is { } final)
+            {
+                _camera.CenterM = final.CenterM;
+                _camera.SetMetersPerPixel(final.MetersPerPixel);
+            }
+
+            _levelTransition = null;
+            CaptureLevelAnchor();
+            return;
+        }
+
+        // Здесь target не null: ветка выше уже вернула управление для пустой цели.
+        var live = target.GetValueOrDefault();
+        var smooth = LevelFitMath.Smoothstep(progress);
+        _camera.CenterM = new Vec2(
+            LevelFitMath.Lerp(transition.StartCenterM.X, live.CenterM.X, smooth),
+            LevelFitMath.Lerp(transition.StartCenterM.Y, live.CenterM.Y, smooth));
+        _camera.SetMetersPerPixel(
+            LevelFitMath.LerpMetersPerPixel(transition.StartMetersPerPixel, live.MetersPerPixel, smooth));
+    }
+
+    /// <summary>
+    /// Живая цель перехода: текущее положение якоря уровня и текущий подобранный масштаб
+    /// по правилам тикета 44. На ускорении якорь проходит час орбиты за 0,4 с — поэтому
+    /// цель не фиксируется на старте, а считается каждый кадр.
+    /// </summary>
+    private (Vec2 CenterM, double MetersPerPixel)? TransitionTarget()
+    {
+        if (_observation is null || OwnShip is not { } ship)
+        {
+            return null;
+        }
+
+        var shipPosition = ship.State.Motion.PositionM;
+        var viewportMinSide = Math.Min(
+            Bounds.Width > 0 ? Bounds.Width : 1280,
+            Bounds.Height > 0 ? Bounds.Height : 720);
+
+        switch (_level)
+        {
+            case ViewLevel.Ship:
+            {
+                // Ближайшее тело — любое, включая звезду; цель-трек ближе тела побеждает.
+                var nearest = LevelFitMath.NearestBody(Bodies, shipPosition);
+                if (nearest is null)
+                {
+                    return (shipPosition, _camera.MetersPerPixel);
+                }
+
+                var distance = nearest.PositionM.DistanceTo(shipPosition);
+                var radius = LevelFitMath.ShipFrameRadius(TargetTrack()?.RangeM, distance, nearest.RadiusM);
+                return (shipPosition, LevelFitMath.MetersPerPixel(radius, viewportMinSide));
+            }
+
+            case ViewLevel.Planet:
+            {
+                if (PlanetAnchor() is not { } anchor)
+                {
+                    return (shipPosition, _camera.MetersPerPixel);
+                }
+
+                var distance = anchor.PositionM.DistanceTo(shipPosition);
+                var orbit = _simulation!.ShipOrbitRelativeTo(_playerSide, anchor.Id);
+                var radius = LevelFitMath.PlanetFrameRadius(orbit, distance);
+                return (anchor.PositionM, LevelFitMath.MetersPerPixel(radius, viewportMinSide));
+            }
+
+            case ViewLevel.Heliocentric:
+            {
+                var star = Bodies.FirstOrDefault(body => body.IsStar);
+                if (star is null)
+                {
+                    return (Vec2.Zero, _camera.MetersPerPixel);
+                }
+
+                var distance = Math.Max(1, star.PositionM.DistanceTo(shipPosition));
+                var radius = LevelFitMath.HeliocentricFrameRadius(ship.SolarOrbit, distance);
+                return (star.PositionM, LevelFitMath.MetersPerPixel(radius, viewportMinSide));
+            }
+
+            default:
+                return null;
+        }
     }
 
     private void FitSystem()
@@ -1169,6 +1364,7 @@ internal sealed partial class GameView : Control
         _level = ViewLevel.Heliocentric;
         _orientation = MapOrientation.Inertial;
         _camera.RotationRad = 0;
+        _levelTransition = null;
         _camera.CenterM = center;
         _camera.SetMetersPerPixel((radius * 2.4) / Math.Max(1, Math.Min(Bounds.Width, Bounds.Height)));
         _levelTransitionStartedAt = RealTimeSec;
@@ -1181,6 +1377,7 @@ internal sealed partial class GameView : Control
     {
         if (_observation?.OwnShip is { } ship)
         {
+            _levelTransition = null;
             _camera.CenterM = ship.State.Motion.PositionM;
         }
     }
@@ -1189,12 +1386,14 @@ internal sealed partial class GameView : Control
     {
         if (TargetTrack() is { } track && TrackPosition(track) is { } trackPosition)
         {
+            _levelTransition = null;
             _camera.CenterM = trackPosition;
             return;
         }
 
         if (TargetBody() is { } body)
         {
+            _levelTransition = null;
             _camera.CenterM = body.PositionM;
         }
     }
@@ -2283,6 +2482,9 @@ internal sealed partial class GameView : Control
     private sealed record ManeuverView(string Text, IBrush Brush);
 
     private sealed record PointerHit(Rect Rect, Vec2 World);
+
+    /// <summary>Состояние анимации перехода: стартовые центр и масштаб, момент начала.</summary>
+    private sealed record LevelTransitionState(Vec2 StartCenterM, double StartMetersPerPixel, double StartedAtSec);
 
     /// <summary>
     /// Фоновый поток прогноза траектории (тикет 52). Задание снимается на потоке интерфейса

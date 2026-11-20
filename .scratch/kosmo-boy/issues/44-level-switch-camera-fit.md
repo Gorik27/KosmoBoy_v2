@@ -1,7 +1,7 @@
 # 44 — Смена уровня вида: перенос камеры на якорь и автоподбор масштаба
 
 Type: task
-Status: open
+Status: resolved
 Blocked by: —
 Label: ready-for-agent
 
