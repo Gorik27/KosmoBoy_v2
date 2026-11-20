@@ -1299,6 +1299,45 @@ internal sealed partial class GameView : Control
         _bannerUntil = RealTimeSec + 5;
     }
 
+    /// <summary>
+    /// Отладочный чит (F3): приказ <c>refuel</c> — пополнить несброшенные баки своего корабля
+    /// до начальной заправки (тикет 54). Не влияет на чужие корабли и боевую механику.
+    /// </summary>
+    private void SubmitRefuel()
+    {
+        if (_simulation is null || _snapshot is null)
+        {
+            return;
+        }
+
+        if (_snapshot.Ended)
+        {
+            _banner = "Бой окончен: приказ не принят.";
+            _bannerUntil = RealTimeSec + 5;
+            return;
+        }
+
+        if (_observation?.OwnShip is not { } ship)
+        {
+            _banner = "В сценарии нет своего корабля: баки некому пополнять.";
+            _bannerUntil = RealTimeSec + 5;
+            return;
+        }
+
+        _simulation.Submit(new Order
+        {
+            Kind = OrderKind.Refuel,
+            Side = _playerSide,
+            AtGameTimeSec = _snapshot.GameTimeSec,
+            Arguments = new JsonObject(),
+        });
+
+        DrainEvents();
+        RefreshState();
+        _banner = "Баки пополнены из интерфейса (отладочный чит).";
+        _bannerUntil = RealTimeSec + 5;
+    }
+
     private void AdjustBurn(double direction)
     {
         var step = _burnDeltaVMS switch
@@ -1408,6 +1447,9 @@ internal sealed partial class GameView : Control
                 break;
             case "debug.eye":
                 ToggleTruthEye();
+                break;
+            case "debug.refuel":
+                SubmitRefuel();
                 break;
             case "burn.execute":
                 ExecuteBurn();
@@ -2086,6 +2128,7 @@ internal sealed partial class GameView : Control
             "G — сетка, Enter — прожиг, ↑ / ↓ — Δv, B — направление прожига",
             "A — параметры сближения в панели «Навигация»",
             "F2 — «Всевидящее око»: истина пунктиром; в Ironman недоступно",
+            "F3 — пополнить баки (отладочный чит refuel)",
             "Левый клик по треку или телу — сделать целью; по указателю — перейти",
             "Заголовок панели — перетащить панель по экрану",
             "F1 — эта справка, Esc — пауза или закрыть справку",
