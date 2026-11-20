@@ -1,0 +1,10 @@
+<Project>
+
+  <!-- Гасит задачу телеметрии AvaloniaStatsTask (условие UsedAvaloniaProducts != '' в
+       Avalonia.BuildServices.targets): пакет пишет лог в %LocalAppData%\AvaloniaUI и сборка падает
+       в песочнице с MSB4018 (тикет 57). См. примечание о порядке импорта ниже. -->
+  <PropertyGroup>
+    <UsedAvaloniaProducts></UsedAvaloniaProducts>
+  </PropertyGroup>
+
+</Project>
