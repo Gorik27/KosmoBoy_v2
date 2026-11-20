@@ -1,4 +1,7 @@
+extern alias KosmoBoyApp;
+
 using KosmoBoy.Sim;
+using ForecastHorizon = KosmoBoyApp::KosmoBoy.App.ForecastHorizon;
 
 namespace KosmoBoy.Sim.Tests;
 
@@ -680,6 +683,83 @@ public sealed class ShipPredictionTests
             last.Stop != PredictionStop.ReachedHorizon,
             $"Step-budget prediction unexpectedly closed in {calls} calls at frame {frameGameSec:G6} s: " +
             "the warp-dependence this suite pins would be gone.");
+    }
+
+    [Fact]
+    public void Forecast_horizon_uses_planet_period_under_planet_dominance()
+    {
+        // Тикет 56: на околопланетной орбите горизонт замыкается планетным периодом,
+        // а не солнечным годом тикета 53 — иначе линия пропадала после загрузки.
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        var ship = Assert.Single(simulation.Snapshot().Ships);
+
+        Assert.Equal("earth", ship.DominantBodyId);
+        var planetPeriodSec = ship.Orbit.PeriodSec;
+        Assert.NotNull(planetPeriodSec);
+        Assert.NotEqual(ship.SolarOrbit.PeriodSec, planetPeriodSec);
+
+        Assert.Equal(planetPeriodSec, ForecastHorizon.ClosedPeriodSec(ship, "sun"));
+    }
+
+    [Fact]
+    public void Ship_prediction_segments_cover_all_nodes_with_tight_boxes()
+    {
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        var prediction = simulation.PredictShip(ShipOrders.Player, HourSec);
+
+        Assert.NotEmpty(prediction.Segments);
+        var index = 0;
+        foreach (var segment in prediction.Segments)
+        {
+            Assert.Equal(index, segment.StartIndex);
+            Assert.True(segment.NodeCount <= PredictionSegment.NodeCountPerSegment);
+            Assert.Equal(prediction.Nodes[segment.StartIndex].GameTimeSec, segment.StartTimeSec, 6);
+            Assert.Equal(
+                prediction.Nodes[segment.StartIndex + segment.NodeCount - 1].GameTimeSec,
+                segment.EndTimeSec,
+                6);
+
+            // Габарит охватывает все относительные положения своих узлов.
+            for (var node = segment.StartIndex; node < segment.StartIndex + segment.NodeCount; node++)
+            {
+                var position = prediction.Nodes[node].RelativePositionM;
+                Assert.True(position.X >= segment.MinRelativeM.X - 1e-6);
+                Assert.True(position.X <= segment.MaxRelativeM.X + 1e-6);
+                Assert.True(position.Y >= segment.MinRelativeM.Y - 1e-6);
+                Assert.True(position.Y <= segment.MaxRelativeM.Y + 1e-6);
+            }
+
+            index += segment.NodeCount;
+        }
+
+        Assert.Equal(prediction.Nodes.Count, index);
+    }
+
+    [Fact]
+    public void Forecast_producer_republishes_the_same_instance_when_nothing_changed()
+    {
+        // Тикет 56: повторное задание с тем же якорем и тем же срезом (пауза) обязано вернуть
+        // прежний экземпляр прогноза, не собирая массив узлов заново.
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        var producer = new ShipForecastProducer();
+        var job = simulation.CaptureShipForecastJob(
+            ShipOrders.Player,
+            "earth",
+            HourSec,
+            "anchor-hash",
+            wallClockSec: WallClockSec);
+
+        var first = producer.Produce(job);
+        while (first.Stop == PredictionStop.StepBudget)
+        {
+            first = producer.Produce(job);
+        }
+
+        Assert.Equal(PredictionStop.ReachedHorizon, first.Stop);
+        var second = producer.Produce(job);
+
+        Assert.Same(first, second);
+        Assert.Same(first.Nodes, second.Nodes);
     }
 
     /// <summary>

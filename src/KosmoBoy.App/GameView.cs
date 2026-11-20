@@ -712,7 +712,10 @@ internal sealed partial class GameView : Control
         // Незамкнутая солнечная орбита (истинный уход от Солнца) — прежнее поведение:
         // потолок выхода из сферы доминирования с запасом, подрезанный снизу часом: у самой
         // границы сферы оценка выхода почти нулевая, а минутный прогноз бессмыслен.
-        var horizonPeriodSec = ship.SolarOrbit.PeriodSec;
+        // На околопланетной орбите период — планетный, а не солнечный (тикет 56): солнечный
+        // год делал горизонт годовым, линия пропадала после загрузки на секунды.
+        var starId = Bodies.FirstOrDefault(body => body.IsStar)?.Id;
+        var horizonPeriodSec = ForecastHorizon.ClosedPeriodSec(ship, starId);
         var goalSec = 30 * 86_400.0;
         var speedMS = RelativeVelocity(ship).Length;
         if (speedMS > 1e-6)
@@ -776,7 +779,10 @@ internal sealed partial class GameView : Control
                         _playerSide,
                         approachBodyId,
                         goal,
-                        _snapshot?.StateHash ?? string.Empty));
+                        _snapshot?.StateHash ?? string.Empty,
+                        // Часы интерфейса: фоновое продление идёт в бюджете секунд реального
+                        // времени (тикет 56), первый кадр получает префикс линии сразу.
+                        _realTimeSec));
             }
 
             _predictionError = null;
@@ -1770,25 +1776,55 @@ internal sealed partial class GameView : Control
         // Первый и последний узлы рисуются всегда: линия начинается на корабле и доходит
         // до конца прогноза. Событийные узлы в линию не вставляются: корни сближений —
         // в панели «События», а принудительные вставки ломали прореженный ряд.
+        //
+        // Отсечение по сегментам (тикет 56): публикация делит узлы на блоки с габаритами,
+        // кадр за O(1) отбрасывает блоки вне видимой области — при многолетнем горизонте
+        // кадр проецирует только видимый кусок линии, а не весь массив узлов. Габарит
+        // в относительных координатах тела рамки, поэтому позиция тела просто прибавляется.
+        // Невидимый блок не обновляет lastScreen: стык видимых кусков рисуется хордой,
+        // как и прежде делала проверка IsFarOutside для крайних узлов.
         const double thinningPx = 1.5;
         var nodes = prediction.Nodes;
+        var frameOffset = frameBody?.PositionM ?? new Vec2(0, 0);
+        var halfWidthM = Bounds.Width * 0.5 * _camera.MetersPerPixel;
+        var halfHeightM = Bounds.Height * 0.5 * _camera.MetersPerPixel;
+        var marginM = Math.Max(halfWidthM, halfHeightM) * 0.1;
+        var visibleMinX = _camera.CenterM.X - halfWidthM - marginM;
+        var visibleMaxX = _camera.CenterM.X + halfWidthM + marginM;
+        var visibleMinY = _camera.CenterM.Y - halfHeightM - marginM;
+        var visibleMaxY = _camera.CenterM.Y + halfHeightM + marginM;
+
         var lastScreen = _camera.WorldToScreen(WorldPosition(nodes[0]));
-        for (var index = 1; index < nodes.Count - 1; index++)
+        foreach (var segment in prediction.Segments)
         {
-            var currentScreen = _camera.WorldToScreen(WorldPosition(nodes[index]));
-            var dxPx = currentScreen.X - lastScreen.X;
-            var dyPx = currentScreen.Y - lastScreen.Y;
-            if (dxPx * dxPx + dyPx * dyPx < thinningPx * thinningPx)
+            var minX = segment.MinRelativeM.X + frameOffset.X;
+            var maxX = segment.MaxRelativeM.X + frameOffset.X;
+            var minY = segment.MinRelativeM.Y + frameOffset.Y;
+            var maxY = segment.MaxRelativeM.Y + frameOffset.Y;
+            if (maxX < visibleMinX || minX > visibleMaxX || maxY < visibleMinY || minY > visibleMaxY)
             {
                 continue;
             }
 
-            if (!IsFarOutside(lastScreen) || !IsFarOutside(currentScreen))
+            var start = segment.StartIndex == 0 ? 1 : segment.StartIndex;
+            var end = segment.StartIndex + segment.NodeCount;
+            for (var index = start; index < end; index++)
             {
-                context.DrawLine(pen, lastScreen, currentScreen);
-            }
+                var currentScreen = _camera.WorldToScreen(WorldPosition(nodes[index]));
+                var dxPx = currentScreen.X - lastScreen.X;
+                var dyPx = currentScreen.Y - lastScreen.Y;
+                if (dxPx * dxPx + dyPx * dyPx < thinningPx * thinningPx)
+                {
+                    continue;
+                }
 
-            lastScreen = currentScreen;
+                if (!IsFarOutside(lastScreen) || !IsFarOutside(currentScreen))
+                {
+                    context.DrawLine(pen, lastScreen, currentScreen);
+                }
+
+                lastScreen = currentScreen;
+            }
         }
 
         var finalScreen = _camera.WorldToScreen(WorldPosition(nodes[^1]));

@@ -562,11 +562,13 @@ public sealed class Simulation
     /// Горизонт задаётся секундами от текущего момента.
     /// </summary>
     /// <param name="anchorStateHash">Хеш состояния мира на момент снимка: у фонового расчёта нет доступа к миру, якорный хеш ему даёт вызывающий.</param>
+    /// <param name="wallClockSec">Источник монотонных секунд реального времени для бюджета продления (тикет 56); null — продление без бюджета.</param>
     public ShipForecastJob CaptureShipForecastJob(
         SideId side,
         string? approachBodyId,
         double horizonSec,
-        string anchorStateHash)
+        string anchorStateHash,
+        Func<double>? wallClockSec = null)
     {
         ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
 
@@ -594,7 +596,11 @@ public sealed class Simulation
             _gameTimeSec,
             horizonEndSec,
             _trajectoryGenerations[SideIndexOf(side)],
-            anchorStateHash);
+            anchorStateHash,
+            // Бюджет интерфейсный и в фоне (тикет 56): первый кадр получает префикс линии
+            // сразу, а не после полного прогона на секунды.
+            wallClockBudgetSec: _config.ShipPredictionWallClockBudgetSec,
+            wallClockSec: wallClockSec);
     }
 
     /// <summary>
@@ -761,6 +767,8 @@ public sealed class Simulation
             // и сборки Gen2 (тикет 42). Снимок живёт один кадр, кэш мутирует только в момент
             // следующего вызова PredictShip.
             Nodes = new ShipForecastNodeView(cache.Nodes, nodeCount),
+            // Сегменты с габаритами — для отсечения невидимых блоков в кадре (тикет 56).
+            Segments = PredictionSegment.Build(cache.Nodes, nodeCount),
             Events = cache.Events.Take(eventCount).ToArray(),
             ApproachBodyId = approachBody?.Id,
             FrameBodyId = cache.FrameBody.Id,

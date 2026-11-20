@@ -18,7 +18,9 @@ public sealed class ShipForecastJob
         double anchorGameTimeSec,
         double horizonEndGameTimeSec,
         int generation,
-        string anchorStateHash)
+        string anchorStateHash,
+        double? wallClockBudgetSec = null,
+        Func<double>? wallClockSec = null)
     {
         Builder = builder;
         Model = model;
@@ -29,6 +31,8 @@ public sealed class ShipForecastJob
         HorizonEndGameTimeSec = horizonEndGameTimeSec;
         Generation = generation;
         AnchorStateHash = anchorStateHash;
+        WallClockBudgetSec = wallClockBudgetSec;
+        WallClockSec = wallClockSec;
     }
 
     internal ShipForecastBuilder Builder { get; }
@@ -56,6 +60,16 @@ public sealed class ShipForecastJob
 
     /// <summary>Хеш состояния мира на момент снимка — публикуется в прогноз как якорный.</summary>
     public string AnchorStateHash { get; }
+
+    /// <summary>
+    /// Бюджет секунд реального времени на одно продление (тикет 56); null — продление без бюджета.
+    /// Фоновый расчёт с бюджетом публикует линию частями: первый кадр получает префикс сразу,
+    /// а не через секунды полного прогона.
+    /// </summary>
+    public double? WallClockBudgetSec { get; }
+
+    /// <summary>Источник монотонных секунд реального времени для бюджета; null — без часов.</summary>
+    public Func<double>? WallClockSec { get; }
 }
 
 /// <summary>
@@ -74,10 +88,21 @@ public sealed class ShipForecastProducer
     private string? _approachBodyId;
     private int _generation = -1;
 
+    // Состояние последней публикации (тикет 56): чтобы повторный кадр с тем же срезом
+    // вернул прежний экземпляр прогноза, не перекладывая массив узлов заново.
+    private ShipPrediction? _published;
+    private int _publishedNodeCount = -1;
+    private int _publishedEventCount = -1;
+    private double _publishedAnchorGameTimeSec = double.NaN;
+    private double _publishedComputedUntilGameTimeSec = double.NaN;
+    private string? _publishedFrameBodyId;
+
     /// <summary>
     /// Посчитать прогноз по заданию: скользит кэш к якорю задания, доращивает хвост до горизонта
-    /// без бюджетов (фону некуда спешить) и возвращает снимок среза. Повторное задание с тем же
-    /// поколением стоит только скольжение и достройку новой дуги.
+    /// в бюджете секунд реального времени задания (тикет 56: линия публикуется частями, первый
+    /// кадр не ждёт полного прогона) и возвращает снимок среза. Повторное задание с тем же
+    /// поколением стоит только скольжение и достройку новой дуги; задание с тем же срезом
+    /// (например, на паузе) возвращает прежний экземпляр без новых массивов.
     /// </summary>
     public ShipPrediction Produce(ShipForecastJob job)
     {
@@ -119,8 +144,8 @@ public sealed class ShipForecastProducer
                 job.HorizonEndGameTimeSec,
                 job.ApproachBody,
                 stepBudget: null,
-                wallClockBudgetSec: null,
-                wallClockSec: null);
+                wallClockBudgetSec: job.WallClockBudgetSec,
+                wallClockSec: job.WallClockSec);
             extended = true;
         }
 
@@ -146,6 +171,21 @@ public sealed class ShipForecastProducer
             eventCount--;
         }
 
+        // Публикация без копирования (тикет 56): продления не было и срез совпал с прошлым
+        // (пауза, полный кэш, тот же якорь и тело рамки) — значения прогноза идентичны прошлым,
+        // возвращаем прежний экземпляр, не собирая заново массив десятков тысяч узлов.
+        var computedUntilGameTimeSec = Math.Min(_cache.CoveredUntilGameTimeSec, job.HorizonEndGameTimeSec);
+        if (!extended
+            && _published is { } published
+            && nodeCount == _publishedNodeCount
+            && eventCount == _publishedEventCount
+            && _publishedAnchorGameTimeSec.Equals(job.AnchorGameTimeSec)
+            && _publishedComputedUntilGameTimeSec.Equals(computedUntilGameTimeSec)
+            && string.Equals(_publishedFrameBodyId, _cache.FrameBody.Id, StringComparison.Ordinal))
+        {
+            return published;
+        }
+
         // Копия вместо среза без копирования (ср. PredictShip): результат пересекает границу
         // потоков и обязан быть неизменяемым, а кэш продолжит мутировать уже следующим расчётом.
         var nodes = new ShipPredictionNode[nodeCount];
@@ -154,20 +194,30 @@ public sealed class ShipForecastProducer
             nodes[index] = _cache.Nodes[index];
         }
 
-        return new ShipPrediction
+        var prediction = new ShipPrediction
         {
             AnchorGameTimeSec = job.AnchorGameTimeSec,
             AnchorStateHash = job.AnchorStateHash,
             HorizonEndGameTimeSec = job.HorizonEndGameTimeSec,
-            ComputedUntilGameTimeSec = Math.Min(_cache.CoveredUntilGameTimeSec, job.HorizonEndGameTimeSec),
+            ComputedUntilGameTimeSec = computedUntilGameTimeSec,
             Stop = complete ? PredictionStop.ReachedHorizon : _cache.LastStop,
             StepCount = extended ? _cache.LastStepCount : 0,
             Nodes = nodes,
+            // Сегменты с габаритами считаются один раз здесь, а не в кадре (тикет 56):
+            // кадр отсекает невидимые блоки за O(1), не проецируя их узлы на экран.
+            Segments = PredictionSegment.Build(nodes, nodeCount),
             Events = _cache.Events.Take(eventCount).ToArray(),
             ApproachBodyId = job.ApproachBodyId,
             FrameBodyId = _cache.FrameBody.Id,
             Side = job.Side,
             Generation = complete ? job.Generation : _cache.CompleteGeneration,
         };
+        _published = prediction;
+        _publishedNodeCount = nodeCount;
+        _publishedEventCount = eventCount;
+        _publishedAnchorGameTimeSec = job.AnchorGameTimeSec;
+        _publishedComputedUntilGameTimeSec = computedUntilGameTimeSec;
+        _publishedFrameBodyId = _cache.FrameBody.Id;
+        return prediction;
     }
 }
