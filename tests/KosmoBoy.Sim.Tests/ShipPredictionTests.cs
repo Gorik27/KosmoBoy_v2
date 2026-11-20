@@ -7,8 +7,8 @@ namespace KosmoBoy.Sim.Tests;
 
 /// <summary>
 /// Прогноз траектории своего корабля (тикет 19). Он строится тем же интегратором и тем же
-/// правилом шага, что мир, и обязан учитывать уже запланированный маневр: иначе линия на карте
-/// показывала бы баллистику, которой корабль не полетит.
+/// правилом шага, что мир, но без ускорения маршевого двигателя (тикет 58): линия — баллистика,
+/// полёт по инерции от текущего состояния. Запланированный прожиг в линию не входит.
 /// </summary>
 public sealed class ShipPredictionTests
 {
@@ -46,28 +46,39 @@ public sealed class ShipPredictionTests
     }
 
     [Fact]
-    public void Planned_burn_is_part_of_the_ship_prediction()
+    public void Planned_burn_is_not_part_of_the_ship_prediction()
     {
         var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
         simulation.Submit(ShipOrders.Burn(500, atGameTimeSec: 600));
-        var initialMassKg = Assert.Single(simulation.Snapshot().Ships).Performance.WetMassKg;
+        var ship = Assert.Single(simulation.Snapshot().Ships);
+        var initialMassKg = ship.Performance.WetMassKg;
 
+        // Прогноз — баллистика без маршевого двигателя (тикет 58): запланированный прожиг
+        // линию не меняет, поэтому узлы совпадают с прогнозом той же симуляции без приказа.
         var prediction = simulation.PredictShip(ShipOrders.Player, 1200);
-        var predictedEnd = prediction.Nodes[^1].State;
-        var predictedMassKg = predictedEnd.Tanks.Sum(tank => tank.FillKg);
+        var clean = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed)
+            .PredictShip(ShipOrders.Player, 1200);
 
-        // Маневр уже запланирован, поэтому прогноз обязан израсходовать топливо и изменить орбиту.
-        Assert.True(predictedMassKg < initialMassKg, "Прогноз не учёл запланированный прожиг.");
-        Assert.NotEqual(
-            prediction.Nodes[0].State.Motion.PositionM,
-            prediction.Nodes[^1].State.Motion.PositionM);
+        var predictedMassKg = prediction.Nodes[^1].State.Tanks.Sum(tank => tank.FillKg);
+        Assert.Equal(initialMassKg - ship.Performance.DryMassKg - ship.Performance.AmmoMassKg
+            - ship.Performance.DecoyMassKg, predictedMassKg, 0);
+        Assert.All(prediction.Nodes.Skip(1), node => Assert.Null(node.State.Maneuver));
+        Assert.All(prediction.Nodes.Skip(1), node =>
+        {
+            var sameTime = Assert.Single(
+                clean.Nodes,
+                candidate => Math.Abs(candidate.GameTimeSec - node.GameTimeSec) <= 1e-6);
+            Assert.True(
+                SameShipState(sameTime.State, node.State, ignoreManeuver: true),
+                $"Node state diverges from the clean coast at t = {node.GameTimeSec:0.###} с.");
+        });
 
+        // Мир же выполнит прожиг: фактический прогон от берегущей линии прогноза уйдёт.
         SandboxScenario.AdvanceThrough(simulation, 1200);
         var actual = Assert.Single(simulation.Snapshot().Ships);
-        var errorM = predictedEnd.Motion.PositionM.DistanceTo(actual.State.Motion.PositionM);
-        Assert.True(errorM <= 100, $"Прогноз с прожигом разошёлся с прогоном на {errorM:0.###} м при допуске 100 м.");
-        Assert.Equal(actual.Performance.WetMassKg, predictedEnd.Tanks.Sum(tank => tank.FillKg)
-            + actual.Performance.DryMassKg + actual.Performance.AmmoMassKg + actual.Performance.DecoyMassKg, 0);
+        Assert.True(actual.Performance.WetMassKg < initialMassKg, "Мир не выполнил запланированный прожиг.");
+        var errorM = prediction.Nodes[^1].State.Motion.PositionM.DistanceTo(actual.State.Motion.PositionM);
+        Assert.True(errorM > 100, $"Прогноз неожиданно совпал с прогоном с прожигом: {errorM:0.###} м.");
     }
 
     [Fact]
@@ -172,6 +183,44 @@ public sealed class ShipPredictionTests
         Assert.Throws<ArgumentOutOfRangeException>(() => simulation.PredictShip(ShipOrders.Player, double.NaN));
         Assert.Throws<ArgumentOutOfRangeException>(
             () => simulation.PredictShip(ShipOrders.Player, double.PositiveInfinity));
+    }
+
+    [Fact]
+    public void Ship_prediction_with_a_pending_escape_burn_stays_a_coast_line()
+    {
+        // Уход с орбиты Земли: корабль на круговой орбите (v ≈ 7 730 м/с), заказан разгон
+        // на 4 400 м/с по движению. Прогноз — баллистика без маршевого двигателя (тикет 58):
+        // запланированный прожиг в линию не входит, поэтому пока корабль по инерции связан,
+        // линия остаётся орбитой вокруг Земли, баки не тратятся. Спираль кругов на
+        // гелиоцентрическом виде была именно линией с прожигом в рамке Земли — её больше нет.
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        simulation.Submit(ShipOrders.Burn(4_400));
+        var ship = Assert.Single(simulation.Snapshot().Ships);
+        var initialPropellantKg = ship.Performance.WetMassKg - ship.Performance.DryMassKg
+            - ship.Performance.AmmoMassKg - ship.Performance.DecoyMassKg;
+
+        // Горизонт — больше солнечного года, как у гелиоцентрического вида карты.
+        var prediction = simulation.PredictShip(ShipOrders.Player, 5e7);
+
+        Assert.Equal("earth", prediction.FrameBodyId);
+        Assert.All(
+            prediction.Nodes,
+            node => Assert.Equal(initialPropellantKg, node.State.Tanks.Sum(tank => tank.FillKg), 0));
+
+        // Линия — та же баллистика, что у симуляции без приказа.
+        var clean = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed)
+            .PredictShip(ShipOrders.Player, 5e7);
+        Assert.All(
+            prediction.Nodes.Skip(1),
+            node =>
+            {
+                var sameTime = Assert.Single(
+                    clean.Nodes,
+                    candidate => Math.Abs(candidate.GameTimeSec - node.GameTimeSec) <= 1e-6);
+                Assert.True(
+                    SameShipState(sameTime.State, node.State, ignoreManeuver: true),
+                    $"Node state diverges from the clean coast at t = {node.GameTimeSec:0.###} с.");
+            });
     }
 
     [Fact]
@@ -382,26 +431,30 @@ public sealed class ShipPredictionTests
     }
 
     [Fact]
-    public void Ship_prediction_burn_cuts_the_tail_from_the_change_point()
+    public void Ship_prediction_burn_order_keeps_the_coast_line()
     {
         var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
         var before = simulation.PredictShip(ShipOrders.Player, 1200);
 
         simulation.Submit(ShipOrders.Burn(500, atGameTimeSec: 600));
 
-        // Бюджет мал: сразу после приказа хвост отрастает лишь немного, не пересекая
-        // даже момент прожига, — но префикс не переинтегрируется и остаётся в прогнозе.
+        // Приказ срезает хвост от точки изменения (тикет 19), но линия — баллистика без
+        // маршевого двигателя (тикет 58): прожиг в неё не входит, поэтому достроенный хвост
+        // обязан совпасть с чистой берегущей баллистикой.
         var stale = simulation.PredictShip(ShipOrders.Player, 1200, stepBudget: 5);
+        var grown = stale;
+        while (grown.Stop == PredictionStop.StepBudget)
+        {
+            grown = simulation.PredictShip(ShipOrders.Player, 1200, stepBudget: 100);
+        }
 
-        Assert.True(stale.ComputedUntilGameTimeSec < 600, "Хвост после приказа не срезался до точки изменения.");
-        Assert.Equal(PredictionStop.StepBudget, stale.Stop);
-        Assert.True(stale.Nodes.Count > 5, "Префикс прогноза потерян: кэш пересобирается с нуля.");
+        Assert.Equal(PredictionStop.ReachedHorizon, grown.Stop);
+        Assert.Equal(1200, grown.ComputedUntilGameTimeSec, 6);
 
         // Префикс (до 300 с, заведомо до точки изменения) сохранён узел в узел: состояния
         // совпадают с прогнозом до приказа, переинтегрирования нет. Maneuver не сравнивается:
-        // якорный узел заменён показанным состоянием, которое уже несёт запланированный
-        // маневр; массивы в ShipState сравниваются по полям, не по ссылке.
-        foreach (var node in stale.Nodes.Where(node => node.GameTimeSec <= 300).ToList())
+        // якорный узел заменён показанным состоянием, которое несёт запланированный маневр.
+        foreach (var node in grown.Nodes.Where(node => node.GameTimeSec <= 300).ToList())
         {
             var kept = Assert.Single(
                 before.Nodes,
@@ -411,18 +464,11 @@ public sealed class ShipPredictionTests
                 $"Prefix state diverges at t = {node.GameTimeSec:0.###} с.");
         }
 
-        // Достроенный хвост физически совпадает с честным пересчётом от показанного состояния.
+        // Хвост физически совпадает с честным пересчётом: тот же берег, топливо не тратится.
         var expected = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
         expected.Submit(ShipOrders.Burn(500, atGameTimeSec: 600));
         var rebuilt = expected.PredictShip(ShipOrders.Player, 1200);
 
-        var grown = simulation.PredictShip(ShipOrders.Player, 1200);
-        Assert.Equal(PredictionStop.ReachedHorizon, grown.Stop);
-        Assert.Equal(1200, grown.ComputedUntilGameTimeSec, 6);
-
-        // Сетки хвостов не обязаны совпадать узел за узлом: сохранённый префикс держит старую
-        // сетку до начала разворота, а пересчёт стартует от якоря. Сверяется край прогноза:
-        // расхождение больше ошибки интегратора означало бы потерю прожига в хвосте.
         var grownEnd = grown.Nodes[^1].State;
         var rebuiltEnd = rebuilt.Nodes[^1].State;
         Assert.Equal(rebuilt.Nodes[^1].GameTimeSec, grown.Nodes[^1].GameTimeSec, 6);
@@ -436,9 +482,7 @@ public sealed class ShipPredictionTests
             $"Скорость конца прогноза разошлась с пересчётом на {errorV:0.####} м/с при допуске 0,1 м/с.");
         var grownPropellantKg = grownEnd.Tanks.Sum(tank => tank.FillKg);
         var rebuiltPropellantKg = rebuiltEnd.Tanks.Sum(tank => tank.FillKg);
-        Assert.True(
-            Math.Abs(grownPropellantKg - rebuiltPropellantKg) <= 1,
-            $"Расход топлива в хвосте разошёлся с пересчётом на {Math.Abs(grownPropellantKg - rebuiltPropellantKg):0.####} кг.");
+        Assert.Equal(grownPropellantKg, rebuiltPropellantKg, 0);
     }
 
     [Fact]
@@ -519,7 +563,10 @@ public sealed class ShipPredictionTests
         expected.Submit(ShipOrders.Burn(500, atGameTimeSec: 3000));
         var rebuilt = expected.PredictShip(ShipOrders.Player, 4200);
 
-        Assert.Equal(rebuilt.Nodes.Count, grown.Nodes.Count);
+        // Сетки хвостов не обязаны совпадать узел за узлом: сохранённый префикс держит сетку,
+        // зажатую прежним горизонтом (последний шаг срезан ровно в 1200 с), а пересчёт от якоря
+        // идёт естественными шагами — на стыке сетка сдвигается. Сверяется край прогноза:
+        // расхождение больше ошибки интегратора означало бы потерю берега в хвосте.
         var grownEnd = grown.Nodes[^1].State;
         var rebuiltEnd = rebuilt.Nodes[^1].State;
         Assert.Equal(rebuilt.Nodes[^1].GameTimeSec, grown.Nodes[^1].GameTimeSec, 6);
