@@ -204,6 +204,66 @@ public sealed class OrderTests
     }
 
     [Fact]
+    public void Refuel_restores_fuel_and_delta_v_after_a_burn()
+    {
+        var simulation = Simulation.Create(KorvetWorld, SandboxScenario.Seed);
+        var initial = Assert.Single(simulation.Snapshot().Ships);
+
+        simulation.Submit(ShipOrders.Burn(100));
+        // Сначала разворот корпуса (тяга нулевая), потом прожиг: отводим час с запасом.
+        for (var step = 0; step < 6; step++)
+        {
+            simulation.AdvanceTo(simulation.GameTimeSec + 600);
+        }
+
+        var afterBurn = Assert.Single(simulation.Snapshot().Ships);
+        Assert.Equal(0, afterBurn.Performance.CurrentThrustN, 3);
+        Assert.Equal(ManeuverPhase.Completed, afterBurn.State.Maneuver!.Phase);
+        Assert.True(
+            afterBurn.Performance.MainPropellantKg < initial.Performance.MainPropellantKg,
+            $"fuel after burn: {afterBurn.Performance.MainPropellantKg} vs {initial.Performance.MainPropellantKg}, thrust={afterBurn.Performance.CurrentThrustN}, maneuver={afterBurn.State.Maneuver != null}");
+        Assert.True(afterBurn.Performance.DeltaVWithoutJettisonMS < initial.Performance.DeltaVWithoutJettisonMS);
+
+        simulation.DrainEvents();
+        simulation.Submit(ShipOrders.Refuel());
+        var pending = Assert.Single(simulation.Snapshot().PendingOrders);
+        Assert.Equal(OrderKind.Refuel, pending.Kind);
+        var result = simulation.AdvanceTo(pending.DueGameTimeSec + 1);
+
+        Assert.Equal(AdvanceStop.Order, result.Reason);
+        Assert.Equal(pending.DueGameTimeSec, result.ReachedGameTimeSec, 6);
+
+        var refueled = Assert.Single(simulation.Snapshot().Ships);
+        Assert.Equal(initial.Performance.MainPropellantKg, refueled.Performance.MainPropellantKg, 3);
+        Assert.Equal(initial.Performance.DeltaVWithoutJettisonMS, refueled.Performance.DeltaVWithoutJettisonMS, 2);
+
+        var applied = Assert.Single(simulation.DrainEvents(), item => item.Kind == SimEventKind.OrderApplied);
+        Assert.Equal(OrderKind.Refuel, applied.OrderKind);
+        Assert.Contains("Баки пополнены", applied.Message ?? string.Empty, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Refuel_with_an_extra_argument_is_rejected()
+    {
+        var simulation = Simulation.Create(KorvetWorld, SandboxScenario.Seed);
+        var hashBefore = simulation.Snapshot().StateHash;
+        simulation.DrainEvents();
+
+        simulation.Submit(new Order
+        {
+            Kind = OrderKind.Refuel,
+            Side = ShipOrders.Player,
+            Arguments = new JsonObject { ["fuel"] = 1 },
+        });
+
+        var simEvent = Assert.Single(simulation.DrainEvents());
+        Assert.Equal(SimEventKind.OrderRejected, simEvent.Kind);
+        Assert.Contains("fuel", simEvent.Message ?? string.Empty, StringComparison.Ordinal);
+        Assert.Equal(hashBefore, simulation.Snapshot().StateHash);
+        Assert.Empty(simulation.Snapshot().PendingOrders);
+    }
+
+    [Fact]
     public void Unsupported_order_kind_on_a_ship_is_rejected()
     {
         var simulation = Simulation.Create(KorvetWorld, SandboxScenario.Seed);

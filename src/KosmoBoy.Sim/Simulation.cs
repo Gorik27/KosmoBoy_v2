@@ -1087,6 +1087,30 @@ public sealed class Simulation
                     $"Δv изменилась с {deltaVBeforeMS:0.###} до {deltaVAfterMS:0.###} м/с, момент инерции пересчитан.");
                 break;
 
+            case RefuelCommand:
+                var refuelBeforeMS = model.DeltaVMS(state, jettisonEmpty: false);
+                var refueledTanks = state.Tanks.ToArray();
+                for (var tankIndex = 0; tankIndex < refueledTanks.Length; tankIndex++)
+                {
+                    if (!refueledTanks[tankIndex].Jettisoned)
+                    {
+                        refueledTanks[tankIndex] = new TankState(model.TankAt(tankIndex).InitialFillKg, Jettisoned: false);
+                    }
+                }
+
+                var refueledState = state with { Tanks = refueledTanks };
+                var refuelAfterMS = model.DeltaVMS(refueledState, jettisonEmpty: false);
+                _stepBoundaryShipStates[shipIndex] = refueledState;
+
+                // Масса изменилась: будущая траектория считается заново от границы.
+                InvalidateShipForecast(shipIndex, _stepBoundaryTimeSec, refueledState, null);
+                Emit(
+                    SimEventKind.OrderApplied,
+                    order.Side,
+                    order.Kind,
+                    $"Баки пополнены: Δv изменилась с {refuelBeforeMS:0.###} до {refuelAfterMS:0.###} м/с.");
+                break;
+
             case TankOrderCommand tankOrder:
                 _stepBoundaryShipStates[shipIndex] = state with { TankOrder = tankOrder.Tanks };
 

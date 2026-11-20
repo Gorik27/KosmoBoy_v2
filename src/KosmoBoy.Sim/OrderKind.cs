@@ -19,4 +19,5 @@ public enum OrderKind
     SetTarget,
     Alarm,
     CancelAlarm,
+    Refuel,
 }

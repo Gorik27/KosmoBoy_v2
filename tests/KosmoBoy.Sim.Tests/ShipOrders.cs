@@ -78,6 +78,15 @@ internal static class ShipOrders
             AtGameTimeSec = atGameTimeSec,
         };
 
+    /// <summary>Отладочный приказ refuel: пополнить несброшенные баки.</summary>
+    public static Order Refuel(double? atGameTimeSec = null, SideId? side = null) =>
+        new()
+        {
+            Kind = OrderKind.Refuel,
+            Side = side ?? Player,
+            AtGameTimeSec = atGameTimeSec,
+        };
+
     public static Order Jettison(int tankIndex, double? atGameTimeSec = null) =>
         new()
         {

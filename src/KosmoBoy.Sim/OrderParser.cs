@@ -23,6 +23,9 @@ internal sealed record EcmCommand(EcmMode Mode) : ShipCommand;
 
 internal sealed record DecoysCommand : ShipCommand;
 
+/// <summary>Отладочный чит: пополнить несброшенные баки до начальной заправки.</summary>
+internal sealed record RefuelCommand : ShipCommand;
+
 /// <summary>
 /// Разбор аргументов приказа. Приказ — данные, поэтому ошибка в имени или типе аргумента
 /// отклоняет его с понятным сообщением, а не молча даёт значение по умолчанию.
@@ -36,6 +39,7 @@ internal static class OrderParser
     private static readonly string[] SensorsKeys = ["radar"];
     private static readonly string[] EcmKeys = ["mode"];
     private static readonly string[] DecoysKeys = [];
+    private static readonly string[] RefuelKeys = [];
 
     public static bool TryParse(Order order, ShipModel model, ShipState state, out ShipCommand command, out string error)
     {
@@ -70,6 +74,9 @@ internal static class OrderParser
 
                 case OrderKind.Decoys:
                     return TryParseDecoys(order.Arguments, model, state, out command, out error);
+
+                case OrderKind.Refuel:
+                    return TryParseRefuel(order.Arguments, out command, out error);
 
                 default:
                     error = $"Приказ «{DataNames.Of(order.Kind)}» не поддерживается на этом этапе.";
@@ -365,6 +372,21 @@ internal static class OrderParser
         }
 
         command = new DecoysCommand();
+        return true;
+    }
+
+    /// <summary>Отладочный приказ refuel: без аргументов, лишние отклоняются как у прочих приказов.</summary>
+    private static bool TryParseRefuel(JsonObject? arguments, out ShipCommand command, out string error)
+    {
+        command = null!;
+        error = string.Empty;
+
+        if (!EnsureOnly(arguments, RefuelKeys, out error))
+        {
+            return false;
+        }
+
+        command = new RefuelCommand();
         return true;
     }
 
