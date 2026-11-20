@@ -18,4 +18,22 @@ public class KeymapDefaultsTests
         Assert.Equal(Key.F3, keymap.Keys["debug.refuel"]);
         Assert.Equal("debug.refuel", keymap.ActionFor(Key.F3));
     }
+
+    [Fact]
+    public void Manual_control_and_moved_defaults_match_the_ticket_48_layout()
+    {
+        var keymap = KosmoBoyApp::KosmoBoy.App.Keymap.Default;
+        Assert.Equal(Key.A, keymap.Keys["rotate.left"]);
+        Assert.Equal(Key.D, keymap.Keys["rotate.right"]);
+        Assert.Equal(Key.W, keymap.Keys["throttle.up"]);
+        Assert.Equal(Key.S, keymap.Keys["throttle.down"]);
+        Assert.Equal(Key.Space, keymap.Keys["engine.toggle"]);
+        Assert.Equal("rotate.left", keymap.ActionFor(Key.A));
+        Assert.Equal("rotate.right", keymap.ActionFor(Key.D));
+
+        // Переезд с освобождённых клавиш: Пробел теперь пуск двигателя,
+        // базовая скорость — Backspace, сближение — X (спека §12).
+        Assert.Equal(Key.Back, keymap.Keys["time.base"]); // Backspace в Avalonia — Key.Back
+        Assert.Equal(Key.X, keymap.Keys["approach.toggle"]);
+    }
 }

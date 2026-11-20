@@ -20,4 +20,7 @@ public enum OrderKind
     Alarm,
     CancelAlarm,
     Refuel,
+    Rotate,
+    SetThrottle,
+    EngineToggle,
 }

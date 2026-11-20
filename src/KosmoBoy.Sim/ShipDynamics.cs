@@ -45,7 +45,8 @@ internal static class ShipDynamics
         double stepSec,
         GravityField field,
         double attitudeQuantumSec,
-        double minimumStepSec)
+        double minimumStepSec,
+        double manualThrottleRatePerSec)
     {
         if (!(stepSec > 0))
         {
@@ -57,8 +58,14 @@ internal static class ShipDynamics
         var angularVelocity = state.AngularVelocityRadPerSec;
         var events = new List<ShipStepEvent>();
         var resourceExhausted = false;
+        var manual = state.Manual;
 
-        if (state.Maneuver is { Phase: ManeuverPhase.Turning } maneuver)
+        // Ручной поворот имеет приоритет над доворотом автопилота: пока клавиша зажата или
+        // идёт автогашение, автопилот не борется с игроком за корпус (тикет 48). Заказанный
+        // прожиг это не отменяет: он стартует, как только нос окажется наведён — хоть вручную.
+        var manualAttitudeActive = manual is { } m && (m.TorqueCommand != 0 || m.Damping);
+
+        if (state.Maneuver is { Phase: ManeuverPhase.Turning } maneuver && !manualAttitudeActive)
         {
             var (newAngle, newAngularVelocity, completed, exhausted, completedAtSec) = IntegrateAttitude(
                 state,
@@ -92,11 +99,50 @@ internal static class ShipDynamics
             }
         }
 
+        if (manualAttitudeActive && manual is { } manualAttitude)
+        {
+            var (manualAngle, manualAngularVelocity, manualAfter, exhausted) = IntegrateManualAttitude(
+                state,
+                model,
+                manualAttitude,
+                startTimeSec,
+                stepSec,
+                angle,
+                angularVelocity,
+                tanks,
+                attitudeQuantumSec);
+
+            angle = manualAngle;
+            angularVelocity = manualAngularVelocity;
+            manual = manualAfter;
+
+            if (exhausted)
+            {
+                resourceExhausted = true;
+                events.Add(new ShipStepEvent(
+                    startTimeSec + stepSec,
+                    ShipStepEventKind.ResourceExhausted,
+                    "RCS-топливо кончилось: ручной поворот и автогашение прекратились."));
+            }
+        }
+
+        // Плавный дроссель: текущая доля тяги движется к цели со скоростью из конфига,
+        // весь диапазон 0…1 — за 1/rate секунд (спека §7: 2 секунды при 0.5 1/с).
+        if (manual is { Throttle: var throttle, ThrottleTarget: var target } && throttle != target)
+        {
+            var delta = manualThrottleRatePerSec * stepSec;
+            manual = manual with
+            {
+                Throttle = target > throttle ? Math.Min(target, throttle + delta) : Math.Max(target, throttle - delta),
+            };
+        }
+
         var current = state with
         {
             Tanks = tanks,
             AngleRad = angle,
             AngularVelocityRadPerSec = angularVelocity,
+            Manual = manual,
             Maneuver = resourceExhausted && state.Maneuver is { } exhaustedManeuver
                 ? exhaustedManeuver with { Phase = ManeuverPhase.Completed }
                 : state.Maneuver,
@@ -117,12 +163,217 @@ internal static class ShipDynamics
                 resourceExhausted);
         }
 
+        if (current.Manual is { EngineOn: true, Throttle: > 0 } manualBurn)
+        {
+            return StepManualBurn(
+                current,
+                manualBurn,
+                model,
+                startTimeSec,
+                stepSec,
+                field,
+                eventList,
+                resourceExhausted);
+        }
+
         var motion = OrbitPropagator.Step(state.Motion, startTimeSec, stepSec, field);
 
         return new ShipStepResult(
             current with { Motion = motion },
             eventList,
             resourceExhausted);
+    }
+
+    /// <summary>
+    /// Активно ли ручное управление: зажат поворот, идёт автогашение, дроссель движется к цели
+    /// или горит ручной двигатель. По этому признаку шаг дробится до кванта автопилота,
+    /// а потолок ускорения времени опускается до ×1.
+    /// </summary>
+    public static bool IsManualActive(ShipState state, ShipModel model) =>
+        state.Manual is { } manual
+        && (manual.TorqueCommand != 0
+            || manual.Damping
+            || Math.Abs(manual.Throttle - manual.ThrottleTarget) > 1e-12
+            || (manual.EngineOn
+                && manual.Throttle > 0
+                && state.Maneuver is not { Phase: ManeuverPhase.Burning }
+                && model.MainPropellantKg(state) > 0));
+
+    /// <summary>
+    /// Ограничить шаг квантом автопилота, если корабль под ручным управлением: реле поворота
+    /// и движение дросселя не должны проскакивать между границами больших шагов. Единое
+    /// правило для фактического прогона и прогноза (тикет 48).
+    /// </summary>
+    public static double ApplyManualStepQuantum(ShipState state, ShipModel model, double stepSec, double attitudeQuantumSec) =>
+        IsManualActive(state, model) ? Math.Min(stepSec, attitudeQuantumSec) : stepSec;
+
+    /// <summary>
+    /// Ручной поворот: полный момент RCS со знаком, пока клавиша зажата; автогашение —
+    /// релейное торможение до <c>ω = 0</c> после отпускания, после чего признак сбрасывается
+    /// и RCS-топливо перестаёт тратиться. Инерция за игроком не сохраняется: отпустил — гасится.
+    /// </summary>
+    private static (double Angle, double AngularVelocity, ShipManualControl Manual, bool Exhausted)
+        IntegrateManualAttitude(
+            ShipState state,
+            ShipModel model,
+            ShipManualControl manual,
+            double startTimeSec,
+            double stepSec,
+            double angle,
+            double angularVelocity,
+            TankState[] tanks,
+            double attitudeQuantumSec)
+    {
+        var remainingSec = stepSec;
+        var elapsedSec = 0.0;
+
+        while (remainingSec > 0)
+        {
+            var chunkSec = Math.Min(remainingSec, attitudeQuantumSec);
+            var current = state with
+            {
+                Tanks = tanks,
+                AngleRad = angle,
+                AngularVelocityRadPerSec = angularVelocity,
+            };
+
+            if (!(model.RcsPropellantKg(current) > 0))
+            {
+                return (angle, angularVelocity, manual with { TorqueCommand = 0, Damping = false }, true);
+            }
+
+            var inertiaKgM2 = model.MomentOfInertiaKgM2(current);
+            var alphaMaxRadPerS2 = model.RcsTorqueNm / inertiaKgM2;
+            double torqueNm;
+
+            if (manual.Damping)
+            {
+                // Релейное торможение: полный момент против вращения; в последнем подшаге
+                // скорость гасится точно до нуля, чтобы реле не «дрожало» вокруг нуля.
+                torqueNm = angularVelocity switch
+                {
+                    > 0 => -model.RcsTorqueNm,
+                    < 0 => model.RcsTorqueNm,
+                    _ => 0,
+                };
+
+                if (Math.Abs(angularVelocity) <= alphaMaxRadPerS2 * chunkSec)
+                {
+                    torqueNm = -inertiaKgM2 * angularVelocity / chunkSec;
+                }
+            }
+            else
+            {
+                torqueNm = Math.Sign(manual.TorqueCommand) * model.RcsTorqueNm;
+            }
+
+            var torqueDurationSec = chunkSec;
+
+            if (torqueNm != 0)
+            {
+                var requestedKg = model.RcsMassFlowKgPerSec(torqueNm) * chunkSec;
+                var consumedKg = model.ConsumeRcsPropellant(current, requestedKg, tanks);
+                if (requestedKg > 0 && consumedKg < requestedKg)
+                {
+                    torqueDurationSec = chunkSec * (consumedKg / requestedKg);
+                }
+
+                var alpha = torqueNm / inertiaKgM2;
+                angle += (angularVelocity * torqueDurationSec)
+                         + (0.5 * alpha * torqueDurationSec * torqueDurationSec);
+                angularVelocity += alpha * torqueDurationSec;
+
+                if (torqueDurationSec < chunkSec)
+                {
+                    angle += angularVelocity * (chunkSec - torqueDurationSec);
+                    return (angle, angularVelocity, manual with { TorqueCommand = 0, Damping = false }, true);
+                }
+            }
+            else
+            {
+                angle += angularVelocity * chunkSec;
+            }
+
+            elapsedSec += chunkSec;
+            remainingSec -= chunkSec;
+
+            if (manual.Damping && Math.Abs(angularVelocity) <= AngularVelocityDeadZoneRadPerSec)
+            {
+                angularVelocity = 0;
+                manual = manual with { Damping = false };
+                break;
+            }
+        }
+
+        return (angle, angularVelocity, manual, false);
+    }
+
+    /// <summary>
+    /// Ручной прожиг: тяга <c>F = throttle·Σthrust</c> по оси корпуса без отсечки по Δv —
+    /// двигатель горит до пуска/остановки (Space) или до пустого бака. Автопилотный прожиг
+    /// приоритетен и в эту ветку не попадает.
+    /// </summary>
+    private static ShipStepResult StepManualBurn(
+        ShipState state,
+        ShipManualControl manual,
+        ShipModel model,
+        double startTimeSec,
+        double stepSec,
+        GravityField field,
+        IReadOnlyList<ShipStepEvent> attitudeEvents,
+        bool resourceExhausted)
+    {
+        var tanks = state.Tanks.ToArray();
+        var throttle = Math.Clamp(manual.Throttle, 0, 1);
+        var thrustN = model.ThrustN(throttle);
+        var massFlowKgPerSec = model.MainMassFlowKgPerSecAt(throttle);
+        var massBeforeKg = model.WetMassKg(state);
+        var fuelKg = model.MainPropellantKg(state);
+        var timeToFuelSec = massFlowKgPerSec > 0 ? fuelKg / massFlowKgPerSec : 0;
+        var burnDurationSec = Math.Min(stepSec, timeToFuelSec);
+        if (!(burnDurationSec > 0))
+        {
+            burnDurationSec = 0;
+        }
+
+        var segment = new ThrustSegment(
+            state.AngleRad,
+            state.AngularVelocityRadPerSec,
+            thrustN,
+            massBeforeKg,
+            massFlowKgPerSec,
+            burnDurationSec);
+
+        var position = state.Motion.PositionM;
+        var velocity = state.Motion.VelocityMS;
+        SymplecticIntegrator.Step(ref position, ref velocity, startTimeSec, stepSec, field, segment);
+
+        var requestedKg = massFlowKgPerSec * burnDurationSec;
+        var consumedKg = model.ConsumeMainPropellant(state, requestedKg, tanks);
+
+        var events = new List<ShipStepEvent>(attitudeEvents);
+        var exhausted = resourceExhausted;
+        var engineOn = manual.EngineOn;
+
+        if (model.MainPropellantKg(state with { Tanks = tanks }) <= 0)
+        {
+            engineOn = false;
+            exhausted = true;
+            events.Add(new ShipStepEvent(
+                startTimeSec + burnDurationSec,
+                ShipStepEventKind.ResourceExhausted,
+                "Маршевое топливо кончилось: ручной двигатель заглох."));
+        }
+
+        return new ShipStepResult(
+            state with
+            {
+                Motion = new ProbeState(position, velocity),
+                Tanks = tanks,
+                Manual = manual with { EngineOn = engineOn },
+            },
+            events,
+            exhausted);
     }
 
     /// <summary>Доворот корпуса с разгоном, торможением и мёртвой зоной; расход RCS-топлива.</summary>

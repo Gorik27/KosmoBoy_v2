@@ -88,6 +88,33 @@ public sealed record ShipManeuver
 }
 
 /// <summary>
+/// Ручное управление кораблём (тикет 48): момент RCS под зажатой клавишей поворота,
+/// автогашение после отпускания, плавный дроссель и маршевый двигатель. Ручные действия
+/// идут тем же командным слоем, что и автопилот: приказы <c>rotate</c>, <c>set_throttle</c>
+/// и <c>engine_toggle</c> меняют эти поля на границе шага.
+/// </summary>
+public sealed record ShipManualControl
+{
+    /// <summary>Знак момента RCS, пока клавиша поворота зажата: −1, 0 или +1.</summary>
+    public int TorqueCommand { get; init; }
+
+    /// <summary>
+    /// Автогашение после отпускания клавиши: релейное торможение полным моментом до
+    /// <c>ω = 0</c>, после чего признак сбрасывается и RCS-топливо больше не тратится.
+    /// </summary>
+    public bool Damping { get; init; }
+
+    /// <summary>Текущий дроссель — доля полной тяги двигателя, 0…1.</summary>
+    public double Throttle { get; init; }
+
+    /// <summary>Цель дросселя: текущий дроссель плавно движется к ней (скорость — конфиг).</summary>
+    public double ThrottleTarget { get; init; }
+
+    /// <summary>Маршевый двигатель пущен: тяга <c>F = throttle·Σthrust</c> по оси корпуса.</summary>
+    public bool EngineOn { get; init; }
+}
+
+/// <summary>
 /// Состояние корабля стороны — часть состояния мира: движение, ориентация, запасы и маневр.
 /// Масса, Δv и момент инерции не хранятся, а считаются из загрузки и запасов, поэтому не могут
 /// разойтись с ними.
@@ -117,4 +144,10 @@ public sealed record ShipState
     public required int DecoyCount { get; init; }
 
     public ShipManeuver? Maneuver { get; init; }
+
+    /// <summary>
+    /// Ручное управление; null — им не пользовались. Поле необязательное: старые сохранения
+    /// открываются без миграции (тикет 48).
+    /// </summary>
+    public ShipManualControl? Manual { get; init; }
 }

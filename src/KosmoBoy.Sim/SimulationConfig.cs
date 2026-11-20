@@ -85,6 +85,12 @@ public sealed record SimulationConfig
     public double AttitudeQuantumSec { get; init; } = 0.1;
 
     /// <summary>
+    /// Скорость ручного дросселя, доля полной тяги в секунду: 0.5 — весь диапазон 0…1
+    /// проходится клавишами W/S за 2 секунды (спека §7, тикет 48).
+    /// </summary>
+    public double ManualThrottleRatePerSec { get; init; } = 0.5;
+
+    /// <summary>
     /// Квант сенсоров в ближнем бою, с; на дистанции он растёт до <c>R/(10c)</c> (тикет 05).
     /// Пока есть на что смотреть, шаг мира не больше этого кванта.
     /// </summary>
@@ -227,6 +233,14 @@ public sealed record SimulationConfig
                 nameof(AttitudeQuantumSec),
                 AttitudeQuantumSec,
                 "Квант автопилота (AttitudeQuantumSec) должен быть положительным конечным числом.");
+        }
+
+        if (!double.IsFinite(ManualThrottleRatePerSec) || ManualThrottleRatePerSec <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(ManualThrottleRatePerSec),
+                ManualThrottleRatePerSec,
+                "Скорость ручного дросселя (ManualThrottleRatePerSec) должна быть положительным конечным числом.");
         }
 
         if (!double.IsFinite(WarpCeilingTransit) || WarpCeilingTransit < 1)

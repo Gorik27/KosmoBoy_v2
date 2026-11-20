@@ -181,11 +181,23 @@ internal static class StateHash
                 tank_order = state.TankOrder.ToArray(),
                 ammo_count = state.AmmoCount,
                 maneuver = Canonical(state.Maneuver),
+                manual = Canonical(state.Manual),
             };
         }
 
         return result;
     }
+
+    private static object? Canonical(ShipManualControl? manual) => manual is { } value
+        ? new
+        {
+            torque_command = value.TorqueCommand,
+            damping = value.Damping,
+            throttle = value.Throttle,
+            throttle_target = value.ThrottleTarget,
+            engine_on = value.EngineOn,
+        }
+        : null;
 
     private static object? Canonical(ShipManeuver? maneuver) => maneuver is { } value
         ? new

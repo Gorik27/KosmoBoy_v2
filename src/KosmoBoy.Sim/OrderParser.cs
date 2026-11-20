@@ -27,6 +27,26 @@ internal sealed record DecoysCommand : ShipCommand;
 internal sealed record RefuelCommand : ShipCommand;
 
 /// <summary>
+/// Ручной поворот: знак полного момента RCS, пока клавиша зажата; 0 — клавиша отпущена,
+/// начинается автогашение угловой скорости (тикет 48).
+/// </summary>
+internal sealed record RotateCommand(int Torque) : ShipCommand;
+
+/// <summary>Направление плавного дросселя: к полной тяге, к нулю или удерживать текущую.</summary>
+internal enum ManualThrottleDirection
+{
+    Up,
+    Down,
+    Hold,
+}
+
+/// <summary>Ручной дроссель: цель, к которой текущий дроссель движется со скоростью из конфига.</summary>
+internal sealed record SetThrottleCommand(ManualThrottleDirection Direction) : ShipCommand;
+
+/// <summary>Ручной пуск или остановка маршевого двигателя на текущем дросселе.</summary>
+internal sealed record EngineToggleCommand : ShipCommand;
+
+/// <summary>
 /// Разбор аргументов приказа. Приказ — данные, поэтому ошибка в имени или типе аргумента
 /// отклоняет его с понятным сообщением, а не молча даёт значение по умолчанию.
 /// </summary>
@@ -40,6 +60,9 @@ internal static class OrderParser
     private static readonly string[] EcmKeys = ["mode"];
     private static readonly string[] DecoysKeys = [];
     private static readonly string[] RefuelKeys = [];
+    private static readonly string[] RotateKeys = ["torque"];
+    private static readonly string[] SetThrottleKeys = ["direction"];
+    private static readonly string[] EngineToggleKeys = [];
 
     public static bool TryParse(Order order, ShipModel model, ShipState state, out ShipCommand command, out string error)
     {
@@ -77,6 +100,15 @@ internal static class OrderParser
 
                 case OrderKind.Refuel:
                     return TryParseRefuel(order.Arguments, out command, out error);
+
+                case OrderKind.Rotate:
+                    return TryParseRotate(order.Arguments, out command, out error);
+
+                case OrderKind.SetThrottle:
+                    return TryParseSetThrottle(order.Arguments, out command, out error);
+
+                case OrderKind.EngineToggle:
+                    return TryParseEngineToggle(order.Arguments, out command, out error);
 
                 default:
                     error = $"Приказ «{DataNames.Of(order.Kind)}» не поддерживается на этом этапе.";
@@ -387,6 +419,87 @@ internal static class OrderParser
         }
 
         command = new RefuelCommand();
+        return true;
+    }
+
+    /// <summary>
+    /// Приказ ручного поворота: torque — знак полного момента RCS, −1, 0 или +1.
+    /// Ноль означает «клавиша отпущена»: начинается автогашение угловой скорости.
+    /// </summary>
+    private static bool TryParseRotate(JsonObject? arguments, out ShipCommand command, out string error)
+    {
+        command = null!;
+        error = string.Empty;
+
+        if (!EnsureOnly(arguments, RotateKeys, out error))
+        {
+            return false;
+        }
+
+        if (!TryInt(arguments, "torque", out var torque, out error))
+        {
+            return false;
+        }
+
+        if (torque is < -1 or > 1)
+        {
+            error = "Аргумент torque должен быть −1, 0 или 1: знак полного момента RCS.";
+            return false;
+        }
+
+        command = new RotateCommand(torque);
+        return true;
+    }
+
+    /// <summary>
+    /// Приказ ручного дросселя: direction — up (к полной тяге), down (к нулю)
+    /// или hold (держать текущую). Сам дроссель движется к цели плавно, скоростью из конфига.
+    /// </summary>
+    private static bool TryParseSetThrottle(JsonObject? arguments, out ShipCommand command, out string error)
+    {
+        command = null!;
+        error = string.Empty;
+
+        if (!EnsureOnly(arguments, SetThrottleKeys, out error))
+        {
+            return false;
+        }
+
+        if (arguments?["direction"] is not JsonValue value || !value.TryGetValue<string>(out var direction))
+        {
+            error = "Не задано направление дросселя (direction): нужен up, down или hold.";
+            return false;
+        }
+
+        command = direction switch
+        {
+            "up" => new SetThrottleCommand(ManualThrottleDirection.Up),
+            "down" => new SetThrottleCommand(ManualThrottleDirection.Down),
+            "hold" => new SetThrottleCommand(ManualThrottleDirection.Hold),
+            _ => null!,
+        };
+
+        if (command is null)
+        {
+            error = $"Неизвестное направление дросселя «{direction}»: поддерживаются up, down и hold.";
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>Приказ пуска/остановки двигателя: без аргументов, лишние отклоняются как у прочих.</summary>
+    private static bool TryParseEngineToggle(JsonObject? arguments, out ShipCommand command, out string error)
+    {
+        command = null!;
+        error = string.Empty;
+
+        if (!EnsureOnly(arguments, EngineToggleKeys, out error))
+        {
+            return false;
+        }
+
+        command = new EngineToggleCommand();
         return true;
     }
 

@@ -447,6 +447,39 @@ internal sealed partial class GameView : Control
         }
     }
 
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        base.OnKeyUp(e);
+        if (!_manualKeysDown.Remove(e.Key))
+        {
+            return;
+        }
+
+        // Отпускание клавиши ручного управления: rotate сбрасывает момент в автогашение,
+        // дроссель замирает на текущей доле (hold) — реализация тикета 48.
+        var released = true;
+        switch (_keys.ActionFor(e.Key))
+        {
+            case "rotate.left" when _manualRotateTorque == -1:
+            case "rotate.right" when _manualRotateTorque == 1:
+                _manualRotateTorque = 0;
+                SubmitManualOrder(OrderKind.Rotate, new JsonObject { ["torque"] = 0 });
+                break;
+            case "throttle.up" or "throttle.down" when _manualThrottleHeld:
+                _manualThrottleHeld = false;
+                SubmitManualOrder(OrderKind.SetThrottle, new JsonObject { ["direction"] = "hold" });
+                break;
+            default:
+                released = false;
+                break;
+        }
+
+        if (released)
+        {
+            InvalidateVisual();
+        }
+    }
+
     private void LoadWorld()
     {
         if (_scenarioPath is null)
@@ -1543,6 +1576,57 @@ internal sealed partial class GameView : Control
         _bannerUntil = RealTimeSec + 5;
     }
 
+    /// <summary>Зажатые клавиши ручного управления: подавляют автоповтор KeyDown и ждут KeyUp.</summary>
+    private readonly HashSet<Key> _manualKeysDown = [];
+    private int _manualRotateTorque;
+    private bool _manualThrottleHeld;
+
+    /// <summary>
+    /// Ручное управление (тикет 48): приказы rotate, set_throttle и engine_toggle идут тем же
+    /// командным слоем фасада, что и автопилотные, — попадают в лог прогона и воспроизводятся.
+    /// Подача ручного приказа сбрасывает ускорение времени к базовой скорости (спека §7).
+    /// </summary>
+    private void SubmitManualOrder(OrderKind kind, JsonObject arguments, string? banner = null)
+    {
+        if (_simulation is null || _snapshot is null)
+        {
+            return;
+        }
+
+        if (_snapshot.Ended)
+        {
+            _banner = "Бой окончен: приказ не принят.";
+            _bannerUntil = RealTimeSec + 5;
+            return;
+        }
+
+        if (_observation?.OwnShip is null)
+        {
+            _banner = "В сценарии нет своего корабля: ручное управление некому передавать.";
+            _bannerUntil = RealTimeSec + 5;
+            return;
+        }
+
+        _simulation.Submit(new Order
+        {
+            Kind = kind,
+            Side = _playerSide,
+            Arguments = arguments,
+        });
+
+        // Ручное управление работает при базовой скорости: сначала сам сброс,
+        // затем приказ, чтобы фасад зафиксировал мир уже при ×1.
+        _time.RunAtBaseSpeed();
+        DrainEvents();
+        RefreshState();
+
+        if (banner is not null)
+        {
+            _banner = banner;
+            _bannerUntil = RealTimeSec + 3;
+        }
+    }
+
     private void AdjustBurn(double direction)
     {
         var step = _burnDeltaVMS switch
@@ -1649,6 +1733,37 @@ internal sealed partial class GameView : Control
                     ? "Параметры сближения показаны в панели «Навигация»."
                     : "Параметры сближения скрыты.";
                 _bannerUntil = RealTimeSec + 3;
+                break;
+            case "rotate.left":
+            case "rotate.right":
+                if (_manualKeysDown.Add(key))
+                {
+                    _manualRotateTorque = action == "rotate.right" ? 1 : -1;
+                    SubmitManualOrder(OrderKind.Rotate, new JsonObject { ["torque"] = _manualRotateTorque });
+                }
+
+                break;
+            case "throttle.up":
+            case "throttle.down":
+                if (_manualKeysDown.Add(key))
+                {
+                    _manualThrottleHeld = true;
+                    SubmitManualOrder(
+                        OrderKind.SetThrottle,
+                        new JsonObject { ["direction"] = action == "throttle.up" ? "up" : "down" });
+                }
+
+                break;
+            case "engine.toggle":
+                if (_manualKeysDown.Add(key))
+                {
+                    var engineWasOn = OwnShip?.State.Manual is { EngineOn: true };
+                    SubmitManualOrder(
+                        OrderKind.EngineToggle,
+                        new JsonObject(),
+                        engineWasOn ? "Маршевый двигатель остановлен (Space)." : "Маршевый двигатель пущен (Space).");
+                }
+
                 break;
             case "debug.eye":
                 ToggleTruthEye();
@@ -2358,10 +2473,11 @@ internal sealed partial class GameView : Control
             "R — инерциальный вид, V — ориентация по скорости/носу, H — показать систему",
             "Колесо — зум к курсору; средняя кнопка — панорама; Shift + мышь — вращение",
             "F / T / C — центрировать свой корабль / цель / фокус уровня",
-            "P — пауза, E — до события, , / . — ступени множителя, Пробел — ×1",
+            "P — пауза, E — до события, , / . — ступени множителя, Backspace — ×1",
+            "A / D — ручной поворот, W / S — дроссель, Пробел — пуск/стоп двигателя",
             "F5 / F6 / F7 — раскладки «Перелёт», «Бой», «Отладка скриптов»",
             "G — сетка, Enter — прожиг, ↑ / ↓ — Δv, B — направление прожига",
-            "A — параметры сближения в панели «Навигация»",
+            "X — параметры сближения в панели «Навигация»",
             "F2 — «Всевидящее око»: истина пунктиром; в Ironman недоступно",
             "F3 — пополнить баки (отладочный чит refuel)",
             "Левый клик по треку или телу — сделать целью; по указателю — перейти",

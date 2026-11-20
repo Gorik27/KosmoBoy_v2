@@ -14,6 +14,9 @@ public enum WarpCeilingReason
 
     /// <summary>Ближний бой: нужно замедление, а не ускорение.</summary>
     CloseCombat = 3,
+
+    /// <summary>Активно ручное управление своим кораблём: ускорение времени сброшено к ×1 (тикет 48).</summary>
+    ManualControl = 4,
 }
 
 /// <summary>
@@ -34,6 +37,7 @@ public sealed record WarpStatus
         WarpCeilingReason.Contact => "контакт без оружия в полёте",
         WarpCeilingReason.WeaponsInFlight => "оружие в полёте",
         WarpCeilingReason.CloseCombat => "ближний бой",
+        WarpCeilingReason.ManualControl => "ручное управление кораблём",
         _ => "неизвестное состояние",
     };
 }

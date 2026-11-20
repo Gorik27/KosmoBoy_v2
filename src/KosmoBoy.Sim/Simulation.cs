@@ -291,6 +291,14 @@ public sealed class Simulation
         }
 
         var requiresPlanning = order.Kind is OrderKind.Burn or OrderKind.Attitude;
+        var isManualOrder = order.Kind is OrderKind.Rotate or OrderKind.SetThrottle or OrderKind.EngineToggle;
+        if (isManualOrder)
+        {
+            // Ручное управление обязано отзываться мгновенно: мир фиксируется на границе шага,
+            // чтобы приказ не ждал конца планового шага (в транзите шаг может длиться часы).
+            EnsureAtBoundary();
+        }
+
         var atBoundary = Math.Abs(_gameTimeSec - _stepBoundaryTimeSec) <= TimeEpsilon;
         var timed = order.AtGameTimeSec is not null;
         var model = _shipRuntimes[shipIndex].Model;
@@ -779,13 +787,25 @@ public sealed class Simulation
 
     /// <summary>
     /// Потолок ускорения времени для стороны и причина. Пока у стороны есть контакт, оружия
-    /// в полёте нет, поэтому потолок контакта ×10³; в пустом перелёте — ×10⁵.
+    /// в полёте нет, поэтому потолок контакта ×10³; в пустом перелёте — ×10⁵. Активное ручное
+    /// управление своим кораблём опускает потолок до ×1: игрок не должен перескакивать мимо
+    /// собственных действий (спека §7, тикет 48).
     /// </summary>
     public WarpStatus WarpStatus(SideId side)
     {
         if (!_knownSides.Contains(side))
         {
             throw new ArgumentException($"Сторона «{side}» не участвует в сценарии.", nameof(side));
+        }
+
+        if (TryGetShipIndex(side, out var manualShipIndex)
+            && ShipDynamics.IsManualActive(_stepBoundaryShipStates[manualShipIndex], _shipRuntimes[manualShipIndex].Model))
+        {
+            return new WarpStatus
+            {
+                Ceiling = 1,
+                Reason = WarpCeilingReason.ManualControl,
+            };
         }
 
         var hasContact = TryGetShipIndex(side, out var shipIndex)
@@ -1265,6 +1285,88 @@ public sealed class Simulation
                     $"Отстрелена приманка «{decoyDefinition.Type}» (№ {decoy.Id}): " +
                     $"живёт {decoyDefinition.LifetimeS:0.###} с, масса упала на {decoyDefinition.MassKg:0.###} кг.");
                 break;
+
+            case RotateCommand rotate:
+            {
+                var manual = state.Manual ?? new ShipManualControl();
+                var message = rotate.Torque switch
+                {
+                    > 0 => "Ручной поворот вправо: полный момент RCS до отпускания клавиши.",
+                    < 0 => "Ручной поворот влево: полный момент RCS до отпускания клавиши.",
+                    _ => "Клавиша поворота отпущена: RCS гасит угловую скорость до нуля.",
+                };
+
+                if (rotate.Torque == 0)
+                {
+                    manual = manual with
+                    {
+                        TorqueCommand = 0,
+                        Damping = Math.Abs(state.AngularVelocityRadPerSec) > ShipDynamics.AngularVelocityDeadZoneRadPerSec,
+                    };
+                }
+                else
+                {
+                    manual = manual with { TorqueCommand = rotate.Torque, Damping = false };
+                }
+
+                // Ручной поворот снимает заказанный доворот автопилота, но не заказанный
+                // прожиг: тот стартует, как только нос окажется наведён — в том числе вручную.
+                if (rotate.Torque != 0 && state.Maneuver is { Kind: ManeuverKind.Attitude })
+                {
+                    message += " Заказанный доворот автопилота отменён.";
+                }
+
+                var rotateState = state with
+                {
+                    Manual = manual,
+                    Maneuver = rotate.Torque != 0 && state.Maneuver is { Kind: ManeuverKind.Attitude }
+                        ? null
+                        : state.Maneuver,
+                };
+                _stepBoundaryShipStates[shipIndex] = rotateState;
+                InvalidateShipForecast(shipIndex, _stepBoundaryTimeSec, rotateState, null);
+                Emit(SimEventKind.OrderApplied, order.Side, order.Kind, message);
+                break;
+            }
+
+            case SetThrottleCommand setThrottle:
+            {
+                var manual = state.Manual ?? new ShipManualControl();
+                manual = manual with
+                {
+                    ThrottleTarget = setThrottle.Direction switch
+                    {
+                        ManualThrottleDirection.Up => 1,
+                        ManualThrottleDirection.Down => 0,
+                        _ => manual.Throttle,
+                    },
+                };
+                var message = setThrottle.Direction switch
+                {
+                    ManualThrottleDirection.Up => "Дроссель плавно растёт к полной тяге.",
+                    ManualThrottleDirection.Down => "Дроссель плавно падает к нулю.",
+                    _ => "Дроссель удерживается на текущей доле тяги.",
+                };
+                var throttleState = state with { Manual = manual };
+                _stepBoundaryShipStates[shipIndex] = throttleState;
+                InvalidateShipForecast(shipIndex, _stepBoundaryTimeSec, throttleState, null);
+                Emit(SimEventKind.OrderApplied, order.Side, order.Kind, message);
+                break;
+            }
+
+            case EngineToggleCommand:
+            {
+                var manual = state.Manual ?? new ShipManualControl();
+                manual = manual with { EngineOn = !manual.EngineOn };
+                var message = manual.EngineOn
+                    ? $"Маршевый двигатель пущен: тяга {model.ThrustN(Math.Clamp(manual.Throttle, 0, 1)):0.} Н на дросселе {manual.Throttle:P0}."
+                    : "Маршевый двигатель заглушен вручную.";
+                var engineState = state with { Manual = manual };
+                _stepBoundaryShipStates[shipIndex] = engineState;
+                InvalidateShipForecast(shipIndex, _stepBoundaryTimeSec, engineState, null);
+                Emit(SimEventKind.OrderApplied, order.Side, order.Kind, message);
+                break;
+            }
         }
     }
 
@@ -1517,6 +1619,24 @@ public sealed class Simulation
         for (var index = 0; index < _stepBoundaryShipStates.Length; index++)
         {
             var state = _stepBoundaryShipStates[index];
+
+            // Ручной двигатель горит без отсечки по Δv: точное событие — когда кончится топливо,
+            // иначе шаг в часы перепрыгнул бы момент, когда двигатель заглох.
+            if (state.Manual is { EngineOn: true, Throttle: > 0 } manualBurn
+                && state.Maneuver is not { Phase: ManeuverPhase.Burning })
+            {
+                var manualModel = _shipRuntimes[index].Model;
+                var manualMassFlowKgPerSec = manualModel.MainMassFlowKgPerSecAt(manualBurn.Throttle);
+                if (manualMassFlowKgPerSec > 0)
+                {
+                    var manualTimeToFuelSec = manualModel.MainPropellantKg(state) / manualMassFlowKgPerSec;
+                    if (manualTimeToFuelSec > TimeEpsilon)
+                    {
+                        next = Math.Min(next, _stepBoundaryTimeSec + manualTimeToFuelSec);
+                    }
+                }
+            }
+
             if (state.Maneuver is not { } maneuver)
             {
                 continue;
@@ -1606,7 +1726,8 @@ public sealed class Simulation
                 stepSec,
                 _field,
                 _config.AttitudeQuantumSec,
-                _config.MinimumStepSec);
+                _config.MinimumStepSec,
+                _config.ManualThrottleRatePerSec);
 
             ships[index] = result.State;
             resourceExhausted |= result.ResourceExhausted;
@@ -2021,6 +2142,10 @@ public sealed class Simulation
             {
                 stepSec = Math.Min(stepSec, _config.AttitudeQuantumSec);
             }
+
+            // Ручное управление тем же квантом, что и автопилот: реле поворота и движение
+            // дросселя не должны проскакивать между границами больших шагов.
+            stepSec = ShipDynamics.ApplyManualStepQuantum(state, _shipRuntimes[index].Model, stepSec, _config.AttitudeQuantumSec);
         }
 
         if (!anyObject)
@@ -2113,11 +2238,16 @@ public sealed class Simulation
         return objects;
     }
 
-    /// <summary>Тяга и удельный импульс на текущем шаге: факел есть только в фазе прожига.</summary>
-    private (double ThrustN, double IspSec) ActiveThrust(int shipIndex, ShipState state) =>
-        state.Maneuver is { Phase: ManeuverPhase.Burning, Throttle: > 0 } maneuver
-            ? (_shipRuntimes[shipIndex].Model.MainThrustN * maneuver.Throttle, _shipRuntimes[shipIndex].Model.IspEffectiveS)
-            : (0, 0);
+    /// <summary>
+    /// Тяга и удельный импульс на текущем шаге: факел есть в фазе прожига или при ручном
+    /// пущенном двигателе (тикет 48).
+    /// </summary>
+    private (double ThrustN, double IspSec) ActiveThrust(int shipIndex, ShipState state)
+    {
+        var model = _shipRuntimes[shipIndex].Model;
+        var thrustN = model.CurrentThrustN(state);
+        return thrustN > 0 ? (thrustN, model.IspEffectiveS) : (0, 0);
+    }
 
     /// <summary>
     /// Записать состояние мира в буфер задержки света: сенсоры возьмут из него положение цели

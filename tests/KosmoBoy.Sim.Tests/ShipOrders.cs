@@ -111,4 +111,33 @@ internal static class ShipOrders
             Arguments = new JsonObject { ["tanks"] = array },
         };
     }
+
+    /// <summary>Ручной поворот: знак полного момента RCS, пока клавиша зажата; 0 — отпускание.</summary>
+    public static Order Rotate(int torque, double? atGameTimeSec = null, SideId? side = null) =>
+        new()
+        {
+            Kind = OrderKind.Rotate,
+            Side = side ?? Player,
+            AtGameTimeSec = atGameTimeSec,
+            Arguments = new JsonObject { ["torque"] = torque },
+        };
+
+    /// <summary>Ручной дроссель: направление движения к полной тяге, нулю или удержание.</summary>
+    public static Order SetThrottle(string direction, double? atGameTimeSec = null, SideId? side = null) =>
+        new()
+        {
+            Kind = OrderKind.SetThrottle,
+            Side = side ?? Player,
+            AtGameTimeSec = atGameTimeSec,
+            Arguments = new JsonObject { ["direction"] = direction },
+        };
+
+    /// <summary>Ручной пуск или остановка маршевого двигателя.</summary>
+    public static Order EngineToggle(double? atGameTimeSec = null, SideId? side = null) =>
+        new()
+        {
+            Kind = OrderKind.EngineToggle,
+            Side = side ?? Player,
+            AtGameTimeSec = atGameTimeSec,
+        };
 }

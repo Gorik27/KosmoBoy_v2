@@ -375,11 +375,16 @@ internal sealed class ShipModel
     /// <summary>Тяга на текущем режиме, Н.</summary>
     public double ThrustN(double throttle) => MainThrustN * throttle;
 
-    /// <summary>Тяга на текущем режиме: 0, пока маршевый двигатель не работает.</summary>
-    public double CurrentThrustN(ShipState state) =>
-        state.Maneuver is { Kind: ManeuverKind.Burn, Phase: ManeuverPhase.Burning } maneuver
-            ? ThrustN(maneuver.Throttle)
-            : 0;
+    /// <summary>Тяга на текущем режиме: автопилотный прожиг или ручной двигатель (тикет 48).</summary>
+    public double CurrentThrustN(ShipState state)
+    {
+        if (state.Maneuver is { Kind: ManeuverKind.Burn, Phase: ManeuverPhase.Burning } maneuver)
+        {
+            return ThrustN(maneuver.Throttle);
+        }
+
+        return state.Manual is { EngineOn: true, Throttle: > 0 } manual ? ThrustN(manual.Throttle) : 0;
+    }
 
     /// <summary>
     /// Стоимость разворота корпуса на 180° в RCS-топливе, кг. Разворот — разгон моментом до половины

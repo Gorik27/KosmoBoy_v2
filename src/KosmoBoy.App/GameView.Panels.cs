@@ -320,6 +320,15 @@ internal sealed partial class GameView
                 $"Тяга: {Formatting.Thrust(performance.ThrustN)} макс., " +
                 $"сейчас {Formatting.Thrust(performance.CurrentThrustN)}",
                 TextBrush);
+            // Ручной дроссель (тикет 48): текущая доля тяги и состояние маршевого двигателя.
+            PanelLine(
+                context,
+                cursor,
+                ship.State.Manual is { } manual
+                    ? $"Дроссель: {manual.Throttle:P0} к цели {manual.ThrottleTarget:P0}, " +
+                      $"двигатель {(manual.EngineOn ? "пущен" : "заглушен")}"
+                    : "Дроссель: 0%, ручное управление неактивно",
+                TextBrush);
             PanelLine(
                 context,
                 cursor,
@@ -493,7 +502,7 @@ internal sealed partial class GameView
 
             if (!_showApproach)
             {
-                PanelLine(context, cursor, "A — параметры сближения с целью", MutedBrush, 10);
+                PanelLine(context, cursor, "X — параметры сближения с целью", MutedBrush, 10);
                 return;
             }
 

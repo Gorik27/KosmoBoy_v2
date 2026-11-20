@@ -144,6 +144,10 @@ internal sealed class ShipForecastBuilder
                 stepSec = Math.Min(stepSec, _config.AttitudeQuantumSec);
             }
 
+            // Ручное управление дробит шаг тем же квантом и в прогнозе: прогноз и фактический
+            // прогон должны показывать одно и то же (тикет 48).
+            stepSec = ShipDynamics.ApplyManualStepQuantum(state, model, stepSec, _config.AttitudeQuantumSec);
+
             if (!(stepSec > 0))
             {
                 break;
@@ -156,7 +160,8 @@ internal sealed class ShipForecastBuilder
                 stepSec,
                 _field,
                 _config.AttitudeQuantumSec,
-                _config.MinimumStepSec).State;
+                _config.MinimumStepSec,
+                _config.ManualThrottleRatePerSec).State;
 
             stepCount++;
 
@@ -177,7 +182,8 @@ internal sealed class ShipForecastBuilder
                         deltaSec,
                         _field,
                         _config.AttitudeQuantumSec,
-                        _config.MinimumStepSec).State.Motion,
+                        _config.MinimumStepSec,
+                        _config.ManualThrottleRatePerSec).State.Motion,
                     _config.EventToleranceSec);
 
             // Событие, уже найденное на прошлом шаге, не записывается второй раз: правая граница
@@ -200,7 +206,8 @@ internal sealed class ShipForecastBuilder
                     closest.GameTimeSec - timeSec,
                     _field,
                     _config.AttitudeQuantumSec,
-                    _config.MinimumStepSec).State;
+                    _config.MinimumStepSec,
+                    _config.ManualThrottleRatePerSec).State;
                 timeSec = closest.GameTimeSec;
                 cache.Nodes.Add(new ShipPredictionNode(
                     timeSec,
