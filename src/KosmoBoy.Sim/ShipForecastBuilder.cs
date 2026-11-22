@@ -345,35 +345,6 @@ internal sealed class ShipForecastBuilder
     }
 
     /// <summary>
-    /// Тело рамки расчётной линии по состоянию на финальный маневр (тикет 58): доминирующее тело
-    /// в точке траектории сразу после завершения последнего ещё не выполненного маневра — первого
-    /// узла, следующего за узлом с маневром не в фазе Completed. Нет такого маневра в будущем
-    /// (или пост-маневренный узел ещё не посчитан) — прежнее якорное правило. Завершённые маневры
-    /// в состоянии остаются навсегда (Phase=Completed), поэтому признак именно фазы, а не null.
-    /// </summary>
-    internal EventBody ChooseFinalManeuverFrameBody(
-        IReadOnlyList<ShipPredictionNode> nodes,
-        ShipState anchorState,
-        double anchorGameTimeSec)
-    {
-        var sawPlannedManeuver = false;
-        for (var index = 0; index < nodes.Count; index++)
-        {
-            if (nodes[index].State.Maneuver is { Phase: not ManeuverPhase.Completed })
-            {
-                sawPlannedManeuver = true;
-            }
-            else if (sawPlannedManeuver)
-            {
-                var node = nodes[index];
-                return ChooseFrameBody(node.State, node.GameTimeSec);
-            }
-        }
-
-        return ChooseFrameBody(anchorState, anchorGameTimeSec);
-    }
-
-    /// <summary>
     /// Тело рамки прогноза — доминирующее тело в точке корабля на момент якоря; правило общее
     /// с <see cref="DominantBodySearch"/>. В худшем случае это звезда, поэтому null не возвращается.
     ///

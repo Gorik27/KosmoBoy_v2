@@ -21,7 +21,7 @@ public sealed class ShipForecastJob
         string anchorStateHash,
         double? wallClockBudgetSec = null,
         Func<double>? wallClockSec = null,
-        ShipForecastFrameMode frameMode = ShipForecastFrameMode.AnchorBody)
+        EventBody? frameBody = null)
     {
         Builder = builder;
         Model = model;
@@ -34,7 +34,7 @@ public sealed class ShipForecastJob
         AnchorStateHash = anchorStateHash;
         WallClockBudgetSec = wallClockBudgetSec;
         WallClockSec = wallClockSec;
-        FrameMode = frameMode;
+        FrameBody = frameBody;
     }
 
     internal ShipForecastBuilder Builder { get; }
@@ -74,10 +74,10 @@ public sealed class ShipForecastJob
     public Func<double>? WallClockSec { get; }
 
     /// <summary>
-    /// Правило выбора тела рамки расчётной линии (тикет 58); по умолчанию — по якорю, как у
-    /// баллистической линии.
+    /// Тело рамки прогноза (тикет 59): обе линии рисуются в его системе отсчёта; null — прежнее
+    /// якорное правило (<c>ChooseFrameBody</c>) для headless-вызовов без вида.
     /// </summary>
-    public ShipForecastFrameMode FrameMode { get; }
+    internal EventBody? FrameBody { get; }
 }
 
 /// <summary>
@@ -137,9 +137,10 @@ public sealed class ShipForecastProducer
             job.Builder.Slide(_cache, job.ShipState, job.AnchorGameTimeSec);
         }
 
-        // Тело рамки выбирается заново на каждом снимке: при смене доминирующего тела относительные
-        // положения узлов пересчитываются по эфемеридам, без переинтегрирования траектории.
-        var frameBody = job.Builder.ChooseFrameBody(job.ShipState, job.AnchorGameTimeSec);
+        // Тело рамки: явное из задания (уровень вида, тикет 59) или прежнее якорное правило для
+        // headless-вызовов. При смене тела относительные положения узлов пересчитываются по
+        // эфемеридам (RebaseFrameBody), без переинтегрирования траектории.
+        var frameBody = job.FrameBody ?? job.Builder.ChooseFrameBody(job.ShipState, job.AnchorGameTimeSec);
         job.Builder.RebaseFrameBody(_cache, frameBody);
 
         _cache.LastHorizonEndGameTimeSec = job.HorizonEndGameTimeSec;
@@ -155,19 +156,6 @@ public sealed class ShipForecastProducer
                 wallClockBudgetSec: job.WallClockBudgetSec,
                 wallClockSec: job.WallClockSec);
             extended = true;
-        }
-
-        // Режим рамки «по финальному маневру» (тикет 58): после продления в кэше есть
-        // пост-маневренный узел, и вся линия целиком перерисовывается в его рамке. Без этого
-        // плановый выход на солнечную орбиту рисовался в рамке исходного тела спиралью, пока
-        // баллистическая линия сама не уходила на гелиоцентрическую орбиту.
-        if (job.FrameMode == ShipForecastFrameMode.FinalManeuver)
-        {
-            var finalFrameBody = job.Builder.ChooseFinalManeuverFrameBody(
-                _cache.Nodes,
-                job.ShipState,
-                job.AnchorGameTimeSec);
-            job.Builder.RebaseFrameBody(_cache, finalFrameBody);
         }
 
         // Полное покрытие отвечает текущему поколению: хвост после изменения достроен и линия

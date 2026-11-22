@@ -4,9 +4,9 @@ namespace KosmoBoy.Sim.Tests;
 
 /// <summary>
 /// Две прогнозируемые траектории корабля (тикет 58): баллистическая — по текущей скорости без
-/// отложенных приказов, расчётная — с ними. Совпадают (приказов нет) — расчётная не строится;
-/// рамка расчётной линии берётся по состоянию на финальный маневр, чтобы плановый уход на
-/// солнечную орбиту не рисовался спиралью в рамке Земли.
+/// отложенных приказов, расчётная — с ними. Совпадают (приказов нет) — расчётная не строится.
+/// Тело рамки обеих линий задаёт вызывающий по уровню вида (тикет 59); без явного тела —
+/// прежнее якорное правило (доминирующее тело корабля на момент якоря).
 /// </summary>
 public sealed class ShipForecastTwoLinesTests
 {
@@ -71,15 +71,14 @@ public sealed class ShipForecastTwoLinesTests
     }
 
     [Fact]
-    public void Planned_line_switches_frame_at_the_final_maneuver_instead_of_spiraling()
+    public void Forecast_lines_use_the_explicit_view_level_frame_body()
     {
-        // Корабль на околоземной орбите 2·10⁸ м получает приказ разгона, выводящего на
-        // гиперболическую солнечную орбиту. Рамка расчётной линии обязана смениться на Солнце
-        // сразу — по состоянию на финальный маневр, — а не после того, как баллистическая
-        // линия сама уйдёт от Земли. Орбита выбрана высокой, чтобы тяга заведомо превосходила
-        // земное притяжение и гравитационные потери прожига не съедали Δv.
+        // Корабль на околоземной орбите 2·10⁸ м с приказом разгона. Явное тело рамки задаётся
+        // вызывающим по уровню вида (тикет 59): гелиоцентрический уровень — Солнце, и обе
+        // линии обязаны взять его, а не якорное правило. Без явного тела — прежнее якорное
+        // правило: доминирующее тело корабля (Земля — орбита замкнутая, энергия отрицательна).
         var scenario = SensorScenarios.TwoShips(
-            "forecast-final-maneuver-frame",
+            "forecast-view-level-frame",
             SensorScenarios.Orbit(
                 "earth",
                 semiMajorAxisM: 2e8,
@@ -95,22 +94,88 @@ public sealed class ShipForecastTwoLinesTests
         var simulation = Simulation.Create(scenario, SandboxScenario.Seed);
         simulation.Submit(ShipOrders.Burn(1_000, atGameTimeSec: 600));
 
-        // Круговая скорость на 2·10⁸ м — 1 412 м/с, параболическая — 1 997 м/с,
-        // поэтому после разгона на 1 000 м/с энергия относительно Земли положительна.
         const double HorizonSec = 4 * HourSec;
-        var planned = simulation.PredictShip(
+        var plannedSun = simulation.PredictShip(
             ShipOrders.Player,
             HorizonSec,
             stepBudget: null,
-            frameMode: ShipForecastFrameMode.FinalManeuver);
-        var ballistic = simulation.PredictShipBallistic(ShipOrders.Player, HorizonSec);
+            frameBodyId: "sun");
+        // Узлы публикуются представлением поверх кэша: следующая смена рамки перебазирует те же
+        // узлы, поэтому значения солнечной рамки фиксируем до прогноза в якорной рамке.
+        var sunLastRelative = plannedSun.Nodes[^1].RelativePositionM;
+        var ballisticSun = simulation.PredictShipBallistic(
+            ShipOrders.Player,
+            HorizonSec,
+            frameBodyId: "sun");
+        var plannedDefault = simulation.PredictShip(ShipOrders.Player, HorizonSec, stepBudget: null);
+        var ballisticDefault = simulation.PredictShipBallistic(ShipOrders.Player, HorizonSec);
 
         Assert.True(simulation.HasPlannedOrders(ShipOrders.Player));
-        Assert.Equal("sun", planned.FrameBodyId);
-        Assert.Equal("earth", ballistic.FrameBodyId);
+        Assert.Equal("sun", plannedSun.FrameBodyId);
+        Assert.Equal("sun", ballisticSun.FrameBodyId);
+        Assert.Equal("earth", plannedDefault.FrameBodyId);
+        Assert.Equal("earth", ballisticDefault.FrameBodyId);
 
-        // Позиции рамок не совпадают, значит смена рамки реальна, а не формальна.
-        Assert.NotEqual(planned.FrameBodyId, simulation.PredictShip(ShipOrders.Player, HorizonSec).FrameBodyId);
+        // Смена рамки реальна, а не формальна: относительные положения узлов разные.
+        Assert.NotEqual(sunLastRelative, plannedDefault.Nodes[^1].RelativePositionM);
+
+        // Неизвестное тело — ошибка аргумента, а не молчаливое якорное правило.
+        Assert.Throws<ArgumentException>(
+            () => simulation.PredictShip(ShipOrders.Player, HorizonSec, frameBodyId: "moon"));
+    }
+
+    [Fact]
+    public void Anchor_node_gives_the_ship_world_position_in_any_frame()
+    {
+        // Система отсчёта «покоящегося тела» (тикет 59): узел хранит ship(t) − frameBody(t),
+        // поэтому прибавление положения тела рамки обязано давать мировую позицию корабля.
+        // Звезда покоится в начале координат, так что в солнечной рамке относительное положение
+        // узла — сразу мировая позиция; сверяем с свободным полётом без приказов.
+        var scenario = SensorScenarios.TwoShips(
+            "forecast-frame-world-position",
+            SensorScenarios.Orbit(
+                "earth",
+                semiMajorAxisM: 2e8,
+                eccentricity: 0,
+                periapsisLongitudeRad: 0,
+                meanAnomalyRad: 0),
+            SensorScenarios.Orbit(
+                aroundBodyId: null,
+                semiMajorAxisM: 1.496e11,
+                eccentricity: 0,
+                periapsisLongitudeRad: 0,
+                meanAnomalyRad: 1));
+        const double HorizonSec = 4 * HourSec;
+        var simulation = Simulation.Create(scenario, SandboxScenario.Seed);
+        var prediction = simulation.PredictShip(
+            ShipOrders.Player,
+            HorizonSec,
+            frameBodyId: "sun");
+
+        // Якорный узел — мировая позиция корабля на момент снимка (сценарий с двумя кораблями,
+        // берём корабль игрока).
+        var shipNow = Assert.Single(
+            simulation.Snapshot().Ships,
+            ship => ship.State.Side == ShipOrders.Player).State.Motion.PositionM;
+        var anchorErrorM = prediction.Nodes[0].RelativePositionM.DistanceTo(shipNow);
+        Assert.True(anchorErrorM <= 1, $"Якорный узел солнечной рамки разошёлся с кораблём на {anchorErrorM:0.###} м.");
+
+        // Финальный узел — мировая позиция корабля в конце свободного полёта той же длительности.
+        var freeFlight = Simulation.Create(scenario, SandboxScenario.Seed);
+        SandboxScenario.AdvanceThrough(freeFlight, HorizonSec);
+        var shipEnd = Assert.Single(
+            freeFlight.Snapshot().Ships,
+            ship => ship.State.Side == ShipOrders.Player).State.Motion.PositionM;
+        var endErrorM = prediction.Nodes[^1].RelativePositionM.DistanceTo(shipEnd);
+        Assert.True(endErrorM <= 100, $"Конец линии солнечной рамки разошёлся со свободным полётом на {endErrorM:0.###} м.");
+
+        // В рамке Земли те же узлы — другие числа (перебазирование по эфемеридам реально),
+        // но их количество и покрытие не меняются.
+        var sunLastRelative = prediction.Nodes[^1].RelativePositionM;
+        var earthFrame = simulation.PredictShip(ShipOrders.Player, HorizonSec, frameBodyId: "earth");
+        Assert.Equal("earth", earthFrame.FrameBodyId);
+        Assert.Equal(prediction.Nodes.Count, earthFrame.Nodes.Count);
+        Assert.NotEqual(sunLastRelative, earthFrame.Nodes[^1].RelativePositionM);
     }
 
     [Fact]
@@ -136,11 +201,7 @@ public sealed class ShipForecastTwoLinesTests
         // Прожиг 4 000 м/с длится меньше двух часов; через три часа маневр завершён,
         // линии обязаны совпасть и в положениях, и в рамке.
         SandboxScenario.AdvanceThrough(simulation, 3 * HourSec);
-        var planned = simulation.PredictShip(
-            ShipOrders.Player,
-            HourSec,
-            stepBudget: null,
-            frameMode: ShipForecastFrameMode.FinalManeuver);
+        var planned = simulation.PredictShip(ShipOrders.Player, HourSec, stepBudget: null);
         var ballistic = simulation.PredictShipBallistic(ShipOrders.Player, HourSec);
 
         Assert.False(simulation.HasPlannedOrders(ShipOrders.Player));

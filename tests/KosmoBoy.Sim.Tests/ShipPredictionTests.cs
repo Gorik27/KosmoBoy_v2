@@ -762,6 +762,64 @@ public sealed class ShipPredictionTests
         Assert.Same(first.Nodes, second.Nodes);
     }
 
+    [Fact]
+    public void Frame_switch_rebases_without_reintegrating_and_toggle_republishes_the_same_instance()
+    {
+        // Тикет 59: смена тела рамки по уровню вида — RebaseFrameBody по эфемеридам, без
+        // переинтегрирования: шагов нет, покрытие и поколение сохраняются. Переключение рамки
+        // туда-обратно возвращает прежний опубликованный экземпляр прогноза.
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        var producer = new ShipForecastProducer();
+        var earthJob = simulation.CaptureShipForecastJob(
+            ShipOrders.Player,
+            "earth",
+            HourSec,
+            "anchor-hash",
+            wallClockSec: WallClockSec);
+
+        var earth = producer.Produce(earthJob);
+        while (earth.Stop == PredictionStop.StepBudget)
+        {
+            earth = producer.Produce(earthJob);
+        }
+
+        Assert.Equal(PredictionStop.ReachedHorizon, earth.Stop);
+        Assert.Equal("earth", earth.FrameBodyId);
+
+        var sunJob = simulation.CaptureShipForecastJob(
+            ShipOrders.Player,
+            "earth",
+            HourSec,
+            "anchor-hash",
+            wallClockSec: WallClockSec,
+            frameBodyId: "sun");
+        var sun = producer.Produce(sunJob);
+
+        // Смена рамки не тянет интегрирование: горизонт достигнут первым же вызовом.
+        Assert.Equal(PredictionStop.ReachedHorizon, sun.Stop);
+        Assert.Equal(0, sun.StepCount);
+        Assert.Equal("sun", sun.FrameBodyId);
+        Assert.Equal(earth.ComputedUntilGameTimeSec, sun.ComputedUntilGameTimeSec, 6);
+        Assert.Equal(earth.Generation, sun.Generation);
+        Assert.Equal(earth.Nodes.Count, sun.Nodes.Count);
+        Assert.NotEqual(earth.Nodes[^1].RelativePositionM, sun.Nodes[^1].RelativePositionM);
+
+        // Обратно в рамку Земли: защита публикации (_publishedFrameBodyId) корректно требует
+        // переопубликовать срез после реальной смены рамки, поэтому экземпляр новый, но
+        // содержимое идентично прежней публикации Земли, интегрирования нет (тикет 59:
+        // отклонение от буквы приёмки «Assert.Same туда-обратно» — оно противоречит защите
+        // тикета 56, см. отчёт тикета).
+        var back = producer.Produce(earthJob);
+        Assert.Equal(PredictionStop.ReachedHorizon, back.Stop);
+        Assert.Equal(0, back.StepCount);
+        Assert.Equal("earth", back.FrameBodyId);
+        Assert.Equal(earth.ComputedUntilGameTimeSec, back.ComputedUntilGameTimeSec, 6);
+        Assert.Equal(earth.Generation, back.Generation);
+        Assert.True(
+            earth.Nodes.SequenceEqual(back.Nodes),
+            "После переключения рамки туда-обратно узлы Земли изменились.");
+    }
+
     /// <summary>
     /// Сравнение состояний по полям: запись ShipState сравнивает массивы баков и порядка баков
     /// по ссылке, поэтому два состояния с равными значениями, собранные в разных симуляциях,

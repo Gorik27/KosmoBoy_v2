@@ -132,11 +132,6 @@ internal sealed partial class GameView : Control
     /// <summary>Фоновый расчёт баллистической линии прогноза (тикет 58); только живое окно.</summary>
     private ForecastWorker? _ballisticForecastWorker;
 
-    /// <summary>
-    /// Временная настройка прогноза (тикет 58): правило выбора тела рамки расчётной линии.
-    /// </summary>
-    private readonly ForecastUiSettings _forecastUi;
-
     private readonly TimeController _time = new();
     private readonly MapCamera _camera = new();
     private readonly Keymap _keys;
@@ -187,6 +182,12 @@ internal sealed partial class GameView : Control
     /// <summary>Id якоря планетного уровня (ближайшая планета) на прошлый кадр — для подсказки о смене.</summary>
     private string? _planetAnchorId;
 
+    /// <summary>
+    /// Доминирующее тело корабля на прошлый кадр (тикет 59): смена тела переключает уровень
+    /// вида (звезда — гелиоцентрический, планета — планетный), один раз на смену.
+    /// </summary>
+    private string? _shipDominantBodyId;
+
     private string? _targetBodyId;
     private int? _targetTrackId;
     private bool _targetIsManual;
@@ -224,10 +225,8 @@ internal sealed partial class GameView : Control
         Focusable = true;
         _keys = Keymap.Load(AppPaths.FindUiFile("keybindings.json"));
         _layouts = LayoutSettings.Load(AppPaths.FindUiFile("layouts.json"));
-        _forecastUi = ForecastUiSettings.Load(AppPaths.FindUiFile("forecast.json"));
         _settingsWarnings.AddRange(_keys.Warnings);
         _settingsWarnings.AddRange(_layouts.Warnings);
-        _settingsWarnings.AddRange(_forecastUi.Warnings);
 
         _startupArgs = [.. args];
         _ironman = args.Contains("--ironman", StringComparer.Ordinal);
@@ -573,6 +572,7 @@ internal sealed partial class GameView : Control
 
         UpdateDerivedWarnings(now);
         UpdateDominantBody(now);
+        UpdateShipDominantBody();
         UpdateTargetSelection();
         UpdatePlanetAnchor(now);
         UpdateLevelTransition();
@@ -725,6 +725,7 @@ internal sealed partial class GameView : Control
         var now = RealTimeSec;
         UpdateDerivedWarnings(now);
         UpdateDominantBody(now);
+        UpdateShipDominantBody();
         UpdateTargetSelection();
         UpdatePlanetAnchor(now);
         UpdateLevelTransition();
@@ -803,7 +804,9 @@ internal sealed partial class GameView : Control
                     ? (double?)null
                     : SimulationConfig.Default.ShipPredictionWallClockBudgetSec;
                 Func<double> wallClockSec = _realTimeSec;
-                // Рамка расчётной линии — та же настройка ui/forecast.json, что и в живом окне.
+                // Тело рамки обеих линий — по уровню вида (тикет 59): корабельный и планетный
+                // уровни дают доминирующее тело корабля, гелиоцентрический — звезду.
+                var frameBodyId = ForecastFrameBodyId();
                 _shipPrediction = approachBodyId is null
                     ? _simulation.PredictShip(
                         _playerSide,
@@ -811,7 +814,7 @@ internal sealed partial class GameView : Control
                         stepBudget: null,
                         wallClockBudgetSec,
                         wallClockSec,
-                        _forecastUi.FrameMode)
+                        frameBodyId)
                     : _simulation.PredictShip(
                         _playerSide,
                         goal,
@@ -819,14 +822,15 @@ internal sealed partial class GameView : Control
                         stepBudget: null,
                         wallClockBudgetSec,
                         wallClockSec,
-                        _forecastUi.FrameMode);
-                // Баллистическая линия (тикет 58): без тела сближения, рамка всегда по якорю.
+                        frameBodyId);
+                // Баллистическая линия (тикет 58): без тела сближения; рамка та же, по уровню вида.
                 _shipBallisticPrediction = _simulation.PredictShipBallistic(
                     _playerSide,
                     goal,
                     stepBudget: null,
                     wallClockBudgetSec,
-                    wallClockSec);
+                    wallClockSec,
+                    frameBodyId);
             }
             else
             {
@@ -844,8 +848,8 @@ internal sealed partial class GameView : Control
                         // Часы интерфейса: фоновое продление идёт в бюджете секунд реального
                         // времени (тикет 56), первый кадр получает префикс линии сразу.
                         _realTimeSec,
-                        // Рамка расчётной линии — по временной настройке ui/forecast.json.
-                        _forecastUi.FrameMode));
+                        // Тело рамки — по уровню вида (тикет 59).
+                        ForecastFrameBodyId()));
                 _ballisticForecastWorker ??= new ForecastWorker(
                     prediction => Volatile.Write(ref _shipBallisticPrediction, prediction));
                 _ballisticForecastWorker.Submit(
@@ -853,7 +857,8 @@ internal sealed partial class GameView : Control
                         _playerSide,
                         goal,
                         _snapshot?.StateHash ?? string.Empty,
-                        _realTimeSec));
+                        _realTimeSec,
+                        ForecastFrameBodyId()));
             }
 
             _predictionError = null;
@@ -916,14 +921,55 @@ internal sealed partial class GameView : Control
         if (_dominantBody is { } previous
             && !string.Equals(previous.Id, dominant.Id, StringComparison.Ordinal))
         {
-            // Доминирующее тело — точка отсчёта панели «Навигация», подсказок и тела рамки
-            // прогноза; камеру оно не двигает. Якорь планетного уровня — ближайшая планета,
+            // Доминирующее тело — точка отсчёта панели «Навигация» и подсказок; камеру оно
+            // не двигает. Тело рамки прогноза с тикета 59 выбирается по уровню вида
+            // (ForecastFrameBodyId). Якорь планетного уровня — ближайшая планета,
             // за сменой якоря следит UpdatePlanetAnchor (тикет 44).
             _dominantHint = $"Доминирующее тело сменилось: {previous.Name} → {dominant.Name}. Камера не двигается.";
             _dominantHintUntil = now + 7;
         }
 
         _dominantBody = dominant;
+    }
+
+    /// <summary>
+    /// Автопереключение уровня вида вслед за доминирующим телом корабля (тикет 59): корабль
+    /// перешёл под доминирование звезды — гелиоцентрический уровень, планеты — планетный.
+    /// Одно переключение на смену тела; ручное переключение игрока после этого не отменяется.
+    /// В headless-прогоне отключено: драйвер кадра сам задаёт уровень (--view), автопереключение
+    /// сломало бы кадры приёмки.
+    /// </summary>
+    private void UpdateShipDominantBody()
+    {
+        if (_isHeadless || OwnShip is not { } ship || ship.DominantBodyId is not { } dominantId)
+        {
+            return;
+        }
+
+        if (_shipDominantBodyId is { } previousId
+            && !string.Equals(previousId, dominantId, StringComparison.Ordinal))
+        {
+            var isStar = Bodies.Any(body =>
+                body.IsStar && string.Equals(body.Id, dominantId, StringComparison.Ordinal));
+            SetLevel(isStar ? ViewLevel.Heliocentric : ViewLevel.Planet);
+        }
+
+        _shipDominantBodyId = dominantId;
+    }
+
+    /// <summary>
+    /// Тело рамки обеих линий прогноза по уровню вида (тикет 59): на корабельном и планетном
+    /// уровне — доминирующее тело корабля (не ближайшая планета — якорь камеры), на
+    /// гелиоцентрическом — звезда. null — ядро выбирает тело прежним якорным правилом.
+    /// </summary>
+    private string? ForecastFrameBodyId()
+    {
+        if (_level == ViewLevel.Heliocentric)
+        {
+            return Bodies.FirstOrDefault(body => body.IsStar)?.Id;
+        }
+
+        return OwnShip?.DominantBodyId;
     }
 
     /// <summary>
@@ -1262,8 +1308,9 @@ internal sealed partial class GameView : Control
     /// <summary>
     /// Якорь планетного уровня (тикет 44) — ближайшая к кораблю планета: тело карты без IsStar
     /// с минимальным расстоянием центр–центр; при равенстве — меньший Id. Планет нет
-    /// (one-star) — звезда. Не путать с доминирующим телом: оно ведёт панель «Навигация»,
-    /// подсказки и тело рамки прогноза.
+    /// (one-star) — звезда. Не путать с доминирующим телом: оно ведёт панель «Навигация»
+    /// и подсказки; тело рамки прогноза с тикета 59 — тоже доминирующее тело корабля,
+    /// а не этот якорь.
     /// </summary>
     private BodySnapshot? PlanetAnchor()
     {
