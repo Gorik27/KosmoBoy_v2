@@ -20,7 +20,8 @@ public sealed class ShipForecastJob
         int generation,
         string anchorStateHash,
         double? wallClockBudgetSec = null,
-        Func<double>? wallClockSec = null)
+        Func<double>? wallClockSec = null,
+        ShipForecastFrameMode frameMode = ShipForecastFrameMode.AnchorBody)
     {
         Builder = builder;
         Model = model;
@@ -33,6 +34,7 @@ public sealed class ShipForecastJob
         AnchorStateHash = anchorStateHash;
         WallClockBudgetSec = wallClockBudgetSec;
         WallClockSec = wallClockSec;
+        FrameMode = frameMode;
     }
 
     internal ShipForecastBuilder Builder { get; }
@@ -70,6 +72,12 @@ public sealed class ShipForecastJob
 
     /// <summary>Источник монотонных секунд реального времени для бюджета; null — без часов.</summary>
     public Func<double>? WallClockSec { get; }
+
+    /// <summary>
+    /// Правило выбора тела рамки расчётной линии (тикет 58); по умолчанию — по якорю, как у
+    /// баллистической линии.
+    /// </summary>
+    public ShipForecastFrameMode FrameMode { get; }
 }
 
 /// <summary>
@@ -147,6 +155,19 @@ public sealed class ShipForecastProducer
                 wallClockBudgetSec: job.WallClockBudgetSec,
                 wallClockSec: job.WallClockSec);
             extended = true;
+        }
+
+        // Режим рамки «по финальному маневру» (тикет 58): после продления в кэше есть
+        // пост-маневренный узел, и вся линия целиком перерисовывается в его рамке. Без этого
+        // плановый выход на солнечную орбиту рисовался в рамке исходного тела спиралью, пока
+        // баллистическая линия сама не уходила на гелиоцентрическую орбиту.
+        if (job.FrameMode == ShipForecastFrameMode.FinalManeuver)
+        {
+            var finalFrameBody = job.Builder.ChooseFinalManeuverFrameBody(
+                _cache.Nodes,
+                job.ShipState,
+                job.AnchorGameTimeSec);
+            job.Builder.RebaseFrameBody(_cache, finalFrameBody);
         }
 
         // Полное покрытие отвечает текущему поколению: хвост после изменения достроен и линия

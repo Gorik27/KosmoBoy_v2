@@ -320,6 +320,60 @@ internal sealed class ShipForecastBuilder
     }
 
     /// <summary>
+    /// Есть ли у корабля отложенные приказы — то, что баллистическая линия игнорирует, а расчётная
+    /// учитывает (тикет 58): маневр, ещё не доведённый до завершения, или активные команды поворота
+    /// и автогашения ручного управления. Идущий прожиг (фаза Burning и ручной двигатель) — текущая
+    /// физика, обе линии его учитывают одинаково, поэтому приказом не считается. Геометрию линий
+    /// не сравниваем: совпадение решается этим логическим критерием.
+    /// </summary>
+    internal static bool HasPlannedOrders(ShipState state) =>
+        state.Maneuver is { Phase: not ManeuverPhase.Completed }
+        || state.Manual is { TorqueCommand: not 0 } or { Damping: true };
+
+    /// <summary>
+    /// Состояние корабля без отложенных приказов — стартовое состояние баллистической линии
+    /// (тикет 58): интегрирование по текущей скорости и текущей физике. Идущий прожиг остаётся
+    /// (фаза Burning и ручной двигатель), будущие фазы маневра (Waiting/Turning/Holding) и
+    /// активные команды поворота с автогашением выбрасываются — их баллистика не учитывает.
+    /// Переход дросселя к цели — тоже текущая физика, он остаётся в обеих линиях.
+    /// </summary>
+    internal static ShipState StripPlannedOrders(ShipState state)
+    {
+        var maneuver = state.Maneuver is { Phase: ManeuverPhase.Burning } burning ? burning : null;
+        var manual = state.Manual is { } control ? control with { TorqueCommand = 0, Damping = false } : null;
+        return state with { Maneuver = maneuver, Manual = manual };
+    }
+
+    /// <summary>
+    /// Тело рамки расчётной линии по состоянию на финальный маневр (тикет 58): доминирующее тело
+    /// в точке траектории сразу после завершения последнего ещё не выполненного маневра — первого
+    /// узла, следующего за узлом с маневром не в фазе Completed. Нет такого маневра в будущем
+    /// (или пост-маневренный узел ещё не посчитан) — прежнее якорное правило. Завершённые маневры
+    /// в состоянии остаются навсегда (Phase=Completed), поэтому признак именно фазы, а не null.
+    /// </summary>
+    internal EventBody ChooseFinalManeuverFrameBody(
+        IReadOnlyList<ShipPredictionNode> nodes,
+        ShipState anchorState,
+        double anchorGameTimeSec)
+    {
+        var sawPlannedManeuver = false;
+        for (var index = 0; index < nodes.Count; index++)
+        {
+            if (nodes[index].State.Maneuver is { Phase: not ManeuverPhase.Completed })
+            {
+                sawPlannedManeuver = true;
+            }
+            else if (sawPlannedManeuver)
+            {
+                var node = nodes[index];
+                return ChooseFrameBody(node.State, node.GameTimeSec);
+            }
+        }
+
+        return ChooseFrameBody(anchorState, anchorGameTimeSec);
+    }
+
+    /// <summary>
     /// Тело рамки прогноза — доминирующее тело в точке корабля на момент якоря; правило общее
     /// с <see cref="DominantBodySearch"/>. В худшем случае это звезда, поэтому null не возвращается.
     ///

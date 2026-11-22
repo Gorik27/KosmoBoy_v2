@@ -86,7 +86,7 @@ public sealed class Simulation
     private long _nextOrderSequence;
     private int _returnedEventCount;
     private Prediction? _prediction;
-    private readonly Dictionary<(SideId Side, string? ApproachBodyId), ShipForecastCache> _shipForecastCaches = [];
+    private readonly Dictionary<(SideId Side, string? ApproachBodyId, bool Ballistic), ShipForecastCache> _shipForecastCaches = [];
     private int _stateRevision;
     private int _nextDecoyId = DecoySystem.FirstDecoyId;
 
@@ -535,8 +535,16 @@ public sealed class Simulation
         double horizonSec,
         int? stepBudget = null,
         double? wallClockBudgetSec = null,
-        Func<double>? wallClockSec = null) =>
-        PredictShipCore(side, horizonSec, approachBody: null, stepBudget, wallClockBudgetSec, wallClockSec);
+        Func<double>? wallClockSec = null,
+        ShipForecastFrameMode frameMode = ShipForecastFrameMode.AnchorBody) =>
+        PredictShipCore(
+            side,
+            horizonSec,
+            approachBody: null,
+            stepBudget,
+            wallClockBudgetSec,
+            wallClockSec,
+            frameMode: frameMode);
 
     /// <summary>
     /// То же с поиском минимальных сближений с телом карты: панели «Навигация» и «События» берут
@@ -550,7 +558,8 @@ public sealed class Simulation
         string approachBodyId,
         int? stepBudget = null,
         double? wallClockBudgetSec = null,
-        Func<double>? wallClockSec = null)
+        Func<double>? wallClockSec = null,
+        ShipForecastFrameMode frameMode = ShipForecastFrameMode.AnchorBody)
     {
         ArgumentNullException.ThrowIfNull(approachBodyId);
         return PredictShipCore(
@@ -559,11 +568,46 @@ public sealed class Simulation
             ResolveApproachBody(approachBodyId),
             stepBudget,
             wallClockBudgetSec,
-            wallClockSec);
+            wallClockSec,
+            frameMode: frameMode);
     }
 
     /// <summary>
-    /// Снять задание на фоновый прогноз корабля (тикет 52): входы прогноза фиксируются разом
+    /// Баллистическая линия прогноза (тикет 58): интегрирование от текущего состояния корабля
+    /// без отложенных приказов — маневров в будущих фазах и команд поворота/автогашения.
+    /// Идущий прожиг (фаза Burning и ручной двигатель) — текущая физика, он остаётся.
+    /// Тело сближения не задаётся: события сближений — атрибут расчётной линии.
+    /// Рамка — прежним правилом: доминирующее тело в точке корабля на момент якоря.
+    /// </summary>
+    public ShipPrediction PredictShipBallistic(
+        SideId side,
+        double horizonSec,
+        int? stepBudget = null,
+        double? wallClockBudgetSec = null,
+        Func<double>? wallClockSec = null)
+    {
+        return PredictShipCore(
+            side,
+            horizonSec,
+            approachBody: null,
+            stepBudget,
+            wallClockBudgetSec,
+            wallClockSec,
+            ballistic: true);
+    }
+
+    /// <summary>
+    /// Есть ли у корабля стороны отложенные приказы (тикет 58): расчётная линия прогноза
+    /// отличается от баллистической только при них, иначе она не рисуется.
+    /// </summary>
+    public bool HasPlannedOrders(SideId side)
+    {
+        ValidateForecastArguments(side);
+        return TryGetShipIndex(side, out var shipIndex)
+               && ShipForecastBuilder.HasPlannedOrders(_shipStates[shipIndex]);
+    }
+
+    /// <summary>Снять задание на фоновый прогноз корабля (тикет 52): входы прогноза фиксируются разом
     /// на вызывающем потоке (потоке интерфейса), а сам интеграл считается вне кадрового цикла —
     /// задание передаётся <see cref="ShipForecastProducer.Produce"/>. Поведение расчёта то же,
     /// что у <see cref="PredictShip"/>: тот же строитель, то же скольжение и та же сетка шагов.
@@ -571,12 +615,14 @@ public sealed class Simulation
     /// </summary>
     /// <param name="anchorStateHash">Хеш состояния мира на момент снимка: у фонового расчёта нет доступа к миру, якорный хеш ему даёт вызывающий.</param>
     /// <param name="wallClockSec">Источник монотонных секунд реального времени для бюджета продления (тикет 56); null — продление без бюджета.</param>
+    /// <param name="frameMode">Правило выбора тела рамки расчётной линии (тикет 58).</param>
     public ShipForecastJob CaptureShipForecastJob(
         SideId side,
         string? approachBodyId,
         double horizonSec,
         string anchorStateHash,
-        Func<double>? wallClockSec = null)
+        Func<double>? wallClockSec = null,
+        ShipForecastFrameMode frameMode = ShipForecastFrameMode.AnchorBody)
     {
         ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
 
@@ -608,7 +654,51 @@ public sealed class Simulation
             // Бюджет интерфейсный и в фоне (тикет 56): первый кадр получает префикс линии
             // сразу, а не после полного прогона на секунды.
             wallClockBudgetSec: _config.ShipPredictionWallClockBudgetSec,
-            wallClockSec: wallClockSec);
+            wallClockSec: wallClockSec,
+            frameMode: frameMode);
+    }
+
+    /// <summary>
+    /// Снять задание на фоновую баллистическую линию прогноза (тикет 58): то же, что
+    /// <see cref="CaptureShipForecastJob"/>, но состояние корабля берётся без отложенных
+    /// приказов и тело сближения не задаётся. Рамка — всегда по якорю.
+    /// </summary>
+    public ShipForecastJob CaptureBallisticShipForecastJob(
+        SideId side,
+        double horizonSec,
+        string anchorStateHash,
+        Func<double>? wallClockSec = null)
+    {
+        ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
+
+        if (string.IsNullOrEmpty(anchorStateHash))
+        {
+            throw new ArgumentException("The anchor state hash cannot be empty.", nameof(anchorStateHash));
+        }
+
+        var horizonEndSec = _gameTimeSec + horizonSec;
+        if (!double.IsFinite(horizonEndSec))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(horizonSec),
+                horizonSec,
+                "The forecast horizon exceeds the representable game time.");
+        }
+
+        var shipIndex = ShipIndexOf(side);
+        return new ShipForecastJob(
+            _shipForecastBuilder,
+            _shipRuntimes[shipIndex].Model,
+            approachBody: null,
+            side,
+            ShipForecastBuilder.StripPlannedOrders(_shipStates[shipIndex]),
+            _gameTimeSec,
+            horizonEndSec,
+            _trajectoryGenerations[SideIndexOf(side)],
+            anchorStateHash,
+            wallClockBudgetSec: _config.ShipPredictionWallClockBudgetSec,
+            wallClockSec: wallClockSec,
+            frameMode: ShipForecastFrameMode.AnchorBody);
     }
 
     /// <summary>
@@ -674,7 +764,9 @@ public sealed class Simulation
         EventBody? approachBody,
         int? stepBudget,
         double? wallClockBudgetSec,
-        Func<double>? wallClockSec)
+        Func<double>? wallClockSec,
+        bool ballistic = false,
+        ShipForecastFrameMode frameMode = ShipForecastFrameMode.AnchorBody)
     {
         ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
 
@@ -706,23 +798,29 @@ public sealed class Simulation
 
         var sideIndex = SideIndexOf(side);
         var runtime = _shipRuntimes[shipIndex];
-        var cacheKey = (side, approachBody?.Id);
+        // Баллистическая линия (тикет 58): якорное состояние без отложенных приказов, события
+        // сближений не ищутся — у баллистики нет запланированной траектории сближения.
+        var shipState = ballistic
+            ? ShipForecastBuilder.StripPlannedOrders(_shipStates[shipIndex])
+            : _shipStates[shipIndex];
+        var forecastApproachBody = ballistic ? null : approachBody;
+        var cacheKey = (side, forecastApproachBody?.Id, ballistic);
         if (!_shipForecastCaches.TryGetValue(cacheKey, out var cache))
         {
             cache = _shipForecastBuilder.StartCache(
-                _shipStates[shipIndex],
+                shipState,
                 _gameTimeSec,
                 side,
-                approachBody?.Id,
+                forecastApproachBody?.Id,
                 _trajectoryGenerations[sideIndex]);
             _shipForecastCaches[cacheKey] = cache;
         }
 
-        _shipForecastBuilder.Slide(cache, _shipStates[shipIndex], _gameTimeSec);
+        _shipForecastBuilder.Slide(cache, shipState, _gameTimeSec);
 
         // Тело рамки выбирается заново на каждом снимке: при смене доминирующего тела относительные
         // положения узлов пересчитываются по эфемеридам, без переинтегрирования траектории.
-        var frameBody = _shipForecastBuilder.ChooseFrameBody(_shipStates[shipIndex], _gameTimeSec);
+        var frameBody = _shipForecastBuilder.ChooseFrameBody(shipState, _gameTimeSec);
         _shipForecastBuilder.RebaseFrameBody(cache, frameBody);
 
         cache.LastHorizonEndGameTimeSec = horizonEndSec;
@@ -733,11 +831,23 @@ public sealed class Simulation
                 cache,
                 runtime.Model,
                 horizonEndSec,
-                approachBody,
+                forecastApproachBody,
                 stepBudget,
                 wallClockBudgetSec,
                 wallClockSec);
             extended = true;
+        }
+
+        // Режим рамки «по финальному маневру» (тикет 58): вся расчётная линия сразу рисуется
+        // в рамке состояния сразу после последнего ещё не выполненного маневра — плановый
+        // переход к новому доминирующему телу не рисуется спиралью в рамке старого.
+        if (!ballistic && frameMode == ShipForecastFrameMode.FinalManeuver)
+        {
+            var finalFrameBody = _shipForecastBuilder.ChooseFinalManeuverFrameBody(
+                cache.Nodes,
+                shipState,
+                _gameTimeSec);
+            _shipForecastBuilder.RebaseFrameBody(cache, finalFrameBody);
         }
 
         // Полное покрытие отвечает текущему поколению: хвост после изменения достроен и линия снова
@@ -778,7 +888,7 @@ public sealed class Simulation
             // Сегменты с габаритами — для отсечения невидимых блоков в кадре (тикет 56).
             Segments = PredictionSegment.Build(cache.Nodes, nodeCount),
             Events = cache.Events.Take(eventCount).ToArray(),
-            ApproachBodyId = approachBody?.Id,
+            ApproachBodyId = forecastApproachBody?.Id,
             FrameBodyId = cache.FrameBody.Id,
             Side = side,
             Generation = complete ? _trajectoryGenerations[sideIndex] : cache.CompleteGeneration,

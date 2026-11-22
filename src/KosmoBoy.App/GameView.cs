@@ -47,6 +47,10 @@ internal sealed partial class GameView : Control
     private static readonly IPen PanelBorderPen = new Pen(Solid("#3c5574"), 1);
     private static readonly IPen PredictionPen = new Pen(Solid("#4f9bd9"), 1.5);
     private static readonly IPen StalePredictionPen = new Pen(Solid("#4a5668"), 1.2);
+    /// <summary>Расчётная линия прогноза (тикет 58): полупрозрачный серый поверх голубой баллистической.</summary>
+    // Цвет задан через FromArgb: Avalonia читает 8-значный hex как #AARRGGBB, а не #RRGGBBAA.
+    private static readonly IPen PlannedPredictionPen =
+        new Pen(new SolidColorBrush(Color.FromArgb(0x80, 0x8a, 0x94, 0xa6)), 1.5);
     private static readonly IPen ShipPen = new Pen(Solid("#ffd166"), 1.2);
     private static readonly IPen TargetPen = new Pen(Solid("#ff7b8a"), 1.6);
     private static readonly IPen VelocityPen = new Pen(Solid("#7ee787"), 1.2);
@@ -125,6 +129,14 @@ internal sealed partial class GameView : Control
     /// <summary>Фоновый расчёт прогноза корабля; создаётся лениво, только живое окно.</summary>
     private ForecastWorker? _forecastWorker;
 
+    /// <summary>Фоновый расчёт баллистической линии прогноза (тикет 58); только живое окно.</summary>
+    private ForecastWorker? _ballisticForecastWorker;
+
+    /// <summary>
+    /// Временная настройка прогноза (тикет 58): правило выбора тела рамки расчётной линии.
+    /// </summary>
+    private readonly ForecastUiSettings _forecastUi;
+
     private readonly TimeController _time = new();
     private readonly MapCamera _camera = new();
     private readonly Keymap _keys;
@@ -158,6 +170,9 @@ internal sealed partial class GameView : Control
     private WorldSnapshot? _snapshot;
     private Observation? _observation;
     private ShipPrediction? _shipPrediction;
+
+    /// <summary>Баллистическая линия прогноза (тикет 58): без отложенных приказов.</summary>
+    private ShipPrediction? _shipBallisticPrediction;
     private DominantBodyInfo? _dominantBody;
     private Vec2? _anchorPositionM;
     private ViewLevel _level = ViewLevel.Ship;
@@ -209,8 +224,10 @@ internal sealed partial class GameView : Control
         Focusable = true;
         _keys = Keymap.Load(AppPaths.FindUiFile("keybindings.json"));
         _layouts = LayoutSettings.Load(AppPaths.FindUiFile("layouts.json"));
+        _forecastUi = ForecastUiSettings.Load(AppPaths.FindUiFile("forecast.json"));
         _settingsWarnings.AddRange(_keys.Warnings);
         _settingsWarnings.AddRange(_layouts.Warnings);
+        _settingsWarnings.AddRange(_forecastUi.Warnings);
 
         _startupArgs = [.. args];
         _ironman = args.Contains("--ironman", StringComparer.Ordinal);
@@ -733,6 +750,7 @@ internal sealed partial class GameView : Control
         if (_simulation is null || _observation?.OwnShip is not { } ship)
         {
             _shipPrediction = null;
+            _shipBallisticPrediction = null;
             return;
         }
 
@@ -785,20 +803,30 @@ internal sealed partial class GameView : Control
                     ? (double?)null
                     : SimulationConfig.Default.ShipPredictionWallClockBudgetSec;
                 Func<double> wallClockSec = _realTimeSec;
+                // Рамка расчётной линии — та же настройка ui/forecast.json, что и в живом окне.
                 _shipPrediction = approachBodyId is null
                     ? _simulation.PredictShip(
                         _playerSide,
                         goal,
                         stepBudget: null,
                         wallClockBudgetSec,
-                        wallClockSec)
+                        wallClockSec,
+                        _forecastUi.FrameMode)
                     : _simulation.PredictShip(
                         _playerSide,
                         goal,
                         approachBodyId,
                         stepBudget: null,
                         wallClockBudgetSec,
-                        wallClockSec);
+                        wallClockSec,
+                        _forecastUi.FrameMode);
+                // Баллистическая линия (тикет 58): без тела сближения, рамка всегда по якорю.
+                _shipBallisticPrediction = _simulation.PredictShipBallistic(
+                    _playerSide,
+                    goal,
+                    stepBudget: null,
+                    wallClockBudgetSec,
+                    wallClockSec);
             }
             else
             {
@@ -815,6 +843,16 @@ internal sealed partial class GameView : Control
                         _snapshot?.StateHash ?? string.Empty,
                         // Часы интерфейса: фоновое продление идёт в бюджете секунд реального
                         // времени (тикет 56), первый кадр получает префикс линии сразу.
+                        _realTimeSec,
+                        // Рамка расчётной линии — по временной настройке ui/forecast.json.
+                        _forecastUi.FrameMode));
+                _ballisticForecastWorker ??= new ForecastWorker(
+                    prediction => Volatile.Write(ref _shipBallisticPrediction, prediction));
+                _ballisticForecastWorker.Submit(
+                    _simulation.CaptureBallisticShipForecastJob(
+                        _playerSide,
+                        goal,
+                        _snapshot?.StateHash ?? string.Empty,
                         _realTimeSec));
             }
 
@@ -823,6 +861,7 @@ internal sealed partial class GameView : Control
         catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
         {
             _shipPrediction = null;
+            _shipBallisticPrediction = null;
             _predictionError = exception.Message;
         }
     }
@@ -1850,11 +1889,6 @@ internal sealed partial class GameView : Control
 
     private void DrawPrediction(DrawingContext context)
     {
-        if (_shipPrediction is not { } prediction || prediction.Nodes.Count < 2)
-        {
-            return;
-        }
-
         // Свежесть — по поколению траектории, не по хешу состояния: время и сенсорная картина
         // хеш меняют, а будущую траекторию нет. Прогноз отстаёт от поколения, пока достраивает
         // хвост после принятого приказа.
@@ -1871,8 +1905,35 @@ internal sealed partial class GameView : Control
             }
         }
 
+        // Две линии прогноза (тикет 58): баллистическая — по текущей скорости без отложенных
+        // приказов, расчётная — с ними. Без отложенных приказов линии совпадают, и расчётная
+        // не рисуется вовсе.
+        var hasPlannedOrders = _simulation?.HasPlannedOrders(_playerSide) == true;
+        if (hasPlannedOrders
+            && _shipPrediction is { } planned
+            && planned.Nodes.Count >= 2)
+        {
+            DrawForecastLine(context, planned, playerGeneration, planned: true);
+        }
+
+        if (_shipBallisticPrediction is { } ballistic
+            && ballistic.Nodes.Count >= 2)
+        {
+            DrawForecastLine(context, ballistic, playerGeneration, planned: false);
+        }
+    }
+
+    private void DrawForecastLine(DrawingContext context, ShipPrediction prediction, int playerGeneration, bool planned)
+    {
+        // Свежесть — по поколению траектории, не по хешу состояния: время и сенсорная картина
+        // хеш меняют, а будущую траекторию нет. Прогноз отстаёт от поколения, пока достраивает
+        // хвост после принятого приказа.
         var stale = prediction.Generation < playerGeneration;
-        var pen = stale ? StalePredictionPen : PredictionPen;
+        var pen = stale
+            ? StalePredictionPen
+            : planned
+                ? PlannedPredictionPen
+                : PredictionPen;
 
         var frameBody = Bodies.FirstOrDefault(body =>
             string.Equals(body.Id, prediction.FrameBodyId, StringComparison.Ordinal));
@@ -1950,7 +2011,7 @@ internal sealed partial class GameView : Control
 
         var last = prediction.Nodes[^1];
         var lastPoint = finalScreen;
-        if (IsInside(lastPoint))
+        if (planned && IsInside(lastPoint))
         {
             var label = prediction.IsTruncated
                 ? "прогноз обрезан"
