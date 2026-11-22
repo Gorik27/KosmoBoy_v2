@@ -4,7 +4,6 @@ using BodySnapshot = KosmoBoy.Sim.BodySnapshot;
 using LevelFitMath = KosmoBoyApp::KosmoBoy.App.LevelFitMath;
 using ShipOrbit = KosmoBoy.Sim.ShipOrbit;
 using Vec2 = KosmoBoy.Sim.Vec2;
-using ViewLevel = KosmoBoyApp::KosmoBoy.App.ViewLevel;
 
 namespace KosmoBoy.Sim.Tests;
 
@@ -14,10 +13,6 @@ namespace KosmoBoy.Sim.Tests;
 /// </summary>
 public sealed class LevelFitMathTests
 {
-    private const int ShipLevel = (int)ViewLevel.Ship;
-    private const int PlanetLevel = (int)ViewLevel.Planet;
-    private const int HelioLevel = (int)ViewLevel.Heliocentric;
-
     private static BodySnapshot Body(string id, double xM, double yM, bool isStar = false, double radiusM = 1000) => new()
     {
         Id = id,
@@ -181,28 +176,5 @@ public sealed class LevelFitMathTests
         Assert.Equal(100.0, LevelFitMath.LerpMetersPerPixel(10.0, 1000.0, 0.5), 6);
         Assert.Equal(10.0, LevelFitMath.LerpMetersPerPixel(10.0, 1000.0, 0), 6);
         Assert.Equal(1000.0, LevelFitMath.LerpMetersPerPixel(10.0, 1000.0, 1), 6);
-    }
-
-    [Theory]
-    [InlineData(PlanetLevel, false, true, HelioLevel)]   // Уход с орбиты планеты при замкнутой солнечной.
-    [InlineData(HelioLevel, true, true, PlanetLevel)]    // Захват на орбиту планеты.
-    public void AutoSwitchViewLevel_switches_on_orbit_transition(int current, bool planetClosed, bool solarClosed, int expected)
-    {
-        // Тикет 58: автопереключение уровня вида при смене орбитальной ситуации.
-        // ViewLevel — внутренний тип приложения, в параметрах теста он передаётся числом.
-        var result = LevelFitMath.AutoSwitchViewLevel((ViewLevel)current, planetClosed, solarClosed);
-
-        Assert.Equal((ViewLevel)expected, result);
-    }
-
-    [Theory]
-    [InlineData(PlanetLevel, true, true)]    // Орбита вокруг планеты ещё замкнута — переключения нет.
-    [InlineData(PlanetLevel, false, false)]  // Солнечная орбита ещё не замкнулась — переключения нет.
-    [InlineData(HelioLevel, false, false)]   // Планетной орбиты нет — переключения нет.
-    [InlineData(ShipLevel, false, true)]     // Корабельный уровень не переключается вовсе.
-    [InlineData(ShipLevel, true, true)]
-    public void AutoSwitchViewLevel_keeps_the_level_when_no_transition(int current, bool planetClosed, bool solarClosed)
-    {
-        Assert.Null(LevelFitMath.AutoSwitchViewLevel((ViewLevel)current, planetClosed, solarClosed));
     }
 }

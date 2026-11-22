@@ -13,7 +13,6 @@ internal sealed record ScreenshotOptions(
     int Width,
     int Height,
     ViewLevel View,
-    bool ViewSpecified,
     double? MetersPerPixel,
     bool SettlePrediction);
 
@@ -41,7 +40,6 @@ internal static class ScreenshotArgs
         var width = DefaultWidth;
         var height = DefaultHeight;
         var view = ViewLevel.Ship;
-        var viewSpecified = false;
         double? metersPerPixel = null;
         var settle = false;
 
@@ -138,7 +136,6 @@ internal static class ScreenshotArgs
                         return false;
                     }
 
-                    viewSpecified = true;
                     break;
 
                 case "--mpp":
@@ -195,7 +192,7 @@ internal static class ScreenshotArgs
         }
 
         options = new ScreenshotOptions(
-            scenario, output, timeSec, order, width, height, view, viewSpecified, metersPerPixel, settle);
+            scenario, output, timeSec, order, width, height, view, metersPerPixel, settle);
         return true;
     }
 

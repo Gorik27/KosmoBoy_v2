@@ -7,7 +7,7 @@ namespace KosmoBoy.App;
 /// <param name="SettlePrediction">
 /// Прогноз считается синхронно до полного горизонта: бюджет 8 мс/кадр отключается.
 /// </param>
-internal sealed record HeadlessOptions(bool SettlePrediction, bool ViewRequested = false);
+internal sealed record HeadlessOptions(bool SettlePrediction);
 
 /// <summary>
 /// Разбор имени вида приказа из данных (snake_case, как в JSON) в <see cref="OrderKind"/>.

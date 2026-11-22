@@ -20,8 +20,7 @@ public sealed class ShipForecastJob
         int generation,
         string anchorStateHash,
         double? wallClockBudgetSec = null,
-        Func<double>? wallClockSec = null,
-        ForecastFrame? frame = null)
+        Func<double>? wallClockSec = null)
     {
         Builder = builder;
         Model = model;
@@ -34,7 +33,6 @@ public sealed class ShipForecastJob
         AnchorStateHash = anchorStateHash;
         WallClockBudgetSec = wallClockBudgetSec;
         WallClockSec = wallClockSec;
-        Frame = frame ?? ForecastFrame.Auto;
     }
 
     internal ShipForecastBuilder Builder { get; }
@@ -72,9 +70,6 @@ public sealed class ShipForecastJob
 
     /// <summary>Источник монотонных секунд реального времени для бюджета; null — без часов.</summary>
     public Func<double>? WallClockSec { get; }
-
-    /// <summary>Выбор системы отсчёта тела рамки, зафиксированный на снимке (тикет 58).</summary>
-    public ForecastFrame Frame { get; }
 }
 
 /// <summary>
@@ -134,10 +129,9 @@ public sealed class ShipForecastProducer
             job.Builder.Slide(_cache, job.ShipState, job.AnchorGameTimeSec);
         }
 
-        // Тело рамки выбирается заново на каждом снимке (тикет 58): по выбору рамки задания —
-        // по умолчанию доминирующее тело; смена рамки пересчитывает относительные положения
-        // узлов, без переинтегрирования траектории.
-        var frameBody = job.Builder.ResolveFrameBody(job.Frame, job.ShipState, job.AnchorGameTimeSec);
+        // Тело рамки выбирается заново на каждом снимке: при смене доминирующего тела относительные
+        // положения узлов пересчитываются по эфемеридам, без переинтегрирования траектории.
+        var frameBody = job.Builder.ChooseFrameBody(job.ShipState, job.AnchorGameTimeSec);
         job.Builder.RebaseFrameBody(_cache, frameBody);
 
         _cache.LastHorizonEndGameTimeSec = job.HorizonEndGameTimeSec;
@@ -215,7 +209,6 @@ public sealed class ShipForecastProducer
             Events = _cache.Events.Take(eventCount).ToArray(),
             ApproachBodyId = job.ApproachBodyId,
             FrameBodyId = _cache.FrameBody.Id,
-            FrameIsShip = _cache.FrameBody.IsShip,
             Side = job.Side,
             Generation = complete ? job.Generation : _cache.CompleteGeneration,
         };

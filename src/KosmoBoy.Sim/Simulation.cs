@@ -529,17 +529,14 @@ public sealed class Simulation
     /// Бюджет вызова задаётся шагами (<paramref name="stepBudget"/>) или секундами реального
     /// времени (<paramref name="wallClockBudgetSec"/>): часы для второго подаёт вызывающий
     /// через <paramref name="wallClockSec"/>, потому что ядро своих часов не имеет (тикет 50).
-    /// <paramref name="frame"/> — выбор системы отсчёта тела рамки (тикет 58); null — прежний
-    /// физический выбор по доминирующему телу.
     /// </summary>
     public ShipPrediction PredictShip(
         SideId side,
         double horizonSec,
         int? stepBudget = null,
         double? wallClockBudgetSec = null,
-        Func<double>? wallClockSec = null,
-        ForecastFrame? frame = null) =>
-        PredictShipCore(side, horizonSec, approachBody: null, stepBudget, wallClockBudgetSec, wallClockSec, frame);
+        Func<double>? wallClockSec = null) =>
+        PredictShipCore(side, horizonSec, approachBody: null, stepBudget, wallClockBudgetSec, wallClockSec);
 
     /// <summary>
     /// То же с поиском минимальных сближений с телом карты: панели «Навигация» и «События» берут
@@ -553,8 +550,7 @@ public sealed class Simulation
         string approachBodyId,
         int? stepBudget = null,
         double? wallClockBudgetSec = null,
-        Func<double>? wallClockSec = null,
-        ForecastFrame? frame = null)
+        Func<double>? wallClockSec = null)
     {
         ArgumentNullException.ThrowIfNull(approachBodyId);
         return PredictShipCore(
@@ -563,8 +559,7 @@ public sealed class Simulation
             ResolveApproachBody(approachBodyId),
             stepBudget,
             wallClockBudgetSec,
-            wallClockSec,
-            frame);
+            wallClockSec);
     }
 
     /// <summary>
@@ -581,8 +576,7 @@ public sealed class Simulation
         string? approachBodyId,
         double horizonSec,
         string anchorStateHash,
-        Func<double>? wallClockSec = null,
-        ForecastFrame? frame = null)
+        Func<double>? wallClockSec = null)
     {
         ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
 
@@ -614,8 +608,7 @@ public sealed class Simulation
             // Бюджет интерфейсный и в фоне (тикет 56): первый кадр получает префикс линии
             // сразу, а не после полного прогона на секунды.
             wallClockBudgetSec: _config.ShipPredictionWallClockBudgetSec,
-            wallClockSec: wallClockSec,
-            frame: frame ?? ForecastFrame.Auto);
+            wallClockSec: wallClockSec);
     }
 
     /// <summary>
@@ -681,8 +674,7 @@ public sealed class Simulation
         EventBody? approachBody,
         int? stepBudget,
         double? wallClockBudgetSec,
-        Func<double>? wallClockSec,
-        ForecastFrame? frame)
+        Func<double>? wallClockSec)
     {
         ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
 
@@ -728,13 +720,9 @@ public sealed class Simulation
 
         _shipForecastBuilder.Slide(cache, _shipStates[shipIndex], _gameTimeSec);
 
-        // Тело рамки выбирается заново на каждом снимке (тикет 58): по умолчанию — по
-        // доминирующему телу; явный выбор (тело карты или корабельная рамка) его замещает.
-        // Смена рамки пересчитывает относительные положения узлов, без переинтегрирования.
-        var frameBody = _shipForecastBuilder.ResolveFrameBody(
-            frame ?? ForecastFrame.Auto,
-            _shipStates[shipIndex],
-            _gameTimeSec);
+        // Тело рамки выбирается заново на каждом снимке: при смене доминирующего тела относительные
+        // положения узлов пересчитываются по эфемеридам, без переинтегрирования траектории.
+        var frameBody = _shipForecastBuilder.ChooseFrameBody(_shipStates[shipIndex], _gameTimeSec);
         _shipForecastBuilder.RebaseFrameBody(cache, frameBody);
 
         cache.LastHorizonEndGameTimeSec = horizonEndSec;
@@ -792,7 +780,6 @@ public sealed class Simulation
             Events = cache.Events.Take(eventCount).ToArray(),
             ApproachBodyId = approachBody?.Id,
             FrameBodyId = cache.FrameBody.Id,
-            FrameIsShip = cache.FrameBody.IsShip,
             Side = side,
             Generation = complete ? _trajectoryGenerations[sideIndex] : cache.CompleteGeneration,
         };
@@ -1982,14 +1969,11 @@ public sealed class Simulation
             if (restartState is { } restart)
             {
                 // Хвост начинается заново с узла в точке изменения; относительное положение
-                // считается по текущему телу рамки кэша (включая корабельный вариант, тикет 58).
+                // считается по текущему телу рамки кэша.
                 cache.Nodes.Add(new ShipPredictionNode(
                     changePointGameTimeSec,
                     restart,
-                    _shipForecastBuilder.RelativePosition(
-                        restart.Motion.PositionM,
-                        cache.FrameBody,
-                        changePointGameTimeSec)));
+                    restart.Motion.PositionM - BodyStateAt(cache.FrameBody, changePointGameTimeSec).PositionM));
                 cache.CoveredUntilGameTimeSec = changePointGameTimeSec;
             }
             else if (tailManeuver is { } maneuver && cache.Nodes.Count > 0)
