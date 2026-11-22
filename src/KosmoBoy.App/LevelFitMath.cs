@@ -94,6 +94,31 @@ internal static class LevelFitMath
     public static double MetersPerPixel(double frameRadiusM, double viewportMinSidePx) =>
         (2 * frameRadiusM) / Math.Max(1, viewportMinSidePx);
 
+    /// <summary>
+    /// Автопереключение уровня вида при смене орбитальной ситуации (тикет 58): планетный уровень,
+    /// на котором орбита корабля вокруг якоря разомкнулась, а солнечная замкнута, — в
+    /// гелиоцентрический; гелиоцентрический, на котором появилась замкнутая орбита вокруг якоря, —
+    /// в планетный. Остальные случаи (корабельный уровень, ничего не изменилось) — null: выбор
+    /// уровня после переключения снова за игроком.
+    /// </summary>
+    public static ViewLevel? AutoSwitchViewLevel(
+        ViewLevel current,
+        bool orbitAroundPlanetClosed,
+        bool solarOrbitClosed)
+    {
+        if (current == ViewLevel.Planet && !orbitAroundPlanetClosed && solarOrbitClosed)
+        {
+            return ViewLevel.Heliocentric;
+        }
+
+        if (current == ViewLevel.Heliocentric && orbitAroundPlanetClosed)
+        {
+            return ViewLevel.Planet;
+        }
+
+        return null;
+    }
+
     /// <summary>S-образный ход «разгон–торможение» анимации перехода.</summary>
     public static double Smoothstep(double t)
     {

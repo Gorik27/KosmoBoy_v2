@@ -122,6 +122,16 @@ internal sealed partial class GameView : Control
     /// </summary>
     private readonly bool _isHeadless;
 
+    /// <summary>
+    /// Выбор рамки прогноза следует за уровнем вида (тикет 58). В живом окне вид есть всегда;
+    /// в headless — только при явном --view: без него сохраняется прежнее (автоматическое по
+    /// доминирующему телу) поведение для побитовой воспроизводимости скриншотов.
+    /// </summary>
+    private readonly bool _viewFrameRequested;
+    private bool _orbitSituationValid;
+    private bool _orbitPlanetClosed;
+    private bool _orbitSolarClosed;
+
     /// <summary>Фоновый расчёт прогноза корабля; создаётся лениво, только живое окно.</summary>
     private ForecastWorker? _forecastWorker;
 
@@ -202,6 +212,7 @@ internal sealed partial class GameView : Control
     {
         _settlePrediction = headless?.SettlePrediction ?? false;
         _isHeadless = headless is not null;
+        _viewFrameRequested = !_isHeadless || (headless?.ViewRequested ?? false);
         _realTimeSec = headless is null
             ? () => _clock.Elapsed.TotalSeconds
             : () => _virtualTimeSec;
@@ -561,6 +572,7 @@ internal sealed partial class GameView : Control
         UpdateLevelTransition();
         FollowLevelAnchor();
         UpdateOrientation();
+        UpdateFrameLevelAutoSwitch();
 
         // Прогноз скользит и достраивается каждый кадр: скольжение дёшево, а достройка идёт
         // в бюджете секунд реального времени на кадр — дроссель не нужен (тикет 50).
@@ -713,7 +725,74 @@ internal sealed partial class GameView : Control
         UpdateLevelTransition();
         FollowLevelAnchor();
         UpdateOrientation();
+        UpdateFrameLevelAutoSwitch();
         UpdateShipPrediction();
+    }
+
+    /// <summary>
+    /// Выбор рамки прогноза по уровню вида (тикет 58): корабельный уровень — корабельная рамка;
+    /// планетный — якорь уровня (ближайшая планета, без планет — звезда); гелиоцентрический —
+    /// звезда. В headless без явного --view — <see cref="ForecastFrame.Auto"/>: прежнее
+    /// физическое правило по доминирующему телу, побитовая воспроизводимость скриншотов.
+    /// </summary>
+    private ForecastFrame ForecastFrameChoice()
+    {
+        if (!_viewFrameRequested)
+        {
+            return ForecastFrame.Auto;
+        }
+
+        return _level switch
+        {
+            ViewLevel.Ship => ForecastFrame.Ship,
+            ViewLevel.Planet => PlanetAnchor() is { } anchor
+                ? ForecastFrame.Body(anchor.Id)
+                : ForecastFrame.Auto,
+            ViewLevel.Heliocentric => Bodies.FirstOrDefault(body => body.IsStar) is { } star
+                ? ForecastFrame.Body(star.Id)
+                : ForecastFrame.Auto,
+            _ => ForecastFrame.Auto,
+        };
+    }
+
+    /// <summary>
+    /// Автопереключение уровня вида при смене орбитальной ситуации (тикет 58): уход с орбиты
+    /// планеты при замкнутой солнечной орбите переводит планетный уровень в гелиоцентрический,
+    /// захват на орбиту планеты — гелиоцентрический в планетный. Переключение — по факту смены
+    /// ситуации (сравнение с прошлым кадром): если игрок после автопереключения выбрал уровень
+    /// сам, принудительно вернуть его назад автопереключение не может до новой смены ситуации.
+    /// Корабельный уровень и случаи «ничего не изменилось» не трогаются.
+    /// </summary>
+    private void UpdateFrameLevelAutoSwitch()
+    {
+        if (_simulation is null || _observation?.OwnShip is not { } ship)
+        {
+            return;
+        }
+
+        var anchor = PlanetAnchor();
+        var planetClosed = anchor is { } anchorBody
+            && !anchorBody.IsStar
+            && _simulation.ShipOrbitRelativeTo(_playerSide, anchorBody.Id).IsClosed;
+        var solarClosed = ship.SolarOrbit.IsClosed;
+
+        // Один раз за смену ситуации: замкнутости орбит меняются дискретно (маневр, захват),
+        // а не плавно, поэтому сравнение с прошлым кадром — честный фронт события.
+        if (_orbitSituationValid
+            && planetClosed == _orbitPlanetClosed
+            && solarClosed == _orbitSolarClosed)
+        {
+            return;
+        }
+
+        _orbitSituationValid = true;
+        _orbitPlanetClosed = planetClosed;
+        _orbitSolarClosed = solarClosed;
+
+        if (LevelFitMath.AutoSwitchViewLevel(_level, planetClosed, solarClosed) is { } level)
+        {
+            SetLevel(level);
+        }
     }
 
     private void RefreshState()
@@ -777,6 +856,9 @@ internal sealed partial class GameView : Control
             // сближения, а панель «Навигация» — время до минимума. Если цель — трек, его будущая
             // траектория неизвестна, поэтому сближение считается с выбранным телом карты.
             var approachBodyId = TargetBody()?.Id ?? _dominantBody?.Id;
+            // Рамка прогноза следует за уровнем вида (тикет 58); в headless без явного --view —
+            // прежнее автоматическое поведение (побитовая воспроизводимость скриншотов).
+            var frame = ForecastFrameChoice();
             if (_isHeadless)
             {
                 // Headless-скриншот детерминирован: прогноз считается синхронно на потоке
@@ -791,14 +873,16 @@ internal sealed partial class GameView : Control
                         goal,
                         stepBudget: null,
                         wallClockBudgetSec,
-                        wallClockSec)
+                        wallClockSec,
+                        frame)
                     : _simulation.PredictShip(
                         _playerSide,
                         goal,
                         approachBodyId,
                         stepBudget: null,
                         wallClockBudgetSec,
-                        wallClockSec);
+                        wallClockSec,
+                        frame);
             }
             else
             {
@@ -815,7 +899,8 @@ internal sealed partial class GameView : Control
                         _snapshot?.StateHash ?? string.Empty,
                         // Часы интерфейса: фоновое продление идёт в бюджете секунд реального
                         // времени (тикет 56), первый кадр получает префикс линии сразу.
-                        _realTimeSec));
+                        _realTimeSec,
+                        frame));
             }
 
             _predictionError = null;
@@ -1877,10 +1962,19 @@ internal sealed partial class GameView : Control
         var frameBody = Bodies.FirstOrDefault(body =>
             string.Equals(body.Id, prediction.FrameBodyId, StringComparison.Ordinal));
 
+        // Корабельная рамка (тикет 58): узлы хранят смещение от позиции корабля на якоре,
+        // кадр каждый раз прибавляет текущую показанную позицию — линия следует за кораблем
+        // как жёсткий перенос. Тело в кадре не участвует; если тело рамки не нарисовано
+        // (fallback прежних правил), позиция узла тоже абсолютная.
+        var frameIsShip = prediction.FrameIsShip;
+        var shipPositionM = _observation?.OwnShip?.State.Motion.PositionM ?? Vec2.Zero;
+
         Vec2 WorldPosition(ShipPredictionNode node) =>
-            frameBody is null
-                ? node.State.Motion.PositionM
-                : frameBody.PositionM + node.RelativePositionM;
+            frameIsShip
+                ? shipPositionM + node.RelativePositionM
+                : frameBody is null
+                    ? node.State.Motion.PositionM
+                    : frameBody.PositionM + node.RelativePositionM;
 
         // Прореживание накопленным экранным расстоянием (тикет 52): узел рисуется, когда
         // отошёл от последнего нарисованного не меньше чем на ~1,5 px экрана. Шаг по номерам
@@ -1900,7 +1994,9 @@ internal sealed partial class GameView : Control
         // как и прежде делала проверка IsFarOutside для крайних узлов.
         const double thinningPx = 1.5;
         var nodes = prediction.Nodes;
-        var frameOffset = frameBody?.PositionM ?? new Vec2(0, 0);
+        var frameOffset = frameIsShip
+            ? shipPositionM
+            : frameBody?.PositionM ?? new Vec2(0, 0);
         var halfWidthM = Bounds.Width * 0.5 * _camera.MetersPerPixel;
         var halfHeightM = Bounds.Height * 0.5 * _camera.MetersPerPixel;
         var marginM = Math.Max(halfWidthM, halfHeightM) * 0.1;

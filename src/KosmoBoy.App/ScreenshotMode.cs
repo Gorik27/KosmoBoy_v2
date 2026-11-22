@@ -60,7 +60,7 @@ internal static class ScreenshotMode
 
     private static int Render(ScreenshotOptions options)
     {
-        var view = new GameView([options.ScenarioPath], new HeadlessOptions(options.SettlePrediction));
+        var view = new GameView([options.ScenarioPath], new HeadlessOptions(options.SettlePrediction, options.ViewSpecified));
         if (view.HeadlessStartupError is { } startupError)
         {
             Console.Error.WriteLine($"screenshot: {startupError}");

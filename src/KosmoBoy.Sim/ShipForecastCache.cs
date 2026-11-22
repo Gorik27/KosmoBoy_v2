@@ -18,8 +18,9 @@ internal sealed class ShipForecastCache
     /// <summary>Тело сближения, для которого искались события; null — события не ищутся; часть ключа кэша.</summary>
     public required string? ApproachBodyId { get; init; }
 
-    /// <summary>Тело рамки, на которое выровнены относительные положения узлов.</summary>
-    public required EventBody FrameBody { get; set; }
+    /// <summary>Тело рамки, на которое выровнены относительные положения узлов; вариант
+    /// «корабль» (тикет 58) хранит ещё и позицию якоря — текущую позицию корабля.</summary>
+    public required ShipFrameBody FrameBody { get; set; }
 
     /// <summary>Узлы по возрастанию времени; первый — состояние на якоре, последний — край покрытия.</summary>
     public List<ShipPredictionNode> Nodes { get; } = [];

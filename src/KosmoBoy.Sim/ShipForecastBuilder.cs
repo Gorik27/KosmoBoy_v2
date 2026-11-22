@@ -55,19 +55,19 @@ internal sealed class ShipForecastBuilder
         string? approachBodyId,
         int generation)
     {
-        var frameBody = ChooseFrameBody(startState, anchorGameTimeSec);
+        var cacheFrameBody = new ShipFrameBody(ChooseFrameBody(startState, anchorGameTimeSec), ShipAnchorPositionM: default);
         var cache = new ShipForecastCache
         {
             Side = side,
             ApproachBodyId = approachBodyId,
-            FrameBody = frameBody,
+            FrameBody = cacheFrameBody,
             CoveredUntilGameTimeSec = anchorGameTimeSec,
             CompleteGeneration = generation,
         };
         cache.Nodes.Add(new ShipPredictionNode(
             anchorGameTimeSec,
             startState,
-            RelativePosition(startState.Motion.PositionM, frameBody, anchorGameTimeSec)));
+            RelativePosition(startState.Motion.PositionM, cacheFrameBody, anchorGameTimeSec)));
         return cache;
     }
 
@@ -275,10 +275,14 @@ internal sealed class ShipForecastBuilder
 
         // Показанное состояние строится частичным шагом от границы и может немного расходиться
         // с узлом кэша: на якоре линия обязана начинаться точно с того, что видит игрок.
+        // Корабельная рамка (тикет 58): узел якоря — сам корабль, смещение нулевое.
+        var anchorRelative = cache.FrameBody.IsShip
+            ? Vec2.Zero
+            : displayedState.Motion.PositionM - _bodyStateAt(cache.FrameBody.Body!, anchorGameTimeSec).PositionM;
         var anchorNode = new ShipPredictionNode(
             anchorGameTimeSec,
             displayedState,
-            displayedState.Motion.PositionM - _bodyStateAt(cache.FrameBody, anchorGameTimeSec).PositionM);
+            anchorRelative);
         if (cache.Nodes.Count == 0)
         {
             cache.Nodes.Add(anchorNode);
@@ -296,11 +300,10 @@ internal sealed class ShipForecastBuilder
         }
     }
 
-    /// <summary>
-    /// Смена тела рамки: пересчитать относительные положения всех узлов по эфемеридам на время
-    /// каждого узла. Траектория не переинтегрируется — меняется только система отсчёта рисунка.
-    /// </summary>
-    public void RebaseFrameBody(ShipForecastCache cache, EventBody frameBody)
+    /// <summary>Смена тела рамки: пересчитать относительные положения всех узлов по эфемеридам
+    /// на время каждого узла (для корабельной рамки — по фиксированному вектору якоря, тикет 58).
+    /// Траектория не переинтегрируется — меняется только система отсчёта рисунка.</summary>
+    public void RebaseFrameBody(ShipForecastCache cache, ShipFrameBody frameBody)
     {
         if (cache.FrameBody == frameBody)
         {
@@ -318,6 +321,55 @@ internal sealed class ShipForecastBuilder
 
         cache.FrameBody = frameBody;
     }
+
+    /// <summary>
+    /// Разрешить выбор рамки <paramref name="frame"/> (тикет 58) в тело рамки кэша:
+    /// <see cref="ForecastFrame.Auto"/> — прежний физический выбор <see cref="ChooseFrameBody"/>;
+    /// <see cref="ForecastFrame.Ship"/> — корабельная рамка с якорем в текущей позиции корабля;
+    /// тело по идентификатору — как <c>Simulation.ResolveApproachBody</c>: звезда и тела карты.
+    /// </summary>
+    internal ShipFrameBody ResolveFrameBody(ForecastFrame frame, ShipState shipState, double gameTimeSec)
+    {
+        if (frame.IsShip)
+        {
+            return new ShipFrameBody(Body: null, shipState.Motion.PositionM);
+        }
+
+        if (frame.BodyId is { } bodyId)
+        {
+            return new ShipFrameBody(ResolveBody(bodyId), ShipAnchorPositionM: default);
+        }
+
+        return new ShipFrameBody(ChooseFrameBody(shipState, gameTimeSec), ShipAnchorPositionM: default);
+    }
+
+    /// <summary>Тело рамки по идентификатору: звезда покоится (EphemerisIndex null), тела — из эфемерид.</summary>
+    internal EventBody ResolveBody(string bodyId)
+    {
+        var star = _system.Star;
+        if (string.Equals(star.Id, bodyId, StringComparison.Ordinal))
+        {
+            return new EventBody(star.Id, star.Name, EphemerisIndex: null);
+        }
+
+        for (var index = 0; index < _system.Bodies.Count; index++)
+        {
+            var definition = _system.Bodies[index];
+            if (string.Equals(definition.Id, bodyId, StringComparison.Ordinal))
+            {
+                return new EventBody(definition.Id, definition.Name, index);
+            }
+        }
+
+        throw new ArgumentException($"Body \"{bodyId}\" was not found in the system map \"{_system.Id}\".");
+    }
+
+    /// <summary>Положение узла в системе отсчёта тела рамки: для тела карты — по эфемеридам на
+    /// время узла, для корабельной рамки — перенос от зафиксированной позиции якоря (тикет 58).</summary>
+    internal Vec2 RelativePosition(Vec2 absolutePositionM, ShipFrameBody frameBody, double gameTimeSec) =>
+        frameBody.IsShip
+            ? absolutePositionM - frameBody.ShipAnchorPositionM
+            : absolutePositionM - _bodyStateAt(frameBody.Body!, gameTimeSec).PositionM;
 
     /// <summary>
     /// Тело рамки прогноза — доминирующее тело в точке корабля на момент якоря; правило общее
