@@ -2,11 +2,9 @@ namespace KosmoBoy.Sim;
 
 /// <summary>
 /// Прогон прогноза корабля: то же правило шага, что у мира, и та же динамика
-/// <see cref="ShipDynamics"/>, но **без ускорения маршевого двигателя** (тикет 58): линия —
-/// баллистика, полёт по инерции от текущего состояния. Запланированный прожиг и ручной
-/// маршевый двигатель в линию не входят; ручное вращение остаётся — RCS-момент не даёт
-/// трансляционного ускорения. Позиция узлов пересчитывается в системе отсчёта тела рамки;
-/// рамка меняется на звезду, как только сам корабль реально уходит (энергия ≥ 0).
+/// <see cref="ShipDynamics"/>. Перед каждым шагом маневр переводится на новую фазу так же, как это
+/// делает мир на границе шага: ожидание → разворот → удержание → прожиг. Поэтому линия прогноза
+/// совпадает с траекторией, которой корабль действительно полетит после принятого приказа.
 ///
 /// Прогноз скользящий (тикет 40): <see cref="StartCache"/> создаёт кэш с якорным узлом,
 /// <see cref="Extend"/> продлевает его от последнего узла до горизонта, тратя за один вызов не
@@ -133,14 +131,22 @@ internal sealed class ShipForecastBuilder
                 break;
             }
 
-            // Баллистика (тикет 58): маневр и ручной маршевый двигатель из линии убраны.
-            var coastState = CoastState(state);
+            state = AdvanceManeuverBoundary(state, model, timeSec);
 
-            var stepSec = Math.Min(_stepRule.Choose(coastState.Motion.PositionM, timeSec), horizonEndGameTimeSec - timeSec);
+            var stepSec = Math.Min(_stepRule.Choose(state.Motion.PositionM, timeSec), horizonEndGameTimeSec - timeSec);
+            stepSec = Math.Min(stepSec, NextManeuverEventSec(state, model, timeSec) - timeSec);
+
+            if (state.Maneuver is { Phase: ManeuverPhase.Turning }
+                && model.RcsPropellantKg(state) > 0)
+            {
+                // Пока автопилот доворачивает корпус, мир не делает шагов длиннее кванта:
+                // иначе за шаг в часы корпус прокрутился бы много раз. Прогноз повторяет это правило.
+                stepSec = Math.Min(stepSec, _config.AttitudeQuantumSec);
+            }
 
             // Ручное управление дробит шаг тем же квантом и в прогнозе: прогноз и фактический
             // прогон должны показывать одно и то же (тикет 48).
-            stepSec = ShipDynamics.ApplyManualStepQuantum(coastState, model, stepSec, _config.AttitudeQuantumSec);
+            stepSec = ShipDynamics.ApplyManualStepQuantum(state, model, stepSec, _config.AttitudeQuantumSec);
 
             if (!(stepSec > 0))
             {
@@ -148,7 +154,7 @@ internal sealed class ShipForecastBuilder
             }
 
             var endState = ShipDynamics.Step(
-                coastState,
+                state,
                 model,
                 timeSec,
                 stepSec,
@@ -163,14 +169,14 @@ internal sealed class ShipForecastBuilder
             var found = approachBody is null
                 ? null
                 : ClosestApproachEvent.Find(
-                    coastState.Motion,
+                    state.Motion,
                     timeSec,
                     endState.Motion,
                     endTimeSec,
                     approachBody,
                     _bodyStateAt,
                     (sampleState, sampleStartSec, deltaSec) => ShipDynamics.Step(
-                        coastState with { Motion = sampleState },
+                        state with { Motion = sampleState },
                         model,
                         sampleStartSec,
                         deltaSec,
@@ -321,11 +327,6 @@ internal sealed class ShipForecastBuilder
     /// тела неотрицательна, корабль покидает его безвозвратно — линия рисуется в гелиоцентрической
     /// рамке сразу, а не после того, как доминирующим станет звезда. Иначе вокруг уходящей
     /// гиперболы линия рисовалась бы в системе убегающего тела и выглядела спиралью.
-    ///
-    /// Запланированный разгон в оценку не входит (тикет 58): линия прогноза — баллистика без
-    /// маршевого двигателя, поэтому пока корабль ещё связан, линия честно остаётся орбитой
-    /// вокруг планеты. Спираль на гелиоцентрическом виде из-за запланированного, но ещё не
-    /// выполненного прожига исключена самой семантикой прогноза: такой линии больше нет.
     /// </summary>
     internal EventBody ChooseFrameBody(ShipState shipState, double gameTimeSec)
     {
@@ -334,7 +335,6 @@ internal sealed class ShipForecastBuilder
         if (found.EphemerisIndex is { } ephemerisIndex)
         {
             var relativeVelocity = shipState.Motion.VelocityMS - found.State.VelocityMS;
-
             var distanceM = (positionM - found.State.PositionM).Length;
             if (distanceM > 0)
             {
@@ -359,15 +359,105 @@ internal sealed class ShipForecastBuilder
         absolutePositionM - _bodyStateAt(frameBody, gameTimeSec).PositionM;
 
     /// <summary>
-    /// Берегущее состояние для баллистической линии прогноза (тикет 58): маневра нет, ручной
-    /// маршевый двигатель выключен и дроссель сброшен. Ручное вращение остаётся — RCS-момент
-    /// не даёт трансляционного ускорения.
+    /// Перевести маневр на фазу, которая наступает на границе шага. Мир делает то же самое
+    /// в <c>Simulation.HandleManeuverBoundaries</c>; события и предупреждения прогнозу не нужны.
     /// </summary>
-    private static ShipState CoastState(ShipState state) => state with
+    private static ShipState AdvanceManeuverBoundary(ShipState state, ShipModel model, double timeSec)
     {
-        Maneuver = null,
-        Manual = state.Manual is null
-            ? null
-            : state.Manual with { EngineOn = false, Throttle = 0, ThrottleTarget = 0 },
-    };
+        if (state.Maneuver is not { } maneuver)
+        {
+            return state;
+        }
+
+        var phase = maneuver.Phase;
+        var startTimeSec = maneuver.StartTimeSec;
+        var changed = false;
+
+        if (phase == ManeuverPhase.Waiting && maneuver.TurnStartTimeSec <= timeSec + 1e-9)
+        {
+            phase = ManeuverPhase.Turning;
+            changed = true;
+        }
+
+        if (phase == ManeuverPhase.Turning
+            && ShipDynamics.IsAligned(maneuver.DirectionRad, state.AngleRad, state.AngularVelocityRadPerSec))
+        {
+            phase = ManeuverPhase.Holding;
+            startTimeSec = Math.Max(maneuver.OrderTimeSec, timeSec);
+            changed = true;
+        }
+
+        if (maneuver.Kind == ManeuverKind.Burn
+            && phase is ManeuverPhase.Turning or ManeuverPhase.Holding
+            && startTimeSec <= timeSec + 1e-9
+            && ShipDynamics.IsAligned(maneuver.DirectionRad, state.AngleRad, state.AngularVelocityRadPerSec))
+        {
+            phase = ManeuverPhase.Burning;
+            changed = true;
+        }
+
+        if (!changed)
+        {
+            return state;
+        }
+
+        return state with
+        {
+            Maneuver = maneuver with { Phase = phase, StartTimeSec = startTimeSec },
+        };
+    }
+
+    /// <summary>Ближайшая смена фазы маневра; дальше шаг дробить незачем. +∞ — событий нет.</summary>
+    private static double NextManeuverEventSec(ShipState state, ShipModel model, double timeSec)
+    {
+        if (state.Maneuver is not { } maneuver)
+        {
+            return double.PositiveInfinity;
+        }
+
+        var next = double.PositiveInfinity;
+        switch (maneuver.Phase)
+        {
+            case ManeuverPhase.Waiting:
+                next = maneuver.TurnStartTimeSec;
+                break;
+
+            case ManeuverPhase.Turning:
+                if (maneuver.Kind == ManeuverKind.Burn)
+                {
+                    next = maneuver.StartTimeSec;
+                }
+
+                break;
+
+            case ManeuverPhase.Holding:
+                if (maneuver.Kind == ManeuverKind.Burn)
+                {
+                    next = maneuver.StartTimeSec;
+                }
+
+                break;
+
+            case ManeuverPhase.Burning:
+                var timeToTargetSec = model.BurnTimeForDeltaVMS(state, maneuver.DeltaVRemainingMS, maneuver.Throttle);
+                if (timeToTargetSec > 0)
+                {
+                    next = timeSec + timeToTargetSec;
+                }
+
+                var massFlowKgPerSec = model.MainMassFlowKgPerSecAt(maneuver.Throttle);
+                if (massFlowKgPerSec > 0)
+                {
+                    var timeToFuelSec = model.MainPropellantKg(state) / massFlowKgPerSec;
+                    if (timeToFuelSec > 0)
+                    {
+                        next = Math.Min(next, timeSec + timeToFuelSec);
+                    }
+                }
+
+                break;
+        }
+
+        return next > timeSec + 1e-9 ? next : double.PositiveInfinity;
+    }
 }
