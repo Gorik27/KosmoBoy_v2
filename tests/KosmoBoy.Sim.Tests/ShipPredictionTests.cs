@@ -853,13 +853,14 @@ public sealed class ShipPredictionTests
     }
 
     [Fact]
-    public void Display_horizon_rule_prefers_period_but_yields_to_screen_branch()
+    public void Display_horizon_is_always_one_revolution_on_closed_orbit()
     {
-        // Тикет 60: экранная ветка короче периода — рисуем период; длиннее — рисуем её,
-        // обрезки нет; незамкнутая орбита отображаемого горизонта не имеет.
-        Assert.Equal(524d * 86_400, ForecastHorizon.DisplayHorizonSec(524d * 86_400, 500d * 86_400));
-        Assert.Null(ForecastHorizon.DisplayHorizonSec(524d * 86_400, 600d * 86_400));
-        Assert.Null(ForecastHorizon.DisplayHorizonSec(null, 100d));
+        // Тикет 63: на замкнутой орбите отображаемый горизонт — всегда период. Экранная
+        // ветка длиннее периода означает, что орбита целиком видна: повторные витки
+        // накладываются сами на себя и становятся шумом (bug report 2). Незамкнутая орбита
+        // отображаемого горизонта не имеет — гипербола рисуется целиком.
+        Assert.Equal(524d * 86_400, ForecastHorizon.DisplayHorizonSec(524d * 86_400));
+        Assert.Null(ForecastHorizon.DisplayHorizonSec(null));
     }
 
     /// <summary>

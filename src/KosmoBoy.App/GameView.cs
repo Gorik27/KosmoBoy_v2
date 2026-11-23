@@ -787,10 +787,11 @@ internal sealed partial class GameView : Control
             var viewportHeight = Bounds.Height > 0 ? Bounds.Height : 720;
             var screenSpanM = Math.Max(viewportWidth, viewportHeight) * _camera.MetersPerPixel;
             var screenBranchSec = (screenSpanM * 2) / speedMS;
-            // Отображаемый горизонт (тикет 60): при короткой экранной ветке линия рисует
-            // ровно один виток (период), расчёт остаётся 1,05·P; длинная экранная ветка
-            // и гипербола рисуются целиком.
-            _forecastDisplayHorizonSec = ForecastHorizon.DisplayHorizonSec(horizonPeriodSec, screenBranchSec);
+            // Отображаемый горизонт (тикеты 60, 63): линия рисует ровно один виток
+            // (период) всегда, расчёт остаётся max(экранная ветка, 1,05·P); гипербола
+            // рисуется целиком. Экранная ветка длиннее периода — орбита целиком видна,
+            // повторные витки наложились бы сами на себя (тикет 63).
+            _forecastDisplayHorizonSec = ForecastHorizon.DisplayHorizonSec(horizonPeriodSec);
             goalSec = horizonPeriodSec is { } periodSec
                 ? Math.Max(screenBranchSec, periodSec * 1.05)
                 : Math.Clamp(
