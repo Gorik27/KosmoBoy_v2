@@ -66,10 +66,10 @@ internal sealed partial class GameView : Control
     private static readonly IPen TrackRayPen = new Pen(Solid("#ff7b8a88"), 1, DashStyle.Dash);
 
     /// <summary>Гибель корабля (тикет 67): залитый красный круг вместо треугольника.</summary>
-    private static readonly IPen WreckPen = new Pen(Solid("#e5484d"), 1.4);
+    private static readonly IPen WreckPen = new Pen(Solid("#e5484d"), 4.2);
     /// <summary>Точка предсказанного столкновения (тикет 67): жёлтый круг, контур по цвету линии.</summary>
-    private static readonly IPen ImpactPlannedPen = new Pen(Solid("#8a94a6"), 1.5);
-    private static readonly IPen ImpactBallisticPen = new Pen(Solid("#4f9bd9"), 1.5);
+    private static readonly IPen ImpactPlannedPen = new Pen(Solid("#8a94a6"), 4.5);
+    private static readonly IPen ImpactBallisticPen = new Pen(Solid("#4f9bd9"), 4.5);
 
     /// <summary>Радиус меток гибели и предсказанного столкновения, px (тикет 67).</summary>
     private const double ImpactMarkerRadiusPx = 6;
