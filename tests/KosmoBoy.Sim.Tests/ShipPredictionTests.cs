@@ -863,6 +863,61 @@ public sealed class ShipPredictionTests
         Assert.Null(ForecastHorizon.DisplayHorizonSec(null));
     }
 
+    [Fact]
+    public void Closed_orbit_period_for_state_matches_current_orbit()
+    {
+        // Тикет 64: фасад для текущего состояния корабля обязан давать тот же период,
+        // что орбита снимка — база для горизонта плановой линии по финальной орбите.
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        var ship = Assert.Single(simulation.Snapshot().Ships);
+        var periodNullable = ship.Orbit.PeriodSec;
+        Assert.NotNull(periodNullable);
+
+        Assert.Equal(
+            periodNullable!.Value,
+            simulation.ClosedOrbitPeriodSecForState(ship.State, simulation.GameTimeSec)!.Value,
+            3);
+    }
+
+    [Fact]
+    public void Closed_orbit_period_for_state_tracks_the_final_orbit_of_a_planned_burn()
+    {
+        // Тикет 64: маневр поднимает орбиту — период, вычисленный по финальному узлу
+        // планового прогноза, больше периода текущей орбиты.
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        var currentPeriodSec = Assert.Single(simulation.Snapshot().Ships).Orbit.PeriodSec;
+        Assert.NotNull(currentPeriodSec);
+        simulation.Submit(ShipOrders.Burn(1500, preset: "prograde"));
+
+        var prediction = simulation.PredictShip(ShipOrders.Player, 6 * HourSec);
+        var last = prediction.Nodes[^1];
+        var finalPeriodSec = simulation.ClosedOrbitPeriodSecForState(last.State, last.GameTimeSec);
+
+        Assert.NotNull(finalPeriodSec);
+        Assert.True(
+            finalPeriodSec > currentPeriodSec!.Value * 1.2,
+            $"Период финальной орбиты {finalPeriodSec:0} с не вырос из текущего {currentPeriodSec:0} с.");
+    }
+
+    [Fact]
+    public void Closed_orbit_period_for_state_is_null_on_an_escape_trajectory()
+    {
+        // Тикет 64: незамкнутая орбита (истинный уход от Солнца) — фасад возвращает null,
+        // интерфейс рисует линию целиком. Скорость искусственно повышена в 5 раз: при 1 а.е.
+        // это заведомо выше солнечной параболической, а запас характеристик корабля (~5 км/с)
+        // солнечную параболу не достижим, поэтому состояние собирается клоном.
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        var baseState = Assert.Single(simulation.Snapshot().Ships).State;
+        var escapeState = baseState with
+        {
+            Motion = new ProbeState(
+                baseState.Motion.PositionM,
+                baseState.Motion.VelocityMS * 5),
+        };
+
+        Assert.Null(simulation.ClosedOrbitPeriodSecForState(escapeState, simulation.GameTimeSec));
+    }
+
     /// <summary>
     /// Сравнение состояний по полям: запись ShipState сравнивает массивы баков и порядка баков
     /// по ссылке, поэтому два состояния с равными значениями, собранные в разных симуляциях,

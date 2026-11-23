@@ -1001,6 +1001,43 @@ public sealed class Simulation
         throw new ArgumentException($"Unknown body id '{bodyId}'.", nameof(bodyId));
     }
 
+    /// <summary>
+    /// Период замкнутой орбиты для произвольного состояния корабля (тикет 64) — тем же
+    /// правилом, что у снимка корабля: доминирующее
+    /// тело не звезда и орбита вокруг него замкнута — планетный период, иначе солнечный;
+    /// null — замкнутой орбиты нет (гипербола). Чтение для отображаемого горизонта плановой
+    /// линии прогноза: она живёт на финальной орбите маневра, которая шире текущей, и срез
+    /// по периоду орбиты якоря обрывал линию до замыкания. В состояние мира, его хеш и
+    /// поколения не входит — шаблон <see cref="ShipOrbitRelativeTo"/>.
+    /// </summary>
+    public double? ClosedOrbitPeriodSecForState(ShipState state, double gameTimeSec)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        var found = DominantBodySearch.Find(
+            _system, _ephemeris, _ephemerisOffsetSec, state.Motion.PositionM, gameTimeSec);
+        var star = _system.Star;
+        if (!string.Equals(found.Id, star.Id, StringComparison.Ordinal))
+        {
+            var planetOrbit = ShipOrbit.FromState(
+                found.Id,
+                found.Name,
+                new ProbeState(
+                    state.Motion.PositionM - found.State.PositionM,
+                    state.Motion.VelocityMS - found.State.VelocityMS),
+                found.GravitationalParameter);
+            if (planetOrbit.PeriodSec is { } planetPeriodSec)
+            {
+                return planetPeriodSec;
+            }
+        }
+
+        return ShipOrbit.FromState(
+            star.Id,
+            star.Name,
+            new ProbeState(state.Motion.PositionM, state.Motion.VelocityMS),
+            PhysicsConstants.GravitationalConstant * star.MassKg).PeriodSec;
+    }
+
     /// <summary>Сводка прогона: время, хеш состояния, число событий и таймлайн.</summary>
     public BattleReport Report() => BattleReport.From(Snapshot(), Array.AsReadOnly(_timeline.ToArray()));
 

@@ -175,6 +175,15 @@ internal sealed partial class GameView : Control
     /// null — гипербола или экранная ветка длиннее периода: рисуется весь прогноз.
     /// </summary>
     private double? _forecastDisplayHorizonSec;
+
+    /// <summary>
+    /// Отображаемый горизонт плановой линии (тикет 64): период финальной орбиты траектории
+    /// с приказами. Отличается от <see cref="_forecastDisplayHorizonSec"/> (период текущей
+    /// орбиты якоря), потому что маневр поднимает орбиту: срез по текущему периоду обрывал
+    /// плановую линию до замыкания. null — финальная орбита незамкнута: линия рисуется
+    /// целиком.
+    /// </summary>
+    private double? _plannedForecastDisplayHorizonSec;
     private DominantBodyInfo? _dominantBody;
     private Vec2? _anchorPositionM;
     private ViewLevel _level = ViewLevel.Ship;
@@ -760,6 +769,7 @@ internal sealed partial class GameView : Control
             _shipPrediction = null;
             _shipBallisticPrediction = null;
             _forecastDisplayHorizonSec = null;
+            _plannedForecastDisplayHorizonSec = null;
             return;
         }
 
@@ -781,30 +791,34 @@ internal sealed partial class GameView : Control
         // Отображаемый горизонт по умолчанию — нет (гипербола, нулевая скорость без орбиты):
         // рисуется весь расчётный прогноз.
         _forecastDisplayHorizonSec = null;
+        // Плановая линия замыкается по финальной орбите маневра (тикет 64): оценка — период
+        // орбиты финального узла опубликованного прогноза (в живом режиме сходимость по
+        // кадрам, в headless — до фиксированной точки ниже).
+        var plannedEstimate = FinalPlannedOrbit();
+        _plannedForecastDisplayHorizonSec = plannedEstimate.PeriodSec;
         if (speedMS > 1e-6)
         {
             var viewportWidth = Bounds.Width > 0 ? Bounds.Width : 1280;
             var viewportHeight = Bounds.Height > 0 ? Bounds.Height : 720;
             var screenSpanM = Math.Max(viewportWidth, viewportHeight) * _camera.MetersPerPixel;
             var screenBranchSec = (screenSpanM * 2) / speedMS;
-            // Отображаемый горизонт (тикеты 60, 63): линия рисует ровно один виток
-            // (период) всегда, расчёт остаётся max(экранная ветка, 1,05·P); гипербола
-            // рисуется целиком. Экранная ветка длиннее периода — орбита целиком видна,
-            // повторные витки наложились бы сами на себя (тикет 63).
+            // Отображаемый горизонт (тикеты 60, 63): баллистическая линия рисует ровно один
+            // виток текущей орбиты, плановая — ровно один виток финальной (тикет 64);
+            // гипербола рисуется целиком. Расчёт обязан покрыть замыкание обеих линий.
             _forecastDisplayHorizonSec = ForecastHorizon.DisplayHorizonSec(horizonPeriodSec);
-            goalSec = horizonPeriodSec is { } periodSec
-                ? Math.Max(screenBranchSec, periodSec * 1.05)
-                : Math.Clamp(
-                    _simulation.HyperbolicForecastCeilingSec(_playerSide),
-                    HyperbolicHorizonFloorSec,
-                    SimulationConfig.Default.ShipPredictionHyperbolicHorizonMaxSec);
+            goalSec = ClosedHorizonGoalSec(screenBranchSec, horizonPeriodSec, plannedEstimate);
         }
         else if (horizonPeriodSec is { } periodSec)
         {
             goalSec = periodSec * 1.05;
             // Скорость почти нулевая: экранная ветка бесконечна по смыслу, но линия
-            // обязана рисовать один виток, как и при живой скорости (тикет 60).
+            // обязана рисовать один виток, как и при живой скорости (тикет 60); плановая —
+            // один виток финальной орбиты (тикет 64).
             _forecastDisplayHorizonSec = periodSec;
+            if (plannedEstimate.PeriodSec is { } plannedPeriodSec)
+            {
+                goalSec = Math.Max(goalSec, plannedPeriodSec * 1.05);
+            }
         }
 
         var goal = Math.Max(60, goalSec);
@@ -826,30 +840,59 @@ internal sealed partial class GameView : Control
                 // Тело рамки обеих линий — по уровню вида (тикет 59): корабельный и планетный
                 // уровни дают доминирующее тело корабля, гелиоцентрический — звезду.
                 var frameBodyId = ForecastFrameBodyId();
-                _shipPrediction = approachBodyId is null
-                    ? _simulation.PredictShip(
+                void ComputeForecasts(double horizonGoalSec)
+                {
+                    _shipPrediction = approachBodyId is null
+                        ? _simulation.PredictShip(
+                            _playerSide,
+                            horizonGoalSec,
+                            stepBudget: null,
+                            wallClockBudgetSec,
+                            wallClockSec,
+                            frameBodyId)
+                        : _simulation.PredictShip(
+                            _playerSide,
+                            horizonGoalSec,
+                            approachBodyId,
+                            stepBudget: null,
+                            wallClockBudgetSec,
+                            wallClockSec,
+                            frameBodyId);
+                    // Баллистическая линия (тикет 58): без тела сближения; рамка та же, по уровню вида.
+                    _shipBallisticPrediction = _simulation.PredictShipBallistic(
                         _playerSide,
-                        goal,
-                        stepBudget: null,
-                        wallClockBudgetSec,
-                        wallClockSec,
-                        frameBodyId)
-                    : _simulation.PredictShip(
-                        _playerSide,
-                        goal,
-                        approachBodyId,
+                        horizonGoalSec,
                         stepBudget: null,
                         wallClockBudgetSec,
                         wallClockSec,
                         frameBodyId);
-                // Баллистическая линия (тикет 58): без тела сближения; рамка та же, по уровню вида.
-                _shipBallisticPrediction = _simulation.PredictShipBallistic(
-                    _playerSide,
-                    goal,
-                    stepBudget: null,
-                    wallClockBudgetSec,
-                    wallClockSec,
-                    frameBodyId);
+                }
+
+                ComputeForecasts(goal);
+                // Плановая линия замыкается по финальной орбите (тикет 64): прогноз синхронный,
+                // доводим расчётный горизонт до фиксированной точки — период финального узла
+                // пересчитывается по свежепосчитанному прогнозу, и если орбита шире, горизонт
+                // и отображаемый период плановой линии продлеваются.
+                for (var attempt = 0; attempt < 3 && _shipPrediction is { } iteration; attempt++)
+                {
+                    if (iteration.Nodes.Count == 0)
+                    {
+                        break;
+                    }
+
+                    var lastNode = iteration.Nodes[^1];
+                    var finalPeriodSec = _simulation.ClosedOrbitPeriodSecForState(
+                        lastNode.State, lastNode.GameTimeSec);
+                    if (finalPeriodSec is not { } periodValue
+                        || periodValue <= (_plannedForecastDisplayHorizonSec ?? 0) * 1.001)
+                    {
+                        break;
+                    }
+
+                    _plannedForecastDisplayHorizonSec = periodValue;
+                    goal = Math.Max(goal, periodValue * 1.05);
+                    ComputeForecasts(goal);
+                }
             }
             else
             {
@@ -887,14 +930,79 @@ internal sealed partial class GameView : Control
             _shipPrediction = null;
             _shipBallisticPrediction = null;
             _forecastDisplayHorizonSec = null;
+            _plannedForecastDisplayHorizonSec = null;
             _predictionError = exception.Message;
         }
     }
 
     /// <summary>
+    /// Орбита на финальном узле опубликованного планового прогноза (тикет 64): оценка
+    /// конечной орбиты маневра, пока свежий прогноз не посчитан. HasEstimate=false —
+    /// опубликованного прогноза нет; PeriodSec=null при HasEstimate=true — финальная
+    /// орбита незамкнута (маневр уводит на гиперболу).
+    /// </summary>
+    private (double? PeriodSec, bool HasEstimate) FinalPlannedOrbit()
+    {
+        var prediction = _shipPrediction;
+        if (prediction is null || prediction.Nodes.Count == 0)
+        {
+            return (null, false);
+        }
+
+        var last = prediction.Nodes[^1];
+        return (_simulation?.ClosedOrbitPeriodSecForState(last.State, last.GameTimeSec), true);
+    }
+
+    /// <summary>
+    /// Расчётный горизонт обеих линий прогноза (тикет 64): экранная ветка и замыкания
+    /// 1,05 периода текущей и финальной орбит; если ни одна орбита не замкнута — прежний
+    /// гиперболический потолок (тикет 53). Смешанный случай — маневр уводит с замкнутой
+    /// орбиты на гиперболу: плановая линия рисуется целиком, поэтому расчёт продлевается
+    /// до потолка.
+    /// </summary>
+    private double ClosedHorizonGoalSec(
+        double screenBranchSec,
+        double? currentPeriodSec,
+        (double? PeriodSec, bool HasEstimate) plannedEstimate)
+    {
+        if (_simulation is not { } simulation)
+        {
+            return screenBranchSec;
+        }
+
+        var hyperbolicCeilingSec = Math.Clamp(
+            simulation.HyperbolicForecastCeilingSec(_playerSide),
+            HyperbolicHorizonFloorSec,
+            SimulationConfig.Default.ShipPredictionHyperbolicHorizonMaxSec);
+        var hasClosedOrbit = currentPeriodSec is not null || plannedEstimate.PeriodSec is not null;
+        if (!hasClosedOrbit)
+        {
+            return hyperbolicCeilingSec;
+        }
+
+        var goalSec = screenBranchSec;
+        if (currentPeriodSec is { } currentPeriod)
+        {
+            goalSec = Math.Max(goalSec, currentPeriod * 1.05);
+        }
+
+        if (plannedEstimate.PeriodSec is { } plannedPeriod)
+        {
+            goalSec = Math.Max(goalSec, plannedPeriod * 1.05);
+        }
+
+        if (plannedEstimate.HasEstimate && plannedEstimate.PeriodSec is null && currentPeriodSec is not null)
+        {
+            goalSec = Math.Max(goalSec, hyperbolicCeilingSec);
+        }
+
+        return goalSec;
+    }
+
+    /// <summary>
     /// Конец отображаемого горизонта прогноза (тикет 60): на замкнутой орбите — «якорь + P»
     /// (ровно один виток), иначе конец расчётного горизонта. Панель состояния показывает
-    /// именно отображаемую длину линии.
+    /// именно отображаемую длину плановой линии (тикет 64).
     /// </summary>
     private double DisplayedPredictionEndSec()
     {
@@ -903,7 +1011,7 @@ internal sealed partial class GameView : Control
             return 0;
         }
 
-        return _forecastDisplayHorizonSec is { } displaySec
+        return _plannedForecastDisplayHorizonSec is { } displaySec
             ? prediction.AnchorGameTimeSec + displaySec
             : prediction.HorizonEndGameTimeSec;
     }
@@ -2045,13 +2153,15 @@ internal sealed partial class GameView : Control
         // как и прежде делала проверка IsFarOutside для крайних узлов.
         const double thinningPx = 1.5;
         var nodes = prediction.Nodes;
-        // Отображаемый горизонт (тикет 60): на замкнутой орбите рисуется ровно один виток —
-        // узлы дальше «якорь + P» не рисуются ни как линия, ни как стыковая хорда, ни как
-        // точка «прогноз». Расчёт при этом покрывает 1,05·P, как раньше.
+        // Отображаемый горизонт (тикеты 60, 63, 64): на замкнутой орбите рисуется ровно
+        // один виток — узлы дальше «якорь + P» не рисуются ни как линия, ни как стыковая
+        // хорда, ни как точка «прогноз». Расчёт при этом покрывает 1,05·P, как раньше.
+        // Плановая линия замыкается по финальной орбите маневра (тикет 64), баллистическая —
+        // по текущей орбите якоря.
         var lastIndex = ForecastHorizon.LastDrawableNodeIndex(
             nodes,
             prediction.AnchorGameTimeSec,
-            _forecastDisplayHorizonSec);
+            planned ? _plannedForecastDisplayHorizonSec : _forecastDisplayHorizonSec);
         var frameOffset = frameBody?.PositionM ?? new Vec2(0, 0);
         var halfWidthM = Bounds.Width * 0.5 * _camera.MetersPerPixel;
         var halfHeightM = Bounds.Height * 0.5 * _camera.MetersPerPixel;
