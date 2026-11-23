@@ -31,6 +31,7 @@ internal sealed partial class GameView
         DrawTargetPanel(context);
         DrawEventsPanel(context);
         DrawManeuverPanel(context);
+        DrawLossPanel(context);
     }
 
     private Rect PanelRect(string name)
@@ -276,6 +277,41 @@ internal sealed partial class GameView
                     MutedBrush,
                     10);
             }
+        }
+    }
+
+    /// <summary>
+    /// Панель гибели корабля (тикет 67): пока корабль цел — короткая строка; после столкновения —
+    /// имя корабля, тело и момент. Корпус дальше не управляется, панель не меняется.
+    /// </summary>
+    private void DrawLossPanel(DrawingContext context)
+    {
+        var rect = PanelRect("loss");
+        FillPanel(context, rect);
+        using (context.PushClip(rect))
+        {
+            var cursor = new PanelCursor(rect);
+            PanelHeader(context, rect, "Корабль потерян", cursor);
+
+            if (OwnShip is not { } ship)
+            {
+                PanelLine(context, cursor, "В сценарии нет своего корабля.", MutedBrush);
+                return;
+            }
+
+            if (!ship.State.Destroyed)
+            {
+                PanelLine(context, cursor, "Корабль цел.", MutedBrush);
+                return;
+            }
+
+            PanelLine(context, cursor, $"Корабль {ship.ShipName} уничтожен", DangerBrush, bold: true);
+            var bodyName = Bodies.FirstOrDefault(body =>
+                    string.Equals(body.Id, ship.State.DestroyedByBodyId, StringComparison.Ordinal))?.Name
+                ?? ship.State.DestroyedByBodyId
+                ?? "?";
+            PanelLine(context, cursor, $"Причина: столкновение с {bodyName}", TextBrush);
+            PanelLine(context, cursor, $"Момент: {CalendarAt(_snapshot?.GameTimeSec ?? 0)}", MutedBrush);
         }
     }
 

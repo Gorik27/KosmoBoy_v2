@@ -5,6 +5,9 @@ public enum PredictedEventKind
 {
     /// <summary>Минимальное сближение с телом: расстояние перестало убывать и начало расти.</summary>
     ClosestApproach = 0,
+
+    /// <summary>Столкновение с телом карты (тикет 67): траектория пересекает радиус тела.</summary>
+    BodyImpact = 1,
 }
 
 /// <summary>

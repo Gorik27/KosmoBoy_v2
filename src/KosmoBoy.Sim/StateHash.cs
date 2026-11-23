@@ -181,6 +181,7 @@ internal static class StateHash
                 tank_order = state.TankOrder.ToArray(),
                 ammo_count = state.AmmoCount,
                 destroyed = state.Destroyed,
+                destroyed_by_body_id = state.DestroyedByBodyId,
                 maneuver = Canonical(state.Maneuver),
                 manual = Canonical(state.Manual),
             };

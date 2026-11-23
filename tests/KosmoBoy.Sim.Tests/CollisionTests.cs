@@ -49,6 +49,8 @@ public sealed class CollisionTests
 
     private static readonly StarSystemDefinition RockSystem = StarSystemDefinition.Parse(RockSystemJson);
 
+    internal static StarSystemDefinition TestRockSystem => RockSystem;
+
     private static WorldDefinition WorldWithStart(string startJson)
     {
         var json =

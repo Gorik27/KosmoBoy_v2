@@ -10,7 +10,8 @@
         "navigation": { "x": 0.02, "y": 0.58, "width": 0.25, "height": 0.39 },
         "target": { "x": 0.73, "y": 0.22, "width": 0.25, "height": 0.24 },
         "events": { "x": 0.73, "y": 0.47, "width": 0.25, "height": 0.24 },
-        "maneuver": { "x": 0.73, "y": 0.72, "width": 0.25, "height": 0.26 }
+        "maneuver": { "x": 0.73, "y": 0.72, "width": 0.25, "height": 0.26 },
+        "loss": { "x": 0.35, "y": 0.24, "width": 0.36, "height": 0.12 }
       }
     },
     {
@@ -22,7 +23,8 @@
         "events": { "x": 0.02, "y": 0.53, "width": 0.30, "height": 0.44 },
         "ship": { "x": 0.70, "y": 0.22, "width": 0.28, "height": 0.28 },
         "navigation": { "x": 0.70, "y": 0.51, "width": 0.28, "height": 0.24 },
-        "maneuver": { "x": 0.70, "y": 0.76, "width": 0.28, "height": 0.22 }
+        "maneuver": { "x": 0.70, "y": 0.76, "width": 0.28, "height": 0.22 },
+        "loss": { "x": 0.34, "y": 0.24, "width": 0.34, "height": 0.12 }
       }
     },
     {
@@ -34,7 +36,8 @@
         "navigation": { "x": 0.02, "y": 0.39, "width": 0.24, "height": 0.39 },
         "maneuver": { "x": 0.28, "y": 0.02, "width": 0.22, "height": 0.22 },
         "target": { "x": 0.74, "y": 0.02, "width": 0.24, "height": 0.30 },
-        "events": { "x": 0.74, "y": 0.33, "width": 0.24, "height": 0.45 }
+        "events": { "x": 0.74, "y": 0.33, "width": 0.24, "height": 0.45 },
+        "loss": { "x": 0.52, "y": 0.02, "width": 0.20, "height": 0.12 }
       }
     }
   ]

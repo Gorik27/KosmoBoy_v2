@@ -187,7 +187,7 @@ internal sealed class LayoutSettings
 {
     public const int CurrentFormatVersion = 1;
 
-    public static readonly string[] KnownPanels = ["status", "ship", "navigation", "target", "events", "maneuver"];
+    public static readonly string[] KnownPanels = ["status", "ship", "navigation", "target", "events", "maneuver", "loss"];
 
     private LayoutSettings(IReadOnlyList<LayoutPreset> presets, IReadOnlyList<string> warnings)
     {
@@ -212,6 +212,7 @@ internal sealed class LayoutSettings
                     ["target"] = new(0.73, 0.22, 0.25, 0.24),
                     ["events"] = new(0.73, 0.47, 0.25, 0.24),
                     ["maneuver"] = new(0.73, 0.72, 0.25, 0.26),
+                    ["loss"] = new(0.35, 0.24, 0.36, 0.12),
                 }),
             new LayoutPreset(
                 "combat",
@@ -224,6 +225,7 @@ internal sealed class LayoutSettings
                     ["ship"] = new(0.70, 0.22, 0.28, 0.28),
                     ["navigation"] = new(0.70, 0.51, 0.28, 0.24),
                     ["maneuver"] = new(0.70, 0.76, 0.28, 0.22),
+                    ["loss"] = new(0.34, 0.24, 0.34, 0.12),
                 }),
             new LayoutPreset(
                 "scripts",
@@ -236,6 +238,7 @@ internal sealed class LayoutSettings
                     ["maneuver"] = new(0.28, 0.02, 0.22, 0.22),
                     ["target"] = new(0.74, 0.02, 0.24, 0.30),
                     ["events"] = new(0.74, 0.33, 0.24, 0.45),
+                    ["loss"] = new(0.52, 0.02, 0.20, 0.12),
                 }),
         ],
         []);

@@ -157,4 +157,10 @@ public sealed record ShipState
     /// без миграции.
     /// </summary>
     public bool Destroyed { get; init; }
+
+    /// <summary>
+    /// Идентификатор тела, погубившего корабль (тикет 67); null у живого корабля. Имя тела
+    /// интерфейс решает по списку тел снимка. По умолчанию null — сохранения без миграции.
+    /// </summary>
+    public string? DestroyedByBodyId { get; init; }
 }

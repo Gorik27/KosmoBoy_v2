@@ -42,6 +42,12 @@ internal sealed class ShipForecastCache
     /// <summary>Чем закончилось последнее продление.</summary>
     public PredictionStop LastStop { get; set; } = PredictionStop.ReachedHorizon;
 
+    /// <summary>
+    /// Тело, с которым траектория столкнулась (тикет 67); null — столкновения нет и хвост
+    /// продолжает доращиваться. Пока не null, продление за точку столкновения не возобновляется.
+    /// </summary>
+    public EventBody? ImpactBody { get; set; }
+
     /// <summary>Сколько шагов израсходовало последнее продление.</summary>
     public int LastStepCount { get; set; }
 }

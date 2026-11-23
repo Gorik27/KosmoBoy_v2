@@ -65,6 +65,14 @@ internal sealed partial class GameView : Control
     private static readonly IPen TrackEllipsePen = new Pen(Solid("#ff7b8a66"), 1);
     private static readonly IPen TrackRayPen = new Pen(Solid("#ff7b8a88"), 1, DashStyle.Dash);
 
+    /// <summary>Гибель корабля (тикет 67): залитый красный круг вместо треугольника.</summary>
+    private static readonly IPen WreckPen = new Pen(Solid("#e5484d"), 1.4);
+    /// <summary>Точка предсказанного столкновения (тикет 67): жёлтый круг того же радиуса.</summary>
+    private static readonly IPen ImpactPen = new Pen(Solid("#b8912e"), 1.4);
+
+    /// <summary>Радиус символа корабля и меток гибели/столкновения, px (тикет 67).</summary>
+    private const double ShipSymbolRadiusPx = 12;
+
     /// <summary>
     /// Линии орбит тел карты (тикет 65): полупрозрачный серый, ещё более тусклый, чем
     /// расчётная линия прогноза (тикет 58, альфа 0x80) — орбита фон, а не траектория полёта.
@@ -2229,6 +2237,29 @@ internal sealed partial class GameView : Control
                 : stale ? "прогноз устарел" : "прогноз";
             Text(context, label, lastPoint.X + 8, lastPoint.Y - 16, stale ? MutedBrush : AccentBrush, 10);
         }
+
+        // Точка предсказанного столкновения (тикет 67): жёлтый круг того же радиуса, что корабль.
+        var impactEvent = prediction.Events.FirstOrDefault(item => item.Kind == PredictedEventKind.BodyImpact);
+        if (impactEvent is not null)
+        {
+            var impactIndex = -1;
+            for (var index = 0; index <= Math.Min(nodes.Count - 1, lastIndex); index++)
+            {
+                if (Math.Abs(nodes[index].GameTimeSec - impactEvent.GameTimeSec) <= 0.5)
+                {
+                    impactIndex = index;
+                    break;
+                }
+            }
+            if (impactIndex >= 0 && impactIndex <= lastIndex)
+            {
+                var impactPoint = _camera.WorldToScreen(WorldPosition(nodes[impactIndex]));
+                if (IsInside(impactPoint, 20))
+                {
+                    context.DrawEllipse(ShipBrush, ImpactPen, impactPoint, ShipSymbolRadiusPx, ShipSymbolRadiusPx);
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -2358,9 +2389,22 @@ internal sealed partial class GameView : Control
 
     private void DrawOwnShip(DrawingContext context)
     {
-        if (_observation?.OwnShip is not { } ship || ship.State.Destroyed)
+        if (_observation?.OwnShip is not { } ship)
         {
-            // Погибший корабль не рисуется: место гибели показано телом и событием журнала.
+            return;
+        }
+
+        if (ship.State.Destroyed)
+        {
+            // Погибший корабль (тикет 67): красный круг того же радиуса на месте гибели,
+            // треугольник больше не рисуется.
+            var wreckPoint = _camera.WorldToScreen(ship.State.Motion.PositionM);
+            if (IsInside(wreckPoint, 40))
+            {
+                context.DrawEllipse(WreckPen.Brush, WreckPen, wreckPoint, ShipSymbolRadiusPx, ShipSymbolRadiusPx);
+                Text(context, "корабль погиб", wreckPoint.X + 10, wreckPoint.Y - 20, DangerBrush, 10);
+            }
+
             return;
         }
 

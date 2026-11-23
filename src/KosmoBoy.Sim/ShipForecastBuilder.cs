@@ -98,9 +98,33 @@ internal sealed class ShipForecastBuilder
             return;
         }
 
+        // Столкновение уже найдено (тикет 67): за телом корабля не существует, продлевать нечего.
+        if (cache.ImpactBody is not null)
+        {
+            cache.LastStop = PredictionStop.BodyImpact;
+            return;
+        }
+
         var frameBody = cache.FrameBody;
         var state = cache.Nodes[^1].State;
         var timeSec = cache.Nodes[^1].GameTimeSec;
+
+        // Якорь уже внутри тела (тикет 67): прогноз не строится вовсе, только фиксируется событие.
+        if (ImpactAt(state.Motion.PositionM, timeSec) is { } immediateImpact)
+        {
+            cache.ImpactBody = immediateImpact;
+            cache.Events.Add(new PredictedEvent
+            {
+                Kind = PredictedEventKind.BodyImpact,
+                GameTimeSec = timeSec,
+                BodyId = immediateImpact.Id,
+                BodyName = immediateImpact.Name,
+                DistanceM = 0,
+            });
+            cache.LastStop = PredictionStop.BodyImpact;
+            return;
+        }
+
         var stepCount = 0;
         var stop = PredictionStop.ReachedHorizon;
         // Часы не заводятся вовсе, если бюджета секунд нет: считающего времени вызов не делает.
@@ -166,6 +190,59 @@ internal sealed class ShipForecastBuilder
             stepCount++;
 
             var endTimeSec = timeSec + stepSec;
+
+            // Столкновение с телом карты (тикет 67): проверяется на каждом шаге, независимо от
+            // тела сближения — обрываются и расчётная, и баллистическая линии. Интервал, на
+            // котором траектория вошла в тело, сжимается делением пополам под-шагами той же
+            // динамики; узел ставится в точку на радиусе, дальше линия не считается.
+            if (ImpactAt(endState.Motion.PositionM, endTimeSec) is { } impact)
+            {
+                var lo = timeSec;
+                var hi = endTimeSec;
+                var impactState = endState;
+                while (hi - lo > _config.EventToleranceSec)
+                {
+                    var midSec = lo + ((hi - lo) / 2);
+                    var midState = ShipDynamics.Step(
+                        state,
+                        model,
+                        timeSec,
+                        midSec - timeSec,
+                        _field,
+                        _config.AttitudeQuantumSec,
+                        _config.MinimumStepSec,
+                        _config.ManualThrottleRatePerSec).State;
+                    if (ImpactAt(midState.Motion.PositionM, midSec) is not null)
+                    {
+                        hi = midSec;
+                        impactState = midState;
+                    }
+                    else
+                    {
+                        lo = midSec;
+                    }
+                }
+
+                state = impactState;
+                timeSec = hi;
+                cache.Nodes.Add(new ShipPredictionNode(
+                    timeSec,
+                    state,
+                    RelativePosition(state.Motion.PositionM, frameBody, timeSec)));
+                cache.ImpactBody = impact;
+                cache.Events.Add(new PredictedEvent
+                {
+                    Kind = PredictedEventKind.BodyImpact,
+                    GameTimeSec = timeSec,
+                    BodyId = impact.Id,
+                    BodyName = impact.Name,
+                    DistanceM = 0,
+                });
+                cache.CoveredUntilGameTimeSec = timeSec;
+                stop = PredictionStop.BodyImpact;
+                break;
+            }
+
             var found = approachBody is null
                 ? null
                 : ClosestApproachEvent.Find(
@@ -381,6 +458,33 @@ internal sealed class ShipForecastBuilder
     /// <summary>Положение узла в системе отсчёта тела рамки на время этого узла.</summary>
     private Vec2 RelativePosition(Vec2 absolutePositionM, EventBody frameBody, double gameTimeSec) =>
         absolutePositionM - _bodyStateAt(frameBody, gameTimeSec).PositionM;
+
+    /// <summary>
+    /// Тело карты, в котором находится точка на момент (тикет 67): та же проверка, что у
+    /// <c>Simulation.CollisionBodiesAt</c> — звезда в начале координат, тела из эфемерид.
+    /// null — столкновения нет.
+    /// </summary>
+    private EventBody? ImpactAt(Vec2 positionM, double gameTimeSec)
+    {
+        var star = _system.Star;
+        if (positionM.Length < star.RadiusM)
+        {
+            return new EventBody(star.Id, star.Name, EphemerisIndex: null);
+        }
+
+        var ephemerisTime = gameTimeSec + _ephemerisOffsetSec;
+        for (var index = 0; index < _system.Bodies.Count; index++)
+        {
+            var definition = _system.Bodies[index];
+            var distanceM = (positionM - _ephemeris.StateAt(index, ephemerisTime).PositionM).Length;
+            if (distanceM < definition.RadiusM)
+            {
+                return new EventBody(definition.Id, definition.Name, index);
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// Перевести маневр на фазу, которая наступает на границе шага. Мир делает то же самое

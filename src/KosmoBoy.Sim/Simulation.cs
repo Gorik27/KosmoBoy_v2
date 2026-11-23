@@ -629,8 +629,15 @@ public sealed class Simulation
     /// </summary>
     public bool HasPlannedOrders(SideId side)
     {
-        ValidateForecastArguments(side);
+        // У погибшего корабля приказов нет (тикет 67): расчётная линия не рисуется, вызов
+        // из кадра рендера не должен бросать исключение — потому без валидации прогноза.
+        if (!_knownSides.Contains(side))
+        {
+            throw new ArgumentException($"Side '{side}' is not part of the scenario.", nameof(side));
+        }
+
         return TryGetShipIndex(side, out var shipIndex)
+               && !_shipStates[shipIndex].Destroyed
                && ShipForecastBuilder.HasPlannedOrders(_shipStates[shipIndex]);
     }
 
@@ -2067,6 +2074,7 @@ public sealed class Simulation
             _stepBoundaryShipStates[shipIndex] = _stepBoundaryShipStates[shipIndex] with
             {
                 Destroyed = true,
+                DestroyedByBodyId = hit.BodyId,
                 Maneuver = null,
                 Manual = null,
             };
