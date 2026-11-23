@@ -13,6 +13,42 @@ public sealed class ShipForecastTwoLinesTests
     private const double HourSec = 3600;
 
     [Fact]
+    public void Ballistic_producer_rebuilds_the_arc_when_the_burn_starts_after_the_cache_was_built()
+    {
+        // Дефект тикета 61: продюсер скользил по кэшу, построенному до начала прожига
+        // (поколение поднимается при принятии приказа, фаза тогда ещё Waiting), и баллистическая
+        // линия навсегда держала до-прожиговую дугу будущего — «вокруг планеты» даже после ухода.
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        simulation.Submit(ShipOrders.Burn(5_700));
+        // Маневр принят (поколение поднято), фаза Waiting/Turning: прожиг ещё не идёт.
+        SandboxScenario.AdvanceThrough(simulation, 10);
+        var producer = new ShipForecastProducer();
+        const string Hash = "two-lines-hash";
+        var preJob = simulation.CaptureBallisticShipForecastJob(
+            ShipOrders.Player, 2 * HourSec, Hash, frameBodyId: "earth");
+        _ = producer.Produce(preJob);
+
+        // Середина прожига: та же генерация, тот же продюсер — кэш скользит, а не пересобирается.
+        SandboxScenario.AdvanceThrough(simulation, 1500);
+        var state = Assert.Single(
+            simulation.Snapshot().Ships,
+            ship => ship.State.Side == ShipOrders.Player).State;
+        Assert.True(state.Maneuver is { Phase: ManeuverPhase.Burning }, "Ожидалась середина прожига.");
+        var midJob = simulation.CaptureBallisticShipForecastJob(
+            ShipOrders.Player, 2 * HourSec, Hash, frameBodyId: "earth");
+        var slid = producer.Produce(midJob);
+        var fresh = new ShipForecastProducer().Produce(midJob);
+
+        Assert.Equal("earth", slid.FrameBodyId);
+        Assert.Equal("earth", fresh.FrameBodyId);
+        // Обе линии стартуют из одного состояния с идущим прожигом, значит их концы (в одной
+        // земной рамке) обязаны совпадать. Залипший до-прожиговой coast даёт расхождение в
+        // десятки тысяч километров.
+        var gapM = slid.Nodes[^1].RelativePositionM.DistanceTo(fresh.Nodes[^1].RelativePositionM);
+        Assert.True(gapM <= 1000, $"Скользящая баллистика разошлась со свежей на {gapM:0} м к концу горизонта.");
+    }
+
+    [Fact]
     public void Ballistic_line_ignores_the_planned_maneuver_and_matches_a_free_flight()
     {
         var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);

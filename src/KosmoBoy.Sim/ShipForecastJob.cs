@@ -96,6 +96,10 @@ public sealed class ShipForecastProducer
     private string? _approachBodyId;
     private int _generation = -1;
 
+    // Активна ли тяга в состоянии якоря на момент постройки кэша (см. Produce): смена режима
+    // тяги меняет будущую траекторию без смены поколения — кэш подлежит пересборке.
+    private bool? _thrustAtBuild;
+
     // Состояние последней публикации (тикет 56): чтобы повторный кадр с тем же срезом
     // вернул прежний экземпляр прогноза, не перекладывая массив узлов заново.
     private ShipPrediction? _published;
@@ -116,10 +120,16 @@ public sealed class ShipForecastProducer
     {
         ArgumentNullException.ThrowIfNull(job);
 
+        // Смена режима тяги без смены поколения (баллистическая линия, тикет 59-следование):
+        // поколение поднимается при принятии приказа, когда прожиг ещё не идёт; кэш, построенный
+        // до начала прожига, навсегда держит до-прожиговую дугу будущего — при переходе
+        // тяга включена/выключена кэш пересобирается с якоря.
+        var thrustAtAnchor = IsThrustActive(job.ShipState);
         if (_cache is null
             || _side != job.Side
             || !string.Equals(_approachBodyId, job.ApproachBodyId, StringComparison.Ordinal)
-            || _generation != job.Generation)
+            || _generation != job.Generation
+            || _thrustAtBuild != thrustAtAnchor)
         {
             // Приказ меняет будущую траекторию — прошлый кэш больше не ответ, пересборка с якоря.
             _cache = job.Builder.StartCache(
@@ -131,6 +141,7 @@ public sealed class ShipForecastProducer
             _side = job.Side;
             _approachBodyId = job.ApproachBodyId;
             _generation = job.Generation;
+            _thrustAtBuild = thrustAtAnchor;
         }
         else
         {
@@ -229,4 +240,13 @@ public sealed class ShipForecastProducer
         _publishedFrameBodyId = _cache.FrameBody.Id;
         return prediction;
     }
+
+    /// <summary>
+    /// Тяга активна в состоянии якоря: идущий прожиг или включённый ручной двигатель с дросселем.
+    /// Смена значения между кадрами означает, что прежняя дуга будущего построена в другом
+    /// динамическом режиме и обязана быть переинтегрирована (см. Produce).
+    /// </summary>
+    private static bool IsThrustActive(ShipState state) =>
+        state.Maneuver is { Phase: ManeuverPhase.Burning }
+        || (state.Manual is { } manual && manual.EngineOn && manual.Throttle > 0);
 }
