@@ -63,6 +63,11 @@ internal sealed partial class GameView
 
         foreach (var panelName in LayoutSettings.KnownPanels)
         {
+            if (panelName == "loss" && !LossPanelVisible)
+            {
+                continue;
+            }
+
             if (PanelRect(panelName).Contains(point))
             {
                 return true;
@@ -77,6 +82,11 @@ internal sealed partial class GameView
     {
         foreach (var panelName in LayoutSettings.KnownPanels)
         {
+            if (panelName == "loss" && !LossPanelVisible)
+            {
+                continue;
+            }
+
             var rect = PanelRect(panelName);
             var header = new Rect(rect.X, rect.Y, rect.Width, Math.Min(PanelHeaderHeight, rect.Height));
             if (!header.Contains(point))
@@ -280,12 +290,20 @@ internal sealed partial class GameView
         }
     }
 
+    /// <summary>Панель гибели существует, только пока корабль погиб: живому она не нужна.</summary>
+    private bool LossPanelVisible => OwnShip is { } ship && ship.State.Destroyed;
+
     /// <summary>
-    /// Панель гибели корабля (тикет 67): пока корабль цел — короткая строка; после столкновения —
-    /// имя корабля, тело и момент. Корпус дальше не управляется, панель не меняется.
+    /// Панель гибели корабля (тикет 67): рисуется только после гибели — имя корабля, тело
+    /// и момент столкновения.
     /// </summary>
     private void DrawLossPanel(DrawingContext context)
     {
+        if (!LossPanelVisible || OwnShip is not { } ship)
+        {
+            return;
+        }
+
         var rect = PanelRect("loss");
         FillPanel(context, rect);
         using (context.PushClip(rect))
@@ -293,27 +311,36 @@ internal sealed partial class GameView
             var cursor = new PanelCursor(rect);
             PanelHeader(context, rect, "Корабль потерян", cursor);
 
-            if (OwnShip is not { } ship)
-            {
-                PanelLine(context, cursor, "В сценарии нет своего корабля.", MutedBrush);
-                return;
-            }
-
-            if (!ship.State.Destroyed)
-            {
-                PanelLine(context, cursor, "Корабль цел.", MutedBrush);
-                return;
-            }
-
             PanelLine(context, cursor, $"Корабль {ship.ShipName} уничтожен", DangerBrush, bold: true);
             var bodyName = Bodies.FirstOrDefault(body =>
                     string.Equals(body.Id, ship.State.DestroyedByBodyId, StringComparison.Ordinal))?.Name
                 ?? ship.State.DestroyedByBodyId
                 ?? "?";
-            PanelLine(context, cursor, $"Причина: столкновение с {bodyName}", TextBrush);
+            PanelLine(context, cursor, $"Причина: столкновение с {InstrumentalCase(bodyName)}", TextBrush);
             PanelLine(context, cursor, $"Момент: {CalendarAt(_snapshot?.GameTimeSec ?? 0)}", MutedBrush);
         }
     }
+
+    /// <summary>
+    /// Творительный падеж имени тела карты: «столкновение с Землей, с Солнцем» (тикет 67).
+    /// Таблица покрывает тела солнечной системы (content/systems/sol.json); для неизвестных
+    /// имён имя возвращается как есть — лучше без падежа, чем с исковерканным именем.
+    /// </summary>
+    private static string InstrumentalCase(string name) => name switch
+    {
+        "Солнце" => "Солнцем",
+        "Меркурий" => "Меркурием",
+        "Венера" => "Венерой",
+        "Земля" => "Землей",
+        "Марс" => "Марсом",
+        "Юпитер" => "Юпитером",
+        "Сатурн" => "Сатурном",
+        "Уран" => "Ураном",
+        "Нептун" => "Нептуном",
+        var endsWithA when endsWithA.EndsWith("а", StringComparison.Ordinal) => endsWithA[..^1] + "ой",
+        var endsWithYa when endsWithYa.EndsWith("я", StringComparison.Ordinal) => endsWithYa[..^1] + "ей",
+        _ => name,
+    };
 
     private void DrawShipPanel(DrawingContext context)
     {

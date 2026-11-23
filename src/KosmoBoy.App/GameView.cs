@@ -67,11 +67,12 @@ internal sealed partial class GameView : Control
 
     /// <summary>Гибель корабля (тикет 67): залитый красный круг вместо треугольника.</summary>
     private static readonly IPen WreckPen = new Pen(Solid("#e5484d"), 1.4);
-    /// <summary>Точка предсказанного столкновения (тикет 67): жёлтый круг того же радиуса.</summary>
-    private static readonly IPen ImpactPen = new Pen(Solid("#b8912e"), 1.4);
+    /// <summary>Точка предсказанного столкновения (тикет 67): жёлтый круг, контур по цвету линии.</summary>
+    private static readonly IPen ImpactPlannedPen = new Pen(Solid("#8a94a6"), 1.5);
+    private static readonly IPen ImpactBallisticPen = new Pen(Solid("#4f9bd9"), 1.5);
 
-    /// <summary>Радиус символа корабля и меток гибели/столкновения, px (тикет 67).</summary>
-    private const double ShipSymbolRadiusPx = 12;
+    /// <summary>Радиус меток гибели и предсказанного столкновения, px (тикет 67).</summary>
+    private const double ImpactMarkerRadiusPx = 6;
 
     /// <summary>
     /// Линии орбит тел карты (тикет 65): полупрозрачный серый, ещё более тусклый, чем
@@ -2238,7 +2239,7 @@ internal sealed partial class GameView : Control
             Text(context, label, lastPoint.X + 8, lastPoint.Y - 16, stale ? MutedBrush : AccentBrush, 10);
         }
 
-        // Точка предсказанного столкновения (тикет 67): жёлтый круг того же радиуса, что корабль.
+        // Точка предсказанного столкновения (тикет 67): жёлтый круг; контур — по цвету линии.
         var impactEvent = prediction.Events.FirstOrDefault(item => item.Kind == PredictedEventKind.BodyImpact);
         if (impactEvent is not null)
         {
@@ -2256,7 +2257,8 @@ internal sealed partial class GameView : Control
                 var impactPoint = _camera.WorldToScreen(WorldPosition(nodes[impactIndex]));
                 if (IsInside(impactPoint, 20))
                 {
-                    context.DrawEllipse(ShipBrush, ImpactPen, impactPoint, ShipSymbolRadiusPx, ShipSymbolRadiusPx);
+                    var outlinePen = planned ? ImpactPlannedPen : ImpactBallisticPen;
+                    context.DrawEllipse(ShipBrush, outlinePen, impactPoint, ImpactMarkerRadiusPx, ImpactMarkerRadiusPx);
                 }
             }
         }
@@ -2401,7 +2403,7 @@ internal sealed partial class GameView : Control
             var wreckPoint = _camera.WorldToScreen(ship.State.Motion.PositionM);
             if (IsInside(wreckPoint, 40))
             {
-                context.DrawEllipse(WreckPen.Brush, WreckPen, wreckPoint, ShipSymbolRadiusPx, ShipSymbolRadiusPx);
+                context.DrawEllipse(WreckPen.Brush, WreckPen, wreckPoint, ImpactMarkerRadiusPx, ImpactMarkerRadiusPx);
                 Text(context, "корабль погиб", wreckPoint.X + 10, wreckPoint.Y - 20, DangerBrush, 10);
             }
 
