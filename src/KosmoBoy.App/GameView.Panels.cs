@@ -236,9 +236,11 @@ internal sealed partial class GameView
             PanelLine(context, cursor, $"Доминирующее тело: {dominant}   цель: {target}", TextBrush);
 
             var step = _snapshot is null ? "—" : Formatting.Duration(_snapshot.StepSec);
+            // Панель показывает отображаемый горизонт (тикет 60): на замкнутой орбите это
+            // период (ровно один виток линии), а не расчётный горизонт 1,05·P.
             var prediction = _shipPrediction is null
                 ? (_predictionError ?? "нет")
-                : $"{Formatting.Duration(_shipPrediction.HorizonEndGameTimeSec - _shipPrediction.AnchorGameTimeSec)}" +
+                : $"{Formatting.Duration(DisplayedPredictionEndSec() - _shipPrediction.AnchorGameTimeSec)}" +
                   (_shipPrediction.IsTruncated ? ", обрезан" : string.Empty);
             PanelLine(context, cursor, $"Шаг: {step}   прогноз: {prediction}", TextBrush);
 

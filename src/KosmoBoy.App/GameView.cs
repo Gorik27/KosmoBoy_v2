@@ -168,6 +168,13 @@ internal sealed partial class GameView : Control
 
     /// <summary>Баллистическая линия прогноза (тикет 58): без отложенных приказов.</summary>
     private ShipPrediction? _shipBallisticPrediction;
+
+    /// <summary>
+    /// Отображаемый горизонт прогноза (тикет 60): период замкнутой орбиты, когда экранная
+    /// ветка не длиннее его, — линия рисует ровно один виток, а расчёт остаётся 1,05·P.
+    /// null — гипербола или экранная ветка длиннее периода: рисуется весь прогноз.
+    /// </summary>
+    private double? _forecastDisplayHorizonSec;
     private DominantBodyInfo? _dominantBody;
     private Vec2? _anchorPositionM;
     private ViewLevel _level = ViewLevel.Ship;
@@ -752,6 +759,7 @@ internal sealed partial class GameView : Control
         {
             _shipPrediction = null;
             _shipBallisticPrediction = null;
+            _forecastDisplayHorizonSec = null;
             return;
         }
 
@@ -770,12 +778,19 @@ internal sealed partial class GameView : Control
         var horizonPeriodSec = ForecastHorizon.ClosedPeriodSec(ship, starId);
         var goalSec = 30 * 86_400.0;
         var speedMS = RelativeVelocity(ship).Length;
+        // Отображаемый горизонт по умолчанию — нет (гипербола, нулевая скорость без орбиты):
+        // рисуется весь расчётный прогноз.
+        _forecastDisplayHorizonSec = null;
         if (speedMS > 1e-6)
         {
             var viewportWidth = Bounds.Width > 0 ? Bounds.Width : 1280;
             var viewportHeight = Bounds.Height > 0 ? Bounds.Height : 720;
             var screenSpanM = Math.Max(viewportWidth, viewportHeight) * _camera.MetersPerPixel;
             var screenBranchSec = (screenSpanM * 2) / speedMS;
+            // Отображаемый горизонт (тикет 60): при короткой экранной ветке линия рисует
+            // ровно один виток (период), расчёт остаётся 1,05·P; длинная экранная ветка
+            // и гипербола рисуются целиком.
+            _forecastDisplayHorizonSec = ForecastHorizon.DisplayHorizonSec(horizonPeriodSec, screenBranchSec);
             goalSec = horizonPeriodSec is { } periodSec
                 ? Math.Max(screenBranchSec, periodSec * 1.05)
                 : Math.Clamp(
@@ -786,6 +801,9 @@ internal sealed partial class GameView : Control
         else if (horizonPeriodSec is { } periodSec)
         {
             goalSec = periodSec * 1.05;
+            // Скорость почти нулевая: экранная ветка бесконечна по смыслу, но линия
+            // обязана рисовать один виток, как и при живой скорости (тикет 60).
+            _forecastDisplayHorizonSec = periodSec;
         }
 
         var goal = Math.Max(60, goalSec);
@@ -867,8 +885,26 @@ internal sealed partial class GameView : Control
         {
             _shipPrediction = null;
             _shipBallisticPrediction = null;
+            _forecastDisplayHorizonSec = null;
             _predictionError = exception.Message;
         }
+    }
+
+    /// <summary>
+    /// Конец отображаемого горизонта прогноза (тикет 60): на замкнутой орбите — «якорь + P»
+    /// (ровно один виток), иначе конец расчётного горизонта. Панель состояния показывает
+    /// именно отображаемую длину линии.
+    /// </summary>
+    private double DisplayedPredictionEndSec()
+    {
+        if (_shipPrediction is not { } prediction)
+        {
+            return 0;
+        }
+
+        return _forecastDisplayHorizonSec is { } displaySec
+            ? prediction.AnchorGameTimeSec + displaySec
+            : prediction.HorizonEndGameTimeSec;
     }
 
     /// <summary>
@@ -2008,6 +2044,13 @@ internal sealed partial class GameView : Control
         // как и прежде делала проверка IsFarOutside для крайних узлов.
         const double thinningPx = 1.5;
         var nodes = prediction.Nodes;
+        // Отображаемый горизонт (тикет 60): на замкнутой орбите рисуется ровно один виток —
+        // узлы дальше «якорь + P» не рисуются ни как линия, ни как стыковая хорда, ни как
+        // точка «прогноз». Расчёт при этом покрывает 1,05·P, как раньше.
+        var lastIndex = ForecastHorizon.LastDrawableNodeIndex(
+            nodes,
+            prediction.AnchorGameTimeSec,
+            _forecastDisplayHorizonSec);
         var frameOffset = frameBody?.PositionM ?? new Vec2(0, 0);
         var halfWidthM = Bounds.Width * 0.5 * _camera.MetersPerPixel;
         var halfHeightM = Bounds.Height * 0.5 * _camera.MetersPerPixel;
@@ -2030,7 +2073,7 @@ internal sealed partial class GameView : Control
             }
 
             var start = segment.StartIndex == 0 ? 1 : segment.StartIndex;
-            var end = segment.StartIndex + segment.NodeCount;
+            var end = Math.Min(segment.StartIndex + segment.NodeCount, lastIndex + 1);
             for (var index = start; index < end; index++)
             {
                 var currentScreen = _camera.WorldToScreen(WorldPosition(nodes[index]));
@@ -2050,13 +2093,13 @@ internal sealed partial class GameView : Control
             }
         }
 
-        var finalScreen = _camera.WorldToScreen(WorldPosition(nodes[^1]));
+        var finalScreen = _camera.WorldToScreen(WorldPosition(nodes[lastIndex]));
         if (!IsFarOutside(lastScreen) || !IsFarOutside(finalScreen))
         {
             context.DrawLine(pen, lastScreen, finalScreen);
         }
 
-        var last = prediction.Nodes[^1];
+        var last = nodes[lastIndex];
         var lastPoint = finalScreen;
         if (planned && IsInside(lastPoint))
         {

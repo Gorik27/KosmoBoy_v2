@@ -820,6 +820,48 @@ public sealed class ShipPredictionTests
             "После переключения рамки туда-обратно узлы Земли изменились.");
     }
 
+    [Fact]
+    public void Display_horizon_slices_single_revolution_and_keeps_full_computation()
+    {
+        // Тикет 60: расчёт остаётся 1,05·P (запас гарантирует замыкание витка), но отрисовка
+        // срезает узлы дальше «якорь + P» — линия делает ровно один виток.
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        var ship = Assert.Single(simulation.Snapshot().Ships);
+        var periodNullable = ship.Orbit.PeriodSec;
+        Assert.NotNull(periodNullable);
+        var periodSec = periodNullable!.Value;
+        var anchor = simulation.GameTimeSec;
+
+        var prediction = simulation.PredictShip(ShipOrders.Player, periodSec * 1.05);
+
+        Assert.Equal(PredictionStop.ReachedHorizon, prediction.Stop);
+        // Кэш покрывает 1,05·P: за срезом есть узлы повторного витка.
+        Assert.True(
+            prediction.Nodes[^1].GameTimeSec > anchor + periodSec,
+            "Расчёт должен покрывать 1,05·P, а не ровно P.");
+
+        var lastIndex = ForecastHorizon.LastDrawableNodeIndex(
+            prediction.Nodes, anchor, periodSec);
+        Assert.InRange(lastIndex, 1, prediction.Nodes.Count - 2);
+        Assert.True(prediction.Nodes[lastIndex].GameTimeSec <= anchor + periodSec);
+        Assert.True(prediction.Nodes[lastIndex + 1].GameTimeSec > anchor + periodSec);
+
+        // Без отображаемого горизонта (гипербола) рисуется весь прогноз.
+        Assert.Equal(
+            prediction.Nodes.Count - 1,
+            ForecastHorizon.LastDrawableNodeIndex(prediction.Nodes, anchor, null));
+    }
+
+    [Fact]
+    public void Display_horizon_rule_prefers_period_but_yields_to_screen_branch()
+    {
+        // Тикет 60: экранная ветка короче периода — рисуем период; длиннее — рисуем её,
+        // обрезки нет; незамкнутая орбита отображаемого горизонта не имеет.
+        Assert.Equal(524d * 86_400, ForecastHorizon.DisplayHorizonSec(524d * 86_400, 500d * 86_400));
+        Assert.Null(ForecastHorizon.DisplayHorizonSec(524d * 86_400, 600d * 86_400));
+        Assert.Null(ForecastHorizon.DisplayHorizonSec(null, 100d));
+    }
+
     /// <summary>
     /// Сравнение состояний по полям: запись ShipState сравнивает массивы баков и порядка баков
     /// по ссылке, поэтому два состояния с равными значениями, собранные в разных симуляциях,
