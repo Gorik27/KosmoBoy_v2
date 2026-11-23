@@ -33,6 +33,29 @@ public sealed class WorldTests
     }
 
     [Fact]
+    public void World_snapshot_publishes_orbit_elements() // тикет 65
+    {
+        var snapshot = Simulation.Create(SandboxScenario.Load("orbit-earth-low"), SandboxScenario.Seed).Snapshot();
+
+        Assert.Null(snapshot.Bodies[0].Orbit);
+        var earth = snapshot.Bodies.Single(body => body.Id == "earth");
+        Assert.NotNull(earth.Orbit);
+        Assert.Equal(149_598_020_000, earth.Orbit.SemiMajorAxisM, precision: 3);
+        Assert.Equal(0.01671, earth.Orbit.Eccentricity, precision: 8);
+        Assert.Equal(1.7967641, earth.Orbit.PeriapsisLongitudeRad, precision: 8);
+        // Положение тела лежит на опубликованном эллипсе: расстояние до фокуса
+        // совпадает с полярным уравнением r = a(1 − e²)/(1 + e·cos(θ − ω)).
+        var orbit = earth.Orbit;
+        var angle = Math.Atan2(earth.PositionM.Y, earth.PositionM.X);
+        var expectedR = (orbit.SemiMajorAxisM * (1 - (orbit.Eccentricity * orbit.Eccentricity)))
+                        / (1 + (orbit.Eccentricity * Math.Cos(angle - orbit.PeriapsisLongitudeRad)));
+        var actualR = earth.PositionM.Length;
+        Assert.True(
+            Math.Abs(expectedR - actualR) <= 1e-3 * expectedR,
+            $"Положение Земли ({actualR:0} м) не лежит на орбите снимка ({expectedR:0} м).");
+    }
+
+    [Fact]
     public void Engine_works_with_a_map_that_has_other_body_ids()
     {
         var world = SandboxScenario.Load("orbit-one-star");

@@ -20,4 +20,11 @@ public sealed record BodySnapshot
 
     /// <summary>Признак звезды: её положение всегда в начале координат и от времени не зависит.</summary>
     public required bool IsStar { get; init; }
+
+    /// <summary>
+    /// Орбитальные элементы тела из карты системы — те же, по которым считает эфемерида
+    /// (KeplerEphemeris). Звезда и тела без орбиты — null. Линия орбиты в интерфейсе
+    /// строится по этим элементам (тикет 65); хеш состояния тела не включает.
+    /// </summary>
+    public OrbitElements? Orbit { get; init; }
 }

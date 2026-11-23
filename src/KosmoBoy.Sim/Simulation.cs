@@ -2642,7 +2642,7 @@ public sealed class Simulation
         var bodies = new BodySnapshot[bodyCount + 1];
         var star = _system.Star;
 
-        bodies[0] = ToSnapshot(star.Id, star.Name, star.MassKg, star.RadiusM, Vec2.Zero, Vec2.Zero, isStar: true);
+        bodies[0] = ToSnapshot(star.Id, star.Name, star.MassKg, star.RadiusM, Vec2.Zero, Vec2.Zero, isStar: true, orbit: null);
 
         var ephemerisTime = _gameTimeSec + _ephemerisOffsetSec;
         for (var index = 0; index < bodyCount; index++)
@@ -2657,7 +2657,8 @@ public sealed class Simulation
                 definition.RadiusM,
                 state.PositionM,
                 state.VelocityMS,
-                isStar: false);
+                isStar: false,
+                orbit: definition.Orbit);
         }
 
         return bodies;
@@ -2670,7 +2671,8 @@ public sealed class Simulation
         double radiusM,
         Vec2 positionM,
         Vec2 velocityMS,
-        bool isStar) =>
+        bool isStar,
+        OrbitElements? orbit) =>
         new()
         {
             Id = id,
@@ -2680,6 +2682,7 @@ public sealed class Simulation
             PositionM = positionM,
             VelocityMS = velocityMS,
             IsStar = isStar,
+            Orbit = orbit,
         };
 
     /// <summary>

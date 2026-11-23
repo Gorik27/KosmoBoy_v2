@@ -65,6 +65,15 @@ internal sealed partial class GameView : Control
     private static readonly IPen TrackEllipsePen = new Pen(Solid("#ff7b8a66"), 1);
     private static readonly IPen TrackRayPen = new Pen(Solid("#ff7b8a88"), 1, DashStyle.Dash);
 
+    /// <summary>
+    /// Линии орбит тел карты (тикет 65): полупрозрачный серый, ещё более тусклый, чем
+    /// расчётная линия прогноза (тикет 58, альфа 0x80) — орбита фон, а не траектория полёта.
+    /// Цвет через FromArgb: Avalonia читает 8-значный hex как #AARRGGBB.
+    /// </summary>
+    private static readonly IPen BodyOrbitPen =
+        new Pen(new SolidColorBrush(Color.FromArgb(0x30, 0x8a, 0x94, 0xa6)), 1);
+
+
     // Цвета тел карты — временное решение тикета 41: привязка «id тела → цвет» живёт в коде
     // интерфейса и работает только для солнечной системы (content/systems/sol.json), чтобы не
     // менять отпечаток карт систем (SystemFingerprint). У тел без записи в словаре — серый
@@ -278,6 +287,7 @@ internal sealed partial class GameView : Control
                 DrawGrid(context);
             }
 
+            DrawBodyOrbits(context);
             DrawPrediction(context);
             DrawBodies(context);
             DrawTracks(context);
@@ -2218,6 +2228,94 @@ internal sealed partial class GameView : Control
                 ? "прогноз обрезан"
                 : stale ? "прогноз устарел" : "прогноз";
             Text(context, label, lastPoint.X + 8, lastPoint.Y - 16, stale ? MutedBrush : AccentBrush, 10);
+        }
+    }
+
+    /// <summary>
+    /// Линии орбит тел карты (тикет 65). Элементы приходят из снимка — те же, по которым
+    /// считает эфемерида, поэтому линия — точный путь тела. Эллипс в гелиоцентрических
+    /// координатах: фокус в начале координат (звезда), параметризация по эксцентрической
+    /// аномалии E: p(E) = R(ω)·(a·(cosE − e), a·√(1−e²)·sinE). Линия не имеет горизонта —
+    /// это статичная геометрия, экран её отсекает сам; целиком крошечный эллипс (меньше
+    /// 6 px на экране) не рисуется — точка тела его и так закрывает.
+    /// </summary>
+    private void DrawBodyOrbits(DrawingContext context)
+    {
+        const double minScreenRadiusPx = 6;
+
+        // Видимая область в мировых координатах (с запасом 10 %) — для отсечения орбит
+        // целиком вне экрана, чтобы крупный план не платил за линии чужих орбит.
+        var halfWidthM = Bounds.Width * 0.5 * _camera.MetersPerPixel;
+        var halfHeightM = Bounds.Height * 0.5 * _camera.MetersPerPixel;
+        var marginM = Math.Max(halfWidthM, halfHeightM) * 0.1;
+        var visibleMinX = _camera.CenterM.X - halfWidthM - marginM;
+        var visibleMaxX = _camera.CenterM.X + halfWidthM + marginM;
+        var visibleMinY = _camera.CenterM.Y - halfHeightM - marginM;
+        var visibleMaxY = _camera.CenterM.Y + halfHeightM + marginM;
+
+        foreach (var body in Bodies)
+        {
+            if (body.Orbit is not { } orbit)
+            {
+                continue;
+            }
+
+            var semiMinorM = orbit.SemiMajorAxisM * Math.Sqrt(1 - (orbit.Eccentricity * orbit.Eccentricity));
+            var screenSemiMajorPx = orbit.SemiMajorAxisM / _camera.MetersPerPixel;
+            var screenSemiMinorPx = semiMinorM / _camera.MetersPerPixel;
+            if (Math.Max(screenSemiMajorPx, screenSemiMinorPx) < minScreenRadiusPx)
+            {
+                continue;
+            }
+
+            // Math.SinCos возвращает (sin, cos) — порядок деконструкции критичен (тикет 43):
+            // перепутанный порядок поворачивал эллипс на π/2−ω вместо ω, и тела сходили с линии.
+            var (sinW, cosW) = Math.SinCos(orbit.PeriapsisLongitudeRad);
+
+            // Габарит повёрнутого эллипса (центр смещён от фокуса на c·(−cosω, −sinω),
+            // c = a·e); орбита целиком вне видимой области не рисуется.
+            var focusOffsetXM = -orbit.SemiMajorAxisM * orbit.Eccentricity * cosW;
+            var focusOffsetYM = -orbit.SemiMajorAxisM * orbit.Eccentricity * sinW;
+            var halfWidthOrbitM = Math.Sqrt(
+                (orbit.SemiMajorAxisM * cosW * orbit.SemiMajorAxisM * cosW)
+                + (semiMinorM * sinW * semiMinorM * sinW));
+            var halfHeightOrbitM = Math.Sqrt(
+                (orbit.SemiMajorAxisM * sinW * orbit.SemiMajorAxisM * sinW)
+                + (semiMinorM * cosW * semiMinorM * cosW));
+            if (focusOffsetXM + halfWidthOrbitM < visibleMinX
+                || focusOffsetXM - halfWidthOrbitM > visibleMaxX
+                || focusOffsetYM + halfHeightOrbitM < visibleMinY
+                || focusOffsetYM - halfHeightOrbitM > visibleMaxY)
+            {
+                continue;
+            }
+
+            // Адаптивная плотность полилинии (тикет 65, расхождение в СО тела): 256 хорд
+            // эллипса 1 а.е. провисают на ~11 000 км — на планетном зуме линия шла мимо
+            // центра Земли. Провисание хорды s = (Δs)²/(8·r) px; требуя s ≤ 1,5 px,
+            // получаем N ≥ 2π·sqrt(r_px/12). Потолок 16 384 точки держит провисание в
+            // пределах ~2 px при любом зуме.
+            var sampleCount = (int)Math.Clamp(
+                Math.Ceiling(2 * Math.PI * Math.Sqrt(screenSemiMajorPx / 12.0)),
+                256,
+                16_384);
+
+            var points = new Point[sampleCount + 1];
+            for (var index = 0; index <= sampleCount; index++)
+            {
+                var eccentricAnomaly = 2 * Math.PI * index / sampleCount;
+                var xPerifocal = orbit.SemiMajorAxisM * (Math.Cos(eccentricAnomaly) - orbit.Eccentricity);
+                var yPerifocal = semiMinorM * Math.Sin(eccentricAnomaly);
+                var positionM = new Vec2(
+                    (xPerifocal * cosW) - (yPerifocal * sinW),
+                    (xPerifocal * sinW) + (yPerifocal * cosW));
+                points[index] = _camera.WorldToScreen(positionM);
+            }
+
+            for (var index = 1; index < points.Length; index++)
+            {
+                context.DrawLine(BodyOrbitPen, points[index - 1], points[index]);
+            }
         }
     }
 
