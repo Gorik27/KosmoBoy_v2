@@ -100,6 +100,22 @@ public sealed class ShipForecastProducer
     // тяги меняет будущую траекторию без смены поколения — кэш подлежит пересборке.
     private bool? _thrustAtBuild;
 
+    // Скорость и запас топлива корабля в состоянии якоря на момент постройки кэша (см. Produce):
+    // баллистическая дуга — чистый coast из скорости якоря, и каждый накопленный прожигом Δv
+    // уводит факт от этой дуги. Триггер по ним действует только для баллистического задания:
+    // его состояние стрипнуто (Maneuver и Manual равны null), и скольжение дуги к новому якорю
+    // держало бы скорость начала прожига. Расчётное задание скользит правомерно — его кэш
+    // интегрирует маневр целиком. Топливо — признак «с последней постройки менялась масса»:
+    // масса меняется только тягой (и заправкой), поэтому в чистой гравитации триггер молчит и
+    // кэш не перестраивается каждый кадр на любом ускорении времени.
+    private Vec2? _velocityAtBuild;
+    private double _fillAtBuildKg = double.NaN;
+
+    // Допуск накопленного Δv (м/с) с последней постройки кэша (тикет 62): после прожига топлива
+    // и ухода скорости якоря от построенной дуги сверх допуска кэш пересобирается с якоря —
+    // иначе линия отставала бы от разгона.
+    private const double RebuildDeltaVMs = 0.5;
+
     // Состояние последней публикации (тикет 56): чтобы повторный кадр с тем же срезом
     // вернул прежний экземпляр прогноза, не перекладывая массив узлов заново.
     private ShipPrediction? _published;
@@ -120,16 +136,26 @@ public sealed class ShipForecastProducer
     {
         ArgumentNullException.ThrowIfNull(job);
 
-        // Смена режима тяги без смены поколения (баллистическая линия, тикет 59-следование):
-        // поколение поднимается при принятии приказа, когда прожиг ещё не идёт; кэш, построенный
-        // до начала прожига, навсегда держит до-прожиговую дугу будущего — при переходе
-        // тяга включена/выключена кэш пересобирается с якоря.
+        // Смена режима тяги без смены поколения (тикет 61) и накопленный прожигом Δv у
+        // баллистического задания (тикет 62). Баллистический якорь стрипнут (Maneuver и Manual
+        // равны null): его дуга — coast из скорости якоря, и пока прожиг накапливает Δv сверх
+        // допуска, кэш обязан пересобираться с якоря, иначе скользящая дуга навсегда держала бы
+        // скорость начала прожига. Расчётное задание скользит правомерно — его кэш интегрирует
+        // маневр целиком, и пересобирать его на каждый шаг разгона не нужно. Условие «масса
+        // изменилась» (тягой или заправкой) отсекает чистую гравитацию: без него дрейф скорости
+        // в орбитальном полёте перестраивал бы кэш каждый кадр.
         var thrustAtAnchor = IsThrustActive(job.ShipState);
+        var fillKg = TotalFillKg(job.ShipState);
+        var isBallisticAnchor = job.ShipState.Maneuver is null && job.ShipState.Manual is null;
+        var driftMS = _velocityAtBuild is { } builtVelocity
+            ? (job.ShipState.Motion.VelocityMS - builtVelocity).Length
+            : 0;
         if (_cache is null
             || _side != job.Side
             || !string.Equals(_approachBodyId, job.ApproachBodyId, StringComparison.Ordinal)
             || _generation != job.Generation
-            || _thrustAtBuild != thrustAtAnchor)
+            || _thrustAtBuild != thrustAtAnchor
+            || (isBallisticAnchor && fillKg != _fillAtBuildKg && driftMS > RebuildDeltaVMs))
         {
             // Приказ меняет будущую траекторию — прошлый кэш больше не ответ, пересборка с якоря.
             _cache = job.Builder.StartCache(
@@ -142,6 +168,8 @@ public sealed class ShipForecastProducer
             _approachBodyId = job.ApproachBodyId;
             _generation = job.Generation;
             _thrustAtBuild = thrustAtAnchor;
+            _velocityAtBuild = job.ShipState.Motion.VelocityMS;
+            _fillAtBuildKg = fillKg;
         }
         else
         {
@@ -244,9 +272,15 @@ public sealed class ShipForecastProducer
     /// <summary>
     /// Тяга активна в состоянии якоря: идущий прожиг или включённый ручной двигатель с дросселем.
     /// Смена значения между кадрами означает, что прежняя дуга будущего построена в другом
-    /// динамическом режиме и обязана быть переинтегрирована (см. Produce).
+    /// динамическом режиме и обязана быть переинтегрирована (см. Produce). Для баллистической
+    /// линии, чьё состояние якоря стрипнуто, всегда false — её дуга coast в любом режиме тяги,
+    /// свежесть держит триггер Δv тикета 62.
     /// </summary>
     private static bool IsThrustActive(ShipState state) =>
         state.Maneuver is { Phase: ManeuverPhase.Burning }
         || (state.Manual is { } manual && manual.EngineOn && manual.Throttle > 0);
+
+    /// <summary>Суммарная заправка баков состояния — признак прожига для триггера тикета 62.</summary>
+    private static double TotalFillKg(ShipState state) =>
+        state.Tanks.Sum(tank => tank.FillKg);
 }

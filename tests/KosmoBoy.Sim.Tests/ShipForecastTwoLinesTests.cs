@@ -49,6 +49,36 @@ public sealed class ShipForecastTwoLinesTests
     }
 
     [Fact]
+    public void Ballistic_line_during_burn_is_a_coast_and_differs_from_the_planned_line()
+    {
+        // Тикет 62: баллистическая линия учитывает только ускорение, накопленное к якорю.
+        // Идущий прожиг стрипается вместе с будущими фазами: линия — чистый coast из текущего
+        // состояния, без продолжения тяги, поэтому линии во время прожига различны.
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        simulation.Submit(ShipOrders.Burn(5_700));
+        SandboxScenario.AdvanceThrough(simulation, 1_510);
+        var ship = Assert.Single(
+            simulation.Snapshot().Ships,
+            candidate => candidate.State.Side == ShipOrders.Player).State;
+        Assert.True(ship.Maneuver is { Phase: ManeuverPhase.Burning }, "Ожидался идущий прожиг.");
+
+        var ballistic = simulation.PredictShipBallistic(ShipOrders.Player, 1_200);
+        var planned = simulation.PredictShip(ShipOrders.Player, 1_200, stepBudget: null);
+
+        // Ни грамма топлива за баллистическую линию: остаток прожига в неё не входит.
+        var anchorFillKg = ballistic.Nodes[0].State.Tanks.Sum(tank => tank.FillKg);
+        var ballisticFillKg = ballistic.Nodes[^1].State.Tanks.Sum(tank => tank.FillKg);
+        Assert.Equal(anchorFillKg, ballisticFillKg);
+
+        // Расчётная линия продолжает прожиг и потому тратит топливо и уходит от баллистической.
+        var plannedFillKg = planned.Nodes[^1].State.Tanks.Sum(tank => tank.FillKg);
+        Assert.True(plannedFillKg < anchorFillKg, "Расчётная линия не продолжила прожиг.");
+        var gapM = ballistic.Nodes[^1].State.Motion.PositionM.DistanceTo(
+            planned.Nodes[^1].State.Motion.PositionM);
+        Assert.True(gapM > 1000, $"Линии совпали во время прожига: расхождение {gapM:0} м.");
+    }
+
+    [Fact]
     public void Ballistic_line_ignores_the_planned_maneuver_and_matches_a_free_flight()
     {
         var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
@@ -73,6 +103,26 @@ public sealed class ShipForecastTwoLinesTests
         var actual = Assert.Single(freeFlight.Snapshot().Ships).State;
         var errorM = ballisticEnd.Motion.PositionM.DistanceTo(actual.Motion.PositionM);
         Assert.True(errorM <= 100, $"Баллистическая линия разошлась со свободным полётом на {errorM:0.###} м.");
+    }
+
+    [Fact]
+    public void StripPlannedOrders_during_a_burn_leaves_a_pure_coast_state()
+    {
+        // Тикет 62, ядро механизма: идущий прожиг стрипается, как и будущие фазы, —
+        // баллистическая линия стартует из состояния «тяга прекратилась на якоре».
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        simulation.Submit(ShipOrders.Burn(5_700));
+        SandboxScenario.AdvanceThrough(simulation, 1_510);
+        var midBurn = Assert.Single(
+            simulation.Snapshot().Ships,
+            ship => ship.State.Side == ShipOrders.Player).State;
+        Assert.True(midBurn.Maneuver is { Phase: ManeuverPhase.Burning }, "Ожидалась середина прожига.");
+
+        var coast = ShipForecastBuilder.StripPlannedOrders(midBurn);
+        Assert.Null(coast.Maneuver);
+        Assert.Null(coast.Manual);
+        Assert.Equal(midBurn.Motion, coast.Motion);
+        Assert.Equal(midBurn.Tanks, coast.Tanks);
     }
 
     [Fact]
