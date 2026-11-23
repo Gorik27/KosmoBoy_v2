@@ -26,6 +26,9 @@ public enum AdvanceStop
 
     /// <summary>Дошло время приказа.</summary>
     Order = 7,
+
+    /// <summary>Корабль или приманка столкнулись с телом карты: объект уничтожен (тикет 66).</summary>
+    Collision = 8,
 }
 
 /// <summary>Результат <see cref="Simulation.AdvanceTo"/>: достигнутое время и причина остановки.</summary>

@@ -774,7 +774,7 @@ internal sealed partial class GameView : Control
 
     private void UpdateShipPrediction()
     {
-        if (_simulation is null || _observation?.OwnShip is not { } ship)
+        if (_simulation is null || _observation?.OwnShip is not { } ship || ship.State.Destroyed)
         {
             _shipPrediction = null;
             _shipBallisticPrediction = null;
@@ -2358,8 +2358,9 @@ internal sealed partial class GameView : Control
 
     private void DrawOwnShip(DrawingContext context)
     {
-        if (_observation?.OwnShip is not { } ship)
+        if (_observation?.OwnShip is not { } ship || ship.State.Destroyed)
         {
+            // Погибший корабль не рисуется: место гибели показано телом и событием журнала.
             return;
         }
 
@@ -2590,7 +2591,7 @@ internal sealed partial class GameView : Control
 
         foreach (var ship in _snapshot.Ships)
         {
-            if (ship.State.Side == _playerSide)
+            if (ship.State.Side == _playerSide || ship.State.Destroyed)
             {
                 continue;
             }

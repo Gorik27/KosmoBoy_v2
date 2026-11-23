@@ -92,7 +92,7 @@ internal sealed class SensorSystem
             var nearestRangeM = double.PositiveInfinity;
             foreach (var target in objects)
             {
-                if (target.Side == observerObject.Side)
+                if (target.Side == observerObject.Side || target.Destroyed)
                 {
                     continue;
                 }
@@ -152,8 +152,9 @@ internal sealed class SensorSystem
             }
 
             var observerObject = FindShip(objects, side);
-            if (observerObject is null)
+            if (observerObject is null || observerObject.Destroyed)
             {
+                // Погибший корабль не наблюдает: его треки замирают и уходят в потерю сами.
                 continue;
             }
 
@@ -163,7 +164,7 @@ internal sealed class SensorSystem
 
             foreach (var target in objects)
             {
-                if (target.Side == side)
+                if (target.Side == side || target.Destroyed)
                 {
                     continue;
                 }

@@ -54,8 +54,9 @@ internal static class WarningRules
     /// <summary>Уровень события журнала, когда событие принадлежит игроку или миру.</summary>
     public static WarningLevel ForPlayerEvent(SimEventKind kind) => kind switch
     {
-        // Ресурс кончился: вернуть его нельзя, это точка невозврата.
-        SimEventKind.ResourceExhausted => WarningLevel.Danger,
+        // Ресурс кончился или корабль погиб: вернуть ничего нельзя, это точки невозврата.
+        SimEventKind.ResourceExhausted
+            or SimEventKind.ShipDestroyed => WarningLevel.Danger,
 
         // Всё это исправляется следующим приказом или повторной попыткой.
         SimEventKind.OrderRejected
@@ -94,6 +95,8 @@ internal static class JournalText
         SimEventKind.TrackLost => "Контакт потерян.",
         SimEventKind.DecoyLaunched => "Приманка отстрелена.",
         SimEventKind.DecoyExpired => "Приманка сгорела.",
+        SimEventKind.ShipDestroyed => "Корабль уничтожен.",
+        SimEventKind.DecoyDestroyed => "Приманка уничтожена.",
         _ => kindName,
     };
 }

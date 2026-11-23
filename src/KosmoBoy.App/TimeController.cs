@@ -114,6 +114,7 @@ internal sealed class TimeController
             AdvanceStop.Launch => "Остановка: пуск ракеты.",
             AdvanceStop.Impact => "Остановка: поражение.",
             AdvanceStop.Alarm => "Остановка: будильник программы.",
+            AdvanceStop.Collision => "Остановка: столкновение с телом.",
             _ => "Остановка времени.",
         };
     }

@@ -53,6 +53,12 @@ public enum SimEventKind
 
     /// <summary>Приманка сгорела и исчезла из мира.</summary>
     DecoyExpired = 16,
+
+    /// <summary>Корабль погиб: столкновение с телом карты.</summary>
+    ShipDestroyed = 17,
+
+    /// <summary>Приманка погибла: столкновение с телом карты.</summary>
+    DecoyDestroyed = 18,
 }
 
 /// <summary>

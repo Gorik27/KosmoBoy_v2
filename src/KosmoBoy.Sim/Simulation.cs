@@ -36,6 +36,14 @@ internal readonly record struct WorldStep(
     IReadOnlyList<WorldEvent> Events,
     bool ResourceExhausted);
 
+/// <summary>Итог полного шага: продолжать, исчерпан ресурс или произошло столкновение (тикет 66).</summary>
+internal enum CommitOutcome
+{
+    None,
+    Resource,
+    Collision,
+}
+
 /// <summary>
 /// Единственный фасад симуляции: его интерфейс и есть граница мира.
 /// Интерфейс, консоль, тесты, ИИ и скрипты — равноправные клиенты этого класса;
@@ -63,6 +71,12 @@ public sealed class Simulation
     internal const double TimeEpsilonValue = 1e-9;
 
     private const double TimeEpsilon = TimeEpsilonValue;
+
+    /// <summary>
+    /// Допуск времени столкновения, с (тикет 66): тот же, что у событийных функций тикета 17 —
+    /// деление пополам сжимает интервал пересечения радиуса тела до этой величины.
+    /// </summary>
+    private const double CollisionTimeToleranceSec = 0.1;
 
     private readonly WorldDefinition _world;
     private readonly StarSystemDefinition _system;
@@ -287,6 +301,16 @@ public sealed class Simulation
                 order.Side,
                 order.Kind,
                 $"Приказ «{DataNames.Of(order.Kind)}»: у стороны «{order.Side}» нет корабля, мир не изменён.");
+            return;
+        }
+
+        if (_shipStates[shipIndex].Destroyed)
+        {
+            Emit(
+                SimEventKind.OrderRejected,
+                order.Side,
+                order.Kind,
+                $"Приказ «{DataNames.Of(order.Kind)}»: корабль стороны «{order.Side}» уничтожен, мир не изменён.");
             return;
         }
 
@@ -1066,6 +1090,14 @@ public sealed class Simulation
 
         while (true)
         {
+            // Объект, уже находящийся внутри тела на границе шага (например, после загрузки
+            // такого состояния), уничтожается немедленно, без продвижения времени.
+            if (ResolveBoundaryCollision())
+            {
+                OnStateChanged();
+                return AdvanceStop.Collision;
+            }
+
             if (ApplyDueOrdersAtBoundary())
             {
                 stateChanged = true;
@@ -1095,12 +1127,12 @@ public sealed class Simulation
                     break;
                 }
 
-                var resource = CommitStep(stepSec);
+                var outcome = CommitStep(stepSec);
                 advanced = true;
-                if (resource)
+                if (outcome is CommitOutcome.Collision or CommitOutcome.Resource)
                 {
                     OnStateChanged();
-                    return AdvanceStop.Resource;
+                    return outcome == CommitOutcome.Collision ? AdvanceStop.Collision : AdvanceStop.Resource;
                 }
 
                 if (ApplyDueOrdersAtBoundary())
@@ -1142,12 +1174,12 @@ public sealed class Simulation
 
             if (eventTimeSec <= goalSec + TimeEpsilon && Math.Abs(stopSec - eventTimeSec) <= TimeEpsilon)
             {
-                var resource = CommitStep(stopSec - _stepBoundaryTimeSec);
+                var outcome = CommitStep(stopSec - _stepBoundaryTimeSec);
                 advanced = true;
-                if (resource)
+                if (outcome is CommitOutcome.Collision or CommitOutcome.Resource)
                 {
                     OnStateChanged();
-                    return AdvanceStop.Resource;
+                    return outcome == CommitOutcome.Collision ? AdvanceStop.Collision : AdvanceStop.Resource;
                 }
 
                 continue;
@@ -1205,6 +1237,16 @@ public sealed class Simulation
                     pending.Order.Side,
                     pending.Order.Kind,
                     $"Приказ «{DataNames.Of(pending.Order.Kind)}»: у стороны «{pending.Order.Side}» нет корабля, мир не изменён.");
+                continue;
+            }
+
+            if (_stepBoundaryShipStates[shipIndex].Destroyed)
+            {
+                Emit(
+                    SimEventKind.OrderRejected,
+                    pending.Order.Side,
+                    pending.Order.Kind,
+                    $"Приказ «{DataNames.Of(pending.Order.Kind)}»: корабль стороны «{pending.Order.Side}» уничтожен, мир не изменён.");
                 continue;
             }
 
@@ -1768,6 +1810,12 @@ public sealed class Simulation
         {
             var state = _stepBoundaryShipStates[index];
 
+            // Погибший корабль не создаёт внутренних событий: его маневры сброшены (тикет 66).
+            if (state.Destroyed)
+            {
+                continue;
+            }
+
             // Ручной двигатель горит без отсечки по Δv: точное событие — когда кончится топливо,
             // иначе шаг в часы перепрыгнул бы момент, когда двигатель заглох.
             if (state.Manual is { EngineOn: true, Throttle: > 0 } manualBurn
@@ -1866,6 +1914,15 @@ public sealed class Simulation
 
         for (var index = 0; index < _stepBoundaryShipStates.Length; index++)
         {
+            var state = _stepBoundaryShipStates[index];
+
+            // Погибший корабль не интегрируется: состояние замирает в точке гибели (тикет 66).
+            if (state.Destroyed)
+            {
+                ships[index] = state;
+                continue;
+            }
+
             var runtime = _shipRuntimes[index];
             var result = ShipDynamics.Step(
                 _stepBoundaryShipStates[index],
@@ -1898,12 +1955,23 @@ public sealed class Simulation
         return new WorldStep(probe, ships, decoys, events, resourceExhausted);
     }
 
-    /// <summary>Сделать полный шаг и сдвинуть границу; события шага попадают в журнал.</summary>
-    private bool CommitStep(double stepSec)
+    /// <summary>
+    /// Сделать полный шаг и сдвинуть границу; события шага попадают в журнал. Если внутри шага
+    /// объект пересёк радиус тела (тикет 66), шаг дробится делением пополам до допуска и мир
+    /// коммитится на найденный под-шаг: столкновение — точное событие.
+    /// </summary>
+    private CommitOutcome CommitStep(double stepSec)
     {
         var result = StepWorld(stepSec, collectEvents: true);
+        var commitTimeSec = stepSec;
+        var hit = CollisionSystem.Find(result.Ships, result.Decoys, CollisionBodiesAt(_stepBoundaryTimeSec + stepSec));
+        if (hit is not null)
+        {
+            commitTimeSec = ResolveImpactSubStep(stepSec);
+            result = StepWorld(commitTimeSec, collectEvents: true);
+        }
 
-        _stepBoundaryTimeSec += stepSec;
+        _stepBoundaryTimeSec += commitTimeSec;
         _stepBoundaryProbe = result.Probe;
         _stepBoundaryShipStates = result.Ships;
         _stepBoundaryDecoys = result.Decoys;
@@ -1912,11 +1980,19 @@ public sealed class Simulation
         _decoys = [.. result.Decoys];
         _gameTimeSec = _stepBoundaryTimeSec;
 
+        if (hit is not null)
+        {
+            // Объекты, вошедшие в тело за под-шаг, уничтожаются: корабль замирает, приманка
+            // удаляется. Уничтожение мимо границы шага невозможно: проверка шла по состоянию
+            // именно на этой границе.
+            ApplyDestruction(CollisionSystem.Find(_stepBoundaryShipStates, _stepBoundaryDecoys, CollisionBodiesAt(_stepBoundaryTimeSec))!);
+        }
+
         ExpireDecoys();
         RecordHistory(_stepBoundaryTimeSec);
         ApplySensorEvents(_sensors.Update(
             _stepBoundaryTimeSec,
-            stepSec,
+            commitTimeSec,
             BuildSensorObjects(_stepBoundaryShipStates, _stepBoundaryDecoys),
             _history));
 
@@ -1925,7 +2001,117 @@ public sealed class Simulation
             EmitAt(worldEvent);
         }
 
-        return result.ResourceExhausted;
+        if (hit is not null)
+        {
+            return CommitOutcome.Collision;
+        }
+
+        return result.ResourceExhausted ? CommitOutcome.Resource : CommitOutcome.None;
+    }
+
+    /// <summary>
+    /// Проверить границу шага: живой объект уже внутри тела — уничтожить немедленно на том же
+    /// моменте. Нужно после загрузки состояния с объектом в теле и после дробёных шагов.
+    /// </summary>
+    private bool ResolveBoundaryCollision()
+    {
+        var hit = CollisionSystem.Find(
+            _stepBoundaryShipStates,
+            _stepBoundaryDecoys,
+            CollisionBodiesAt(_stepBoundaryTimeSec));
+        if (hit is null)
+        {
+            return false;
+        }
+
+        _gameTimeSec = _stepBoundaryTimeSec;
+        ApplyDestruction(hit);
+        SyncDisplayToBoundary();
+        return true;
+    }
+
+    /// <summary>
+    /// Сжать интервал столкновения делением пополам: от границы шага интегрируются пробные
+    /// под-шаги без записи событий, пока интервал не станет меньше допуска. Возвращается
+    /// под-шаг, на котором объект уже внутри тела, — на нём мир и коммитится.
+    /// </summary>
+    private double ResolveImpactSubStep(double stepSec)
+    {
+        var lo = 0d;
+        var hi = stepSec;
+        while (hi - lo > CollisionTimeToleranceSec)
+        {
+            var mid = lo + ((hi - lo) / 2);
+            var trial = StepWorld(mid, collectEvents: false);
+            var bodies = CollisionBodiesAt(_stepBoundaryTimeSec + mid);
+            if (CollisionSystem.Find(trial.Ships, trial.Decoys, bodies) is not null)
+            {
+                hi = mid;
+            }
+            else
+            {
+                lo = mid;
+            }
+        }
+
+        return hi;
+    }
+
+    /// <summary>Уничтожить объекты столкновения: корабль замирает с признаком, приманка удаляется.</summary>
+    private void ApplyDestruction(CollisionHit hit)
+    {
+        if (hit.IsShip)
+        {
+            var shipIndex = hit.ShipIndex;
+            var side = _stepBoundaryShipStates[shipIndex].Side;
+            _stepBoundaryShipStates[shipIndex] = _stepBoundaryShipStates[shipIndex] with
+            {
+                Destroyed = true,
+                Maneuver = null,
+                Manual = null,
+            };
+            _shipStates[shipIndex] = _stepBoundaryShipStates[shipIndex];
+            _trajectoryGenerations[SideIndexOf(side)]++;
+            Emit(
+                SimEventKind.ShipDestroyed,
+                side,
+                orderKind: null,
+                message: $"Корабль «{_shipRuntimes[shipIndex].Definition.Name}» уничтожен: столкновение с телом «{hit.BodyName}».");
+            // Отложенные приказы стороны остаются в очереди: когда придёт их время, они будут
+            // отклонены как приказы погибшему кораблю — след в журнале сохранится.
+        }
+        else
+        {
+            var decoy = _stepBoundaryDecoys.Single(item => item.Id == hit.DecoyId);
+            _stepBoundaryDecoys.Remove(decoy);
+            _decoys = [.. _stepBoundaryDecoys];
+            Emit(
+                SimEventKind.DecoyDestroyed,
+                decoy.Side,
+                orderKind: null,
+                message: $"Приманка «{decoy.Definition.Type}» (№ {decoy.Id}) уничтожена: столкновение с телом «{hit.BodyName}».");
+        }
+    }
+
+    /// <summary>Тела карты для проверки столкновений на момент: звезда в начале координат, тела из эфемерид.</summary>
+    private CollisionBody[] CollisionBodiesAt(double gameTimeSec)
+    {
+        var bodies = new CollisionBody[_system.Bodies.Count + 1];
+        var star = _system.Star;
+        bodies[0] = new CollisionBody(star.Id, star.Name, Vec2.Zero, star.RadiusM);
+
+        var ephemerisTime = gameTimeSec + _ephemerisOffsetSec;
+        for (var index = 0; index < _system.Bodies.Count; index++)
+        {
+            var definition = _system.Bodies[index];
+            bodies[index + 1] = new CollisionBody(
+                definition.Id,
+                definition.Name,
+                _ephemeris.StateAt(index, ephemerisTime).PositionM,
+                definition.RadiusM);
+        }
+
+        return bodies;
     }
 
     /// <summary>
@@ -2031,6 +2217,12 @@ public sealed class Simulation
         if (!_knownSides.Contains(side))
         {
             throw new ArgumentException($"Side '{side}' is not part of the scenario.", nameof(side));
+        }
+
+        // Прогноз траектории погибшего корабля невозможен: он больше не летит (тикет 66).
+        if (TryGetShipIndex(side, out var destroyedIndex) && _shipStates[destroyedIndex].Destroyed)
+        {
+            throw new InvalidOperationException($"The ship of side '{side}' is destroyed and cannot be predicted.");
         }
 
         if (!TryGetShipIndex(side, out _))
@@ -2285,6 +2477,14 @@ public sealed class Simulation
         for (var index = 0; index < _stepBoundaryShipStates.Length; index++)
         {
             var state = _stepBoundaryShipStates[index];
+
+            // Погибший корабль из правила шага исключён: его замёрзшее положение у тела
+            // иначе сжимало бы шаг до минимума навсегда (тикет 66).
+            if (state.Destroyed)
+            {
+                continue;
+            }
+
             stepSec = Math.Min(stepSec, _stepRule.Choose(state.Motion.PositionM, _stepBoundaryTimeSec));
             anyObject = true;
 
@@ -2364,7 +2564,8 @@ public sealed class Simulation
                 RadarActive: _sensors.StateOf(index).RadarActive,
                 EcmMode: _sensors.StateOf(index).EcmMode,
                 RadarTransmitPowerW: suite?.Channels.Radar.TransmitPowerW ?? 0,
-                RadarAntennaGain: suite?.Channels.Radar.AntennaGain ?? 0);
+                RadarAntennaGain: suite?.Channels.Radar.AntennaGain ?? 0,
+                Destroyed: state.Destroyed);
         }
 
         for (var index = 0; index < decoys.Count; index++)
@@ -2411,14 +2612,17 @@ public sealed class Simulation
         for (var index = 0; index < _stepBoundaryShipStates.Length; index++)
         {
             var state = _stepBoundaryShipStates[index];
-            var (thrustN, _) = ActiveThrust(index, state);
+            // Погибший корабль не излучает: в буфере задержки света остаётся замёрзшая точка
+            // без факела и радара, чтобы индексы объектов не съехали (тикет 66).
+            var destroyed = state.Destroyed;
+            var (thrustN, _) = destroyed ? (0d, 0d) : ActiveThrust(index, state);
             objects[index] = new HistoryObject(
                 index,
                 state.Motion,
                 state.AngleRad,
                 thrustN,
-                _sensors.StateOf(index).RadarActive,
-                _sensors.StateOf(index).EcmMode);
+                !destroyed && _sensors.StateOf(index).RadarActive,
+                destroyed ? EcmMode.Off : _sensors.StateOf(index).EcmMode);
         }
 
         for (var index = 0; index < _stepBoundaryDecoys.Count; index++)

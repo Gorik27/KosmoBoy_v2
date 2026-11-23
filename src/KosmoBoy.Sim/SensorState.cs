@@ -37,7 +37,8 @@ internal sealed record SensorObject(
     bool RadarActive,
     EcmMode EcmMode,
     double RadarTransmitPowerW,
-    double RadarAntennaGain);
+    double RadarAntennaGain,
+    bool Destroyed = false);
 
 /// <summary>
 /// Измерение канала или слияние каналов: то, из чего строится трек. Время измерения —

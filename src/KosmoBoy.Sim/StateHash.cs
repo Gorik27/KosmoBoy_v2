@@ -180,6 +180,7 @@ internal static class StateHash
                 }).ToArray(),
                 tank_order = state.TankOrder.ToArray(),
                 ammo_count = state.AmmoCount,
+                destroyed = state.Destroyed,
                 maneuver = Canonical(state.Maneuver),
                 manual = Canonical(state.Manual),
             };

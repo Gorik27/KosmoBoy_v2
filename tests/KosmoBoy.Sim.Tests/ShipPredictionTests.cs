@@ -274,7 +274,9 @@ public sealed class ShipPredictionTests
             "forecast-past-events",
             SensorScenarios.Orbit(
                 "earth",
-                semiMajorAxisM: 6_800_000,
+                // Перицентр 6800 км над центром Земли — над поверхностью: столкновение (тикет 66)
+                // иначе погубило бы корабль до сближения.
+                semiMajorAxisM: 8_000_000,
                 eccentricity: 0.15,
                 periapsisLongitudeRad: 0,
                 meanAnomalyRad: Math.PI),

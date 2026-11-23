@@ -211,10 +211,10 @@ public sealed class PanelDataTests
         Assert.True(approach.GameTimeSec <= prediction.HorizonEndGameTimeSec);
         Assert.True(approach.DistanceM > 0);
 
-        // Перицентр орбиты a = 6800 км и e = 0,15 — это 5780 км над центром Земли.
+        // Перицентр орбиты a = 8000 км и e = 0,15 — это 6800 км над центром Земли.
         Assert.True(
-            Math.Abs(approach.DistanceM - 5_780_000) <= 1_000,
-            $"Сближение {approach.DistanceM:0} м вместо перицентра 5 780 000 м.");
+            Math.Abs(approach.DistanceM - 6_800_000) <= 1_000,
+            $"Сближение {approach.DistanceM:0} м вместо перицентра 6 800 000 м.");
     }
 
     [Fact]
@@ -288,10 +288,14 @@ public sealed class PanelDataTests
         Assert.Contains("не найдено", exception.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>Корабль на вытянутой околоземной орбите: в горизонт попадает прохождение перицентра.</summary>
+    /// <summary>
+    /// Корабль на вытянутой околоземной орбите: в горизонт попадает прохождение перицентра.
+    /// Перицентр 6800 км — над поверхностью Земли (6371 км): со столкновениями (тикет 66)
+    /// орбита с перицентром внутри планеты кончалась бы гибелью корабля до перицентра.
+    /// </summary>
     private static WorldDefinition EccentricPlayerScenario() => SensorScenarios.TwoShips(
         "panel-approach",
-        SensorScenarios.Orbit("earth", semiMajorAxisM: 6_800_000, eccentricity: 0.15, periapsisLongitudeRad: 0, meanAnomalyRad: Math.PI),
+        SensorScenarios.Orbit("earth", semiMajorAxisM: 8_000_000, eccentricity: 0.15, periapsisLongitudeRad: 0, meanAnomalyRad: Math.PI),
         SensorScenarios.Orbit("earth", semiMajorAxisM: 42_000_000, eccentricity: 0, periapsisLongitudeRad: 0, meanAnomalyRad: 1));
 
     private static ShipSnapshot AdvanceUntilBurning(Simulation simulation)

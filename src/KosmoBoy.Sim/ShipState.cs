@@ -150,4 +150,11 @@ public sealed record ShipState
     /// открываются без миграции (тикет 48).
     /// </summary>
     public ShipManualControl? Manual { get; init; }
+
+    /// <summary>
+    /// Корабль погиб в столкновении с телом карты (тикет 66): из физики, сенсоров и приёмов
+    /// приказов исключён, состояние замирает в точке гибели. По умолчанию false — сохранения
+    /// без миграции.
+    /// </summary>
+    public bool Destroyed { get; init; }
 }
