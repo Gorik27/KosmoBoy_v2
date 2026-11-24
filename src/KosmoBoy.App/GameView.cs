@@ -2498,19 +2498,24 @@ internal sealed partial class GameView : Control
         foreach (var body in Bodies)
         {
             var point = _camera.WorldToScreen(body.PositionM);
-            if (!IsInside(point, 80))
-            {
-                continue;
-            }
-
             var isTarget = targetBody is not null
                            && string.Equals(body.Id, targetBody.Id, StringComparison.Ordinal);
             var (brush, pen) = BodyColors.GetValueOrDefault(body.Id, (BodyDefaultBrush, BodyDefaultPen));
 
             var trueRadiusPx = body.RadiusM / _camera.MetersPerPixel;
-            if (trueRadiusPx > 7 && trueRadiusPx < 4_000)
+
+            // Заливка (тикет 41) рисуется, когда экранная окружность тела пересекает
+            // вьюпорт, — без потолка радиуса и отсечения по центру (тикет 77, детали там).
+            if (trueRadiusPx > 7 && CircleIntersectsViewport(point, trueRadiusPx))
             {
                 context.DrawEllipse(brush, pen, point, trueRadiusPx, trueRadiusPx);
+            }
+
+            // Точка 4 px, имя и метка «ЦЕЛЬ» стоят в центре тела — прежнее отсечение по центру:
+            // при уходе центра за экран они уходят сами.
+            if (!IsInside(point, 80))
+            {
+                continue;
             }
 
             context.DrawEllipse(brush, pen, point, 4, 4);
@@ -3138,6 +3143,13 @@ internal sealed partial class GameView : Control
         && point.Y >= -margin
         && point.X <= Bounds.Width + margin
         && point.Y <= Bounds.Height + margin;
+
+    /// <summary>
+    /// Экранная окружность тела радиуса <paramref name="radiusPx"/> пересекает вьюпорт:
+    /// центр лежит в прямоугольнике, расширенном на радиус с каждой стороны (тикет 77).
+    /// </summary>
+    private bool CircleIntersectsViewport(Point point, double radiusPx) =>
+        IsInside(point, radiusPx);
 
     private bool IsFarOutside(Point point) =>
         point.X < -Bounds.Width * 2
