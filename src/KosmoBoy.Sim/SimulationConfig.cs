@@ -154,9 +154,10 @@ public sealed record SimulationConfig
 
     /// <summary>
     /// Потолок ускорения времени в перелёте, когда контакта нет. Числа потолков — игровое
-    /// ограничение, а не физическое; по спеке перелёт даёт ×10⁵, максимум настраивается до ×10⁶.
+    /// ограничение, а не физическое; по спеке перелёт даёт ×10⁵, для перелётов настраивается
+    /// до ×10⁷ (тикет 70).
     /// </summary>
-    public double WarpCeilingTransit { get; init; } = 1e5;
+    public double WarpCeilingTransit { get; init; } = 1e7;
 
     internal void Validate()
     {

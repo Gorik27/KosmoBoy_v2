@@ -310,24 +310,25 @@ public sealed class ManualControlTests
     private static double NormalizeAngle(double angleRad) => Math.IEEERemainder(angleRad, 2 * Math.PI);
 
     [Fact]
-    public void Manual_control_drops_the_warp_ceiling_to_one_until_it_goes_idle()
+    public void Manual_control_does_not_lower_the_warp_ceiling()
     {
         var simulation = Simulation.Create(KorvetWorld, SandboxScenario.Seed);
         var idle = simulation.WarpStatus(ShipOrders.Player);
         Assert.Equal(WarpCeilingReason.Transit, idle.Reason);
-        Assert.True(idle.Ceiling > 1);
+        Assert.Equal(1e7, idle.Ceiling);
 
         simulation.Submit(ShipOrders.Rotate(1));
         var active = simulation.WarpStatus(ShipOrders.Player);
-        Assert.Equal(WarpCeilingReason.ManualControl, active.Reason);
-        Assert.Equal(1, active.Ceiling);
+        // Потолок ручного управления отменён (тикет 70): безопасность — правило шага, а не множитель.
+        Assert.Equal(WarpCeilingReason.Transit, active.Reason);
+        Assert.Equal(1e7, active.Ceiling);
 
         simulation.Submit(ShipOrders.Rotate(0));
         SandboxScenario.AdvanceThrough(simulation, 120);
 
         var settled = simulation.WarpStatus(ShipOrders.Player);
-        Assert.NotEqual(WarpCeilingReason.ManualControl, settled.Reason);
-        Assert.True(settled.Ceiling > 1);
+        Assert.Equal(WarpCeilingReason.Transit, settled.Reason);
+        Assert.Equal(1e7, settled.Ceiling);
     }
 
     [Fact]

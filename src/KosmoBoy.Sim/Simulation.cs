@@ -930,25 +930,16 @@ public sealed class Simulation
 
     /// <summary>
     /// Потолок ускорения времени для стороны и причина. Пока у стороны есть контакт, оружия
-    /// в полёте нет, поэтому потолок контакта ×10³; в пустом перелёте — ×10⁵. Активное ручное
-    /// управление своим кораблём опускает потолок до ×1: игрок не должен перескакивать мимо
-    /// собственных действий (спека §7, тикет 48).
+    /// в полёте нет, поэтому потолок контакта ×10³; в пустом перелёте — потолок перелёта
+    /// (по умолчанию ×10⁷, тикет 70). Ручное управление потолок не опускает: безопасность
+    /// обеспечивает правило шага — пока корпус доворачивается, шаг ограничен квантом
+    /// автопилота (AttitudeQuantumSec), на высоком множителе интегратор сам дробит шаг.
     /// </summary>
     public WarpStatus WarpStatus(SideId side)
     {
         if (!_knownSides.Contains(side))
         {
             throw new ArgumentException($"Сторона «{side}» не участвует в сценарии.", nameof(side));
-        }
-
-        if (TryGetShipIndex(side, out var manualShipIndex)
-            && ShipDynamics.IsManualActive(_stepBoundaryShipStates[manualShipIndex], _shipRuntimes[manualShipIndex].Model))
-        {
-            return new WarpStatus
-            {
-                Ceiling = 1,
-                Reason = WarpCeilingReason.ManualControl,
-            };
         }
 
         var hasContact = TryGetShipIndex(side, out var shipIndex)

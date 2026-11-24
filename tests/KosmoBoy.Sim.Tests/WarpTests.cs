@@ -14,7 +14,7 @@ public sealed class WarpTests
         var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
         var status = simulation.WarpStatus(ShipOrders.Player);
 
-        Assert.Equal(1e5, status.Ceiling);
+        Assert.Equal(1e7, status.Ceiling);
         Assert.Equal(WarpCeilingReason.Transit, status.Reason);
         Assert.Contains("перелёт", status.ReasonText, StringComparison.Ordinal);
         Assert.Equal(status.Ceiling, simulation.WarpCeiling(ShipOrders.Player));
