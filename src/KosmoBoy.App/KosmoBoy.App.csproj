@@ -20,6 +20,8 @@
   <ItemGroup>
     <ProjectReference Include="../KosmoBoy.Sim/KosmoBoy.Sim.csproj" />
     <Compile Include="../KosmoBoy.Shared/ContentFiles.cs" Link="ContentFiles.cs" />
+    <Compile Include="../KosmoBoy.Shared/DiagnosticsLog.cs" Link="DiagnosticsLog.cs" />
+    <Compile Include="../KosmoBoy.Shared/AssemblyVersionText.cs" Link="AssemblyVersionText.cs" />
   </ItemGroup>
 
   <ItemGroup>

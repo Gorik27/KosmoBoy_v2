@@ -7,6 +7,7 @@ using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Threading;
 using KosmoBoy.Content;
+using KosmoBoy.Diagnostics;
 using KosmoBoy.Sim;
 
 namespace KosmoBoy.App;
@@ -579,6 +580,10 @@ internal sealed partial class GameView : Control
             _dominantBody = _simulation.DominantBodyAt(_camera.CenterM);
             CaptureLevelAnchor();
             DrainEvents();
+            // Датчик логирования (тикет 72): запуск сцены — сценарий, режимы, конфигурация.
+            DiagnosticsLog.WriteStartup(
+                $"scenario={_scenarioPath} ironman={_ironman} radar={_radarOnStartup} headless={_isHeadless} "
+                + $"base={AppPaths.BaseDirectory} keybindings={AppPaths.FindUiFile("keybindings.json") ?? "<встроенные>"}");
         }
         catch (Exception exception) when (exception is ContentFormatException or IOException or UnauthorizedAccessException)
         {
@@ -588,8 +593,12 @@ internal sealed partial class GameView : Control
 
     private void Tick()
     {
+        var tickStartSec = RealTimeSec;
         var now = RealTimeSec;
-        var delta = Math.Clamp(now - _lastRealTimeSec, 0, 0.25);
+        // Сырая дельта — для лога (тикет 72): именно реальный межкадровый промежуток
+        // показывает зависание; кламп к 0,25 с оставил бы в логе 250 мс.
+        var rawDelta = now - _lastRealTimeSec;
+        var delta = Math.Clamp(rawDelta, 0, 0.25);
         _lastRealTimeSec = now;
 
         if (_simulation is null || _snapshot is null)
@@ -601,7 +610,14 @@ internal sealed partial class GameView : Control
 
         if (_time.TargetGameTimeSec(_simulation.GameTimeSec, delta) is { } target)
         {
+            var advanceStartSec = RealTimeSec;
             var result = _simulation.AdvanceTo(target);
+            // Датчик логирования (тикет 72): длительность, число шагов, причина остановки.
+            DiagnosticsLog.WriteDuration(
+                _simulation.GameTimeSec,
+                "advance",
+                (RealTimeSec - advanceStartSec) * 1000,
+                $"steps={result.StepCount} stop={result.Reason} warp={_time.EffectiveMultiplier.ToString("0.##", CultureInfo.InvariantCulture)}");
             DrainEvents();
             if (result.Reason != AdvanceStop.ReachedTarget)
             {
@@ -625,6 +641,13 @@ internal sealed partial class GameView : Control
         // Прогноз скользит и достраивается каждый кадр: скольжение дёшево, а достройка идёт
         // в бюджете секунд реального времени на кадр — дроссель не нужен (тикет 50).
         UpdateShipPrediction();
+
+        // Датчик логирования (тикет 72): полный кадр; дольше 1000 мс лог помечает предупреждением.
+        DiagnosticsLog.WriteDuration(
+            _simulation.GameTimeSec,
+            "tick",
+            (RealTimeSec - tickStartSec) * 1000,
+            $"real_delta_ms={(rawDelta * 1000).ToString("0.0", CultureInfo.InvariantCulture)}");
 
         InvalidateVisual();
     }
@@ -928,8 +951,24 @@ internal sealed partial class GameView : Control
                 // потоке интерфейса, а фоновый поток считает прогноз на собственном кэше
                 // и публикует результат атомарной заменой ссылки.
                 _forecastWorker ??= new ForecastWorker(prediction => Volatile.Write(ref _shipPrediction, prediction));
-                _forecastWorker.Submit(
-                    _simulation.CaptureShipForecastJob(
+                _ballisticForecastWorker ??= new ForecastWorker(
+                    prediction => Volatile.Write(ref _shipBallisticPrediction, prediction));
+
+                void CaptureAndSubmit(string kind, Func<ShipForecastJob> capture, ForecastWorker worker)
+                {
+                    var captureStartSec = RealTimeSec;
+                    var job = capture();
+                    DiagnosticsLog.WriteDuration(
+                        _simulation.GameTimeSec,
+                        "forecast_capture",
+                        (RealTimeSec - captureStartSec) * 1000,
+                        $"kind={kind} horizon_end={goal.ToString("0.###", CultureInfo.InvariantCulture)}");
+                    worker.Submit(job);
+                }
+
+                CaptureAndSubmit(
+                    "planned",
+                    () => _simulation.CaptureShipForecastJob(
                         _playerSide,
                         approachBodyId,
                         goal,
@@ -938,16 +977,17 @@ internal sealed partial class GameView : Control
                         // времени (тикет 56), первый кадр получает префикс линии сразу.
                         _realTimeSec,
                         // Тело рамки — по уровню вида (тикет 59).
-                        ForecastFrameBodyId()));
-                _ballisticForecastWorker ??= new ForecastWorker(
-                    prediction => Volatile.Write(ref _shipBallisticPrediction, prediction));
-                _ballisticForecastWorker.Submit(
-                    _simulation.CaptureBallisticShipForecastJob(
+                        ForecastFrameBodyId()),
+                    _forecastWorker);
+                CaptureAndSubmit(
+                    "ballistic",
+                    () => _simulation.CaptureBallisticShipForecastJob(
                         _playerSide,
                         goal,
                         _snapshot?.StateHash ?? string.Empty,
                         _realTimeSec,
-                        ForecastFrameBodyId()));
+                        ForecastFrameBodyId()),
+                    _ballisticForecastWorker);
             }
 
             _predictionError = null;
@@ -3123,12 +3163,25 @@ internal sealed partial class GameView : Control
 
                 try
                 {
+                    // Датчик логирования (тикет 72): начало/конец пересборки кэша фоновым
+                    // потоком, длительность и факт пересборки (штормы пересборок — кандидат
+                    // в зависания hang-map.md).
+                    DiagnosticsLog.Write(job.AnchorGameTimeSec, "forecast", "produce start");
+                    var produceStopwatch = Stopwatch.StartNew();
                     _publish(producer.Produce(job));
+                    produceStopwatch.Stop();
+                    DiagnosticsLog.WriteDuration(
+                        job.AnchorGameTimeSec,
+                        "forecast",
+                        produceStopwatch.Elapsed.TotalMilliseconds,
+                        $"produce end rebuilt={producer.LastProduceRebuiltCache}");
                 }
-                catch
+                catch (Exception exception)
                 {
                     // Сбой фонового расчёта не роняет окно: следующий кадр подаст задание заново,
-                    // а линия до тех пор просто остаётся от предыдущего расчёта.
+                    // а линия до тех пор просто остаётся от предыдущего расчёта. В лог — полностью:
+                    // тип и стек нужны диагнозу зависаний (тикет 72).
+                    DiagnosticsLog.Write(job.AnchorGameTimeSec, "forecast", $"produce failed: {exception}");
                 }
             }
         }

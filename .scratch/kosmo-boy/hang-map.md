@@ -19,7 +19,7 @@
 
 ## Decisions so far
 
-_(пока пусто — тикеты не закрывались)_
+- [Система диагностического логирования](issues/72-diagnostic-logging.md): логгер `KosmoBoy.Diagnostics` (`src/KosmoBoy.Shared/DiagnosticsLog.cs`) в обоих exe — файл на запуск в `%LocalAppData%\KosmoBoy\logs`, AutoFlush после каждой строки, чистка старых сверх 200 МБ, ошибки молча выключают лог; `KOSMOBOY_LOG_DIR` переопределяет каталог для тестов/CI. Датчики: кадр (`tick` + предупреждение > 1000 мс), `advance` (длительность, `steps` — новое поле `AdvanceResult.StepCount`, причина остановки, множитель), снятие заданий прогноза (`forecast_capture`), фоновый прогноз (`produce start/end`, факт пересборки `ShipForecastProducer.LastProduceRebuiltCache`), запуск (версия, сценарий, режимы). Консоль — лог по умолчанию, `--nologs` отключает. Ядро не тронуто, кроме счётчика шагов; тесты 332/332, headless-кадр побитово прежний (SHA256 00941365…).
 
 ## Not yet specified
 

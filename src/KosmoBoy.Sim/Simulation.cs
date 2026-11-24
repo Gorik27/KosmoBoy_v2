@@ -109,6 +109,10 @@ public sealed class Simulation
     private ShipState[] _shipStates;
     private List<DecoyState> _decoys = [];
     private double _stepBoundaryTimeSec;
+
+    // Датчик диагностического логирования (тикет 72): число внутренних шагов последнего
+    // вызова AdvanceTo. На расчёт не влияет, в хеш состояния не входит.
+    private int _advanceStepCount;
     private ProbeState? _stepBoundaryProbe;
     private ShipState[] _stepBoundaryShipStates;
     private List<DecoyState> _stepBoundaryDecoys = [];
@@ -245,16 +249,18 @@ public sealed class Simulation
 
         if (_ended)
         {
-            return new AdvanceResult(_gameTimeSec, AdvanceStop.BattleEnded);
+            return new AdvanceResult(_gameTimeSec, AdvanceStop.BattleEnded, 0);
         }
 
+        // Датчик логирования (тикет 72): сколько внутренних шагов съел этот вызов.
+        _advanceStepCount = 0;
         var stop = AdvanceToTarget(gameTimeSec);
         if (stop is { } reason)
         {
-            return new AdvanceResult(_gameTimeSec, reason);
+            return new AdvanceResult(_gameTimeSec, reason, _advanceStepCount);
         }
 
-        return new AdvanceResult(_gameTimeSec, AdvanceStop.ReachedTarget);
+        return new AdvanceResult(_gameTimeSec, AdvanceStop.ReachedTarget, _advanceStepCount);
     }
 
     /// <summary>
@@ -2013,6 +2019,9 @@ public sealed class Simulation
     /// </summary>
     private CommitOutcome CommitStep(double stepSec)
     {
+        // Датчик логирования (тикет 72): счётчик шагов живёт здесь, чтобы любой вызов
+        // CommitStep считался без дублирования на местах вызова.
+        _advanceStepCount++;
         var result = StepWorld(stepSec, collectEvents: true);
         var commitTimeSec = stepSec;
         var hit = CollisionSystem.Find(result.Ships, result.Decoys, CollisionBodiesAt(_stepBoundaryTimeSec + stepSec));

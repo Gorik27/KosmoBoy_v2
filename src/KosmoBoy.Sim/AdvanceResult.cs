@@ -31,5 +31,9 @@ public enum AdvanceStop
     Collision = 8,
 }
 
-/// <summary>Результат <see cref="Simulation.AdvanceTo"/>: достигнутое время и причина остановки.</summary>
-public readonly record struct AdvanceResult(double ReachedGameTimeSec, AdvanceStop Reason);
+/// <summary>
+/// Результат <see cref="Simulation.AdvanceTo"/>: достигнутое время, причина остановки и число
+/// внутренних шагов интегрирования (датчик диагностического логирования, тикет 72; на расчёт
+/// не влияет).
+/// </summary>
+public readonly record struct AdvanceResult(double ReachedGameTimeSec, AdvanceStop Reason, int StepCount);

@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using KosmoBoy.Content;
+using KosmoBoy.Diagnostics;
 using KosmoBoy.Sim;
 
 namespace KosmoBoy.Cli;
@@ -27,6 +29,7 @@ public static class CliRunner
                                      [--jettison-at <секунды>] [--tank-order <i,j,...>]
                                      [--radar <active|silent>]
                                      [--ecm <noise|deceive|off>] [--decoys]
+                                     [--nologs]
 
           <сценарий.json>  файл сценария (формат 2)
           --seed           зерно случайности, целое неотрицательное; по умолчанию 1
@@ -51,6 +54,8 @@ public static class CliRunner
           --ecm            помеха первого корабля: noise (шумовая, глушит и свой приём),
                            deceive (поддельные отметки) или off (выключить)
           --decoys         отстрелить тепловую ловушку из отстрельщика первого корабля
+          --nologs         отключить диагностический лог (по умолчанию пишется в
+                           %LocalAppData%\KosmoBoy\logs)
           --help           показать эту справку
         """;
 
@@ -88,6 +93,7 @@ public static class CliRunner
         string? radarMode = null;
         string? ecmMode = null;
         var launchDecoy = false;
+        var logsEnabled = true;
 
         for (var index = 1; index < args.Count; index++)
         {
@@ -255,6 +261,10 @@ public static class CliRunner
                     launchDecoy = true;
                     break;
 
+                case "--nologs":
+                    logsEnabled = false;
+                    break;
+
                 default:
                     error.WriteLine($"Неизвестный аргумент: {args[index]}.");
                     WriteUsage(error);
@@ -289,6 +299,13 @@ public static class CliRunner
             WriteUsage(error);
             return ExitUsage;
         }
+
+        // Диагностический лог (тикет 72): по умолчанию включён, --nologs отключает.
+        DiagnosticsLog.Initialize(enabled: logsEnabled);
+        DiagnosticsLog.WriteStartup(
+            $"version={AssemblyVersionText.Of(typeof(CliRunner).Assembly)} scenario={scenarioPath} "
+            + $"seed={seed} until={until?.ToString("0.###", CultureInfo.InvariantCulture) ?? "<нет>"} "
+            + $"base={AppContext.BaseDirectory}");
 
         WorldDefinition world;
         try
@@ -521,7 +538,15 @@ public static class CliRunner
 
         for (var guard = 0; guard < 1_000_000; guard++)
         {
+            var advanceStart = Stopwatch.GetTimestamp();
             var result = simulation.AdvanceTo(endSec);
+            var elapsedMs = (Stopwatch.GetTimestamp() - advanceStart) * 1000.0 / Stopwatch.Frequency;
+            // Датчик логирования (тикет 72): длительность, число шагов, причина остановки.
+            DiagnosticsLog.WriteDuration(
+                simulation.GameTimeSec,
+                "advance",
+                elapsedMs,
+                $"steps={result.StepCount} stop={result.Reason}");
             if (result.Reason is AdvanceStop.ReachedTarget or AdvanceStop.BattleEnded
                 || result.ReachedGameTimeSec >= endSec - 1e-9)
             {

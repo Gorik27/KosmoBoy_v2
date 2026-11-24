@@ -125,6 +125,10 @@ public sealed class ShipForecastProducer
     private double _publishedComputedUntilGameTimeSec = double.NaN;
     private string? _publishedFrameBodyId;
 
+    // Датчик диагностического логирования (тикет 72): пересобрал ли последний Produce кэш
+    // с нуля (шторм пересборок — кандидат в зависания). На расчёт не влияет.
+    public bool LastProduceRebuiltCache { get; private set; }
+
     /// <summary>
     /// Посчитать прогноз по заданию: скользит кэш к якорю задания, доращивает хвост до горизонта
     /// в бюджете секунд реального времени задания (тикет 56: линия публикуется частями, первый
@@ -150,12 +154,13 @@ public sealed class ShipForecastProducer
         var driftMS = _velocityAtBuild is { } builtVelocity
             ? (job.ShipState.Motion.VelocityMS - builtVelocity).Length
             : 0;
-        if (_cache is null
+        var rebuildNeeded = _cache is null
             || _side != job.Side
             || !string.Equals(_approachBodyId, job.ApproachBodyId, StringComparison.Ordinal)
             || _generation != job.Generation
             || _thrustAtBuild != thrustAtAnchor
-            || (isBallisticAnchor && fillKg != _fillAtBuildKg && driftMS > RebuildDeltaVMs))
+            || (isBallisticAnchor && fillKg != _fillAtBuildKg && driftMS > RebuildDeltaVMs);
+        if (rebuildNeeded)
         {
             // Приказ меняет будущую траекторию — прошлый кэш больше не ответ, пересборка с якоря.
             _cache = job.Builder.StartCache(
@@ -170,19 +175,25 @@ public sealed class ShipForecastProducer
             _thrustAtBuild = thrustAtAnchor;
             _velocityAtBuild = job.ShipState.Motion.VelocityMS;
             _fillAtBuildKg = fillKg;
+            LastProduceRebuiltCache = true;
+        }
+        else if (_cache is { } cache)
+        {
+            LastProduceRebuiltCache = false;
+            job.Builder.Slide(cache, job.ShipState, job.AnchorGameTimeSec);
         }
         else
         {
-            job.Builder.Slide(_cache, job.ShipState, job.AnchorGameTimeSec);
+            LastProduceRebuiltCache = false;
         }
 
         // Тело рамки: явное из задания (уровень вида, тикет 59) или прежнее якорное правило для
         // headless-вызовов. При смене тела относительные положения узлов пересчитываются по
         // эфемеридам (RebaseFrameBody), без переинтегрирования траектории.
         var frameBody = job.FrameBody ?? job.Builder.ChooseFrameBody(job.ShipState, job.AnchorGameTimeSec);
-        job.Builder.RebaseFrameBody(_cache, frameBody);
+        job.Builder.RebaseFrameBody(_cache!, frameBody);
 
-        _cache.LastHorizonEndGameTimeSec = job.HorizonEndGameTimeSec;
+        _cache!.LastHorizonEndGameTimeSec = job.HorizonEndGameTimeSec;
         var extended = false;
         if (_cache.CoveredUntilGameTimeSec < job.HorizonEndGameTimeSec - Simulation.TimeEpsilonValue)
         {
