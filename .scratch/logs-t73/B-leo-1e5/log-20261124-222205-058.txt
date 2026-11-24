@@ -1,0 +1,2 @@
+2026-11-24 22:22:05.072 | game=- | [startup] version=0.1.0+0d3528eb55b58a38cee4c35b4e03f241db828f0c scenario=content\scenarios\orbit-earth-low.json seed=1 until=100000 base=C:\Users\Georgiy\dsh_workspace\KosmoBoy\src\KosmoBoy.Cli\bin\Debug\net10.0\
+2026-11-24 22:22:05.212 | game=100000 | [advance] duration_ms=77.2 steps=5784 stop=ReachedTarget

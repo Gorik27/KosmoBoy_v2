@@ -1,0 +1,5 @@
+2026-11-24 22:24:58.140 | game=- | [startup] version=0.1.0+0d3528eb55b58a38cee4c35b4e03f241db828f0c scenario=content\scenarios\collision-debug.json seed=1 until=3600 base=C:\Users\Georgiy\dsh_workspace\KosmoBoy\src\KosmoBoy.Cli\bin\Debug\net10.0\
+2026-11-24 22:24:58.316 | game=0.25 | [advance] duration_ms=16.9 steps=1 stop=Detection
+2026-11-24 22:24:58.658 | game=2506.75 | [advance] duration_ms=341.9 steps=10026 stop=Collision
+2026-11-24 22:24:58.665 | game=2626.75 | [advance] duration_ms=7.2 steps=480 stop=Detection
+2026-11-24 22:24:58.719 | game=3600 | [advance] duration_ms=53.2 steps=3893 stop=ReachedTarget
