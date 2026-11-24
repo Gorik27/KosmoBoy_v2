@@ -117,6 +117,36 @@ public sealed class Simulation
     private ShipState[] _stepBoundaryShipStates;
     private List<DecoyState> _stepBoundaryDecoys = [];
     private bool _detectionPending;
+
+    // [t74-stall] Телеметрия зависания кадра (тикет 74): снимок внутреннего состояния цикла
+    // продвижения, который вахта интерфейса (GameView) читает из фонового потока, пока
+    // UI-поток сидит внутри одного вызова AdvanceTo. Записывается на каждой итерации
+    // AdvanceToTarget; записи копеечные, на расчёт не влияют, в хеш состояния не входят.
+    private long _stallIterations;
+    public long StallIterations => System.Threading.Volatile.Read(ref _stallIterations);
+    public double StallBoundarySec;      // граница шага
+    public double StallGoalSec;          // цель кадра
+    public double StallEventSec;         // NextInternalEventTime()
+    public double StallStopSec;          // min(goal, event)
+    public double StallStepSec;          // ChooseStepSec()
+    public int StallPhase;               // фаза маневра с маневром: 0 нет, 1 Waiting, 2 Turning, 3 Holding, 4 Burning, 5 Completed
+    public double StallOmega;            // угловая скорость корабля, рад/с
+    public double StallAngle;            // угол корпуса, рад
+    public double StallDirection;        // направление маневра, рад
+    public double StallDvRemainingMS;    // остаток Δv маневра
+    public double StallRcsKg;            // запас RCS
+    public double StallTurnStartSec;     // TurnStartTimeSec маневра
+    public double StallBurnStartSec;     // StartTimeSec маневра
+    public double StallTimeToTargetSec;  // отсечка по Δv (фаза Burning)
+    public double StallTimeToFuelSec;    // отсечка по топливу (фаза Burning)
+    public double StallOrderDueSec;      // ближайший отложенный приказ
+    public double StallDecoyExpireSec;   // ближайший срок приманки
+    public int StallRoundKind;           // 0 — запись внешнего цикла, 1 — внутреннего
+    public long StallCommitCount;        // сколько CommitStep сделал текущий вызов AdvanceTo
+    public long StallOuterRounds;        // внешний цикл: раунды без коммита в текущем вызове
+    public double StallLastCommitSec;    // последний размер коммита в текущем вызове
+    public int StallVersion;             // чётная = запись завершена (seqlock для вахты)
+
     // Задел тикета 42: установка значения убрана вместе с лимитом времени сценария;
     // путь боевого конца (BattleEnded, «Бой окончен» в снимке и отчёте) сохранён для будущих тикетов.
     #pragma warning disable CS0649
@@ -1084,6 +1114,114 @@ public sealed class Simulation
     }
 
     /// <summary>
+    /// Обновить телеметрию зависания ([t74-stall]): вызывается на каждой итерации
+    /// <c>AdvanceToTarget</c>, читается вахтой из фонового потока.
+    /// </summary>
+    private void WriteStallSnapshot(double goalSec, double eventSec, double stopSec, int roundKind)
+    {
+        var version = System.Threading.Volatile.Read(ref StallVersion) + 1;
+        System.Threading.Volatile.Write(ref StallVersion, version);
+        System.Threading.Volatile.Write(ref _stallIterations, System.Threading.Volatile.Read(ref _stallIterations) + 1);
+        StallBoundarySec = _stepBoundaryTimeSec;
+        StallGoalSec = goalSec;
+        StallEventSec = eventSec;
+        StallStopSec = stopSec;
+        StallRoundKind = roundKind;
+        if (roundKind == 0)
+        {
+            StallOuterRounds++;
+        }
+
+        var phase = 0;
+        var omega = 0d;
+        var angle = 0d;
+        var direction = 0d;
+        var dvRemaining = 0d;
+        var rcsKg = 0d;
+        var turnStart = 0d;
+        var burnStart = 0d;
+        var timeToTarget = 0d;
+        var timeToFuel = 0d;
+        for (var index = 0; index < _stepBoundaryShipStates.Length; index++)
+        {
+            var state = _stepBoundaryShipStates[index];
+            if (state.Destroyed)
+            {
+                continue;
+            }
+
+            var model = _shipRuntimes[index].Model;
+            if (state.Maneuver is not { } maneuver)
+            {
+                if (phase == 0)
+                {
+                    rcsKg = model.RcsPropellantKg(state);
+                }
+
+                continue;
+            }
+
+            phase = maneuver.Phase switch
+            {
+                ManeuverPhase.Waiting => 1,
+                ManeuverPhase.Turning => 2,
+                ManeuverPhase.Holding => 3,
+                ManeuverPhase.Burning => 4,
+                _ => 5,
+            };
+            omega = state.AngularVelocityRadPerSec;
+            angle = state.AngleRad;
+            direction = maneuver.DirectionRad;
+            dvRemaining = maneuver.DeltaVRemainingMS;
+            rcsKg = model.RcsPropellantKg(state);
+            turnStart = maneuver.TurnStartTimeSec;
+            burnStart = maneuver.StartTimeSec;
+            if (maneuver.Phase == ManeuverPhase.Burning)
+            {
+                timeToTarget = model.BurnTimeForDeltaVMS(state, maneuver.DeltaVRemainingMS, maneuver.Throttle);
+                var flow = model.MainMassFlowKgPerSecAt(maneuver.Throttle);
+                timeToFuel = flow > 0 ? model.MainPropellantKg(state) / flow : 0d;
+            }
+
+            break;
+        }
+
+        StallPhase = phase;
+        StallOmega = omega;
+        StallAngle = angle;
+        StallDirection = direction;
+        StallDvRemainingMS = dvRemaining;
+        StallRcsKg = rcsKg;
+        StallTurnStartSec = turnStart;
+        StallBurnStartSec = burnStart;
+        StallTimeToTargetSec = timeToTarget;
+        StallTimeToFuelSec = timeToFuel;
+
+        var orderDue = double.PositiveInfinity;
+        foreach (var pending in _pendingOrders)
+        {
+            if (pending.DueTimeSec < orderDue)
+            {
+                orderDue = pending.DueTimeSec;
+            }
+        }
+
+        StallOrderDueSec = orderDue;
+
+        var decoyExpire = double.PositiveInfinity;
+        foreach (var decoy in _stepBoundaryDecoys)
+        {
+            if (decoy.ExpiresAtSec < decoyExpire)
+            {
+                decoyExpire = decoy.ExpiresAtSec;
+            }
+        }
+
+        StallDecoyExpireSec = decoyExpire;
+        System.Threading.Volatile.Write(ref StallVersion, version + 1);
+    }
+
+    /// <summary>
     /// Продвинуть мир к цели, останавливаясь на событиях: приказах, смене фаз маневра, отсечке,
     /// исчерпании ресурса. Внутри — целые шаги от границы шага и дробление под события.
     /// </summary>
@@ -1092,9 +1230,13 @@ public sealed class Simulation
         SyncDisplayToBoundary();
         var advanced = false;
         var stateChanged = false;
+        StallCommitCount = 0;
+        StallOuterRounds = 0;
+        StallLastCommitSec = 0;
 
         while (true)
         {
+            WriteStallSnapshot(goalSec, double.PositiveInfinity, double.PositiveInfinity, 0);
             // Объект, уже находящийся внутри тела на границе шага (например, после загрузки
             // такого состояния), уничтожается немедленно, без продвижения времени.
             if (ResolveBoundaryCollision())
@@ -1136,6 +1278,8 @@ public sealed class Simulation
                 stopSec = Math.Min(goalSec, eventTimeSec);
 
                 var stepSec = ChooseStepSec();
+                WriteStallSnapshot(goalSec, eventTimeSec, stopSec, 1);
+                StallStepSec = stepSec;
                 if (!(stepSec > 0) || _stepBoundaryTimeSec + stepSec > stopSec + TimeEpsilon)
                 {
                     break;
@@ -2022,6 +2166,8 @@ public sealed class Simulation
         // Датчик логирования (тикет 72): счётчик шагов живёт здесь, чтобы любой вызов
         // CommitStep считался без дублирования на местах вызова.
         _advanceStepCount++;
+        StallCommitCount++;
+        StallLastCommitSec = stepSec;
         var result = StepWorld(stepSec, collectEvents: true);
         var commitTimeSec = stepSec;
         var hit = CollisionSystem.Find(result.Ships, result.Decoys, CollisionBodiesAt(_stepBoundaryTimeSec + stepSec));

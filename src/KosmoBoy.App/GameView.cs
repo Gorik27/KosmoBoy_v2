@@ -267,7 +267,92 @@ internal sealed partial class GameView : Control
         _ironman = args.Contains("--ironman", StringComparer.Ordinal);
         _radarOnStartup = args.Contains("--radar", StringComparer.Ordinal);
         _scenarioPath = AppPaths.FindScenario(args);
+        StartStallWatcher();
         LoadWorld();
+    }
+
+    // [t74-stall] Вахта интерфейса (тикет 74): пока UI-поток сидит внутри одного вызова
+    // AdvanceTo, DispatcherTimer не тикает и в логе тишина. Фоновый поток раз в секунду
+    // сверяет счётчик тиков; если он не растёт — пишет в лог снимок внутреннего цикла
+    // продвижения из телеметрии Simulation, чтобы зависший кадр оставил след в логе.
+    private long _tickHeartbeat;
+    private long _watchedHeartbeat;
+    private int _stallSeconds;
+    private System.Threading.Tasks.Task? _stallWatcher;
+
+    private void StartStallWatcher()
+    {
+        _stallWatcher = System.Threading.Tasks.Task.Run(async () =>
+        {
+            while (true)
+            {
+                await System.Threading.Tasks.Task.Delay(1000).ConfigureAwait(false);
+                var current = System.Threading.Interlocked.Read(ref _tickHeartbeat);
+                var last = System.Threading.Interlocked.Read(ref _watchedHeartbeat);
+                if (current == last)
+                {
+                    var idle = System.Threading.Interlocked.Increment(ref _stallSeconds);
+                    if (idle >= 2)
+                    {
+                        LogStall(idle);
+                    }
+                }
+                else
+                {
+                    System.Threading.Interlocked.Exchange(ref _stallSeconds, 0);
+                    System.Threading.Interlocked.Exchange(ref _watchedHeartbeat, current);
+                }
+            }
+        });
+    }
+
+    private void LogStall(int idleSeconds)
+    {
+        if (_simulation is null)
+        {
+            return;
+        }
+
+        // Seqlock: ждём чётную версию снимка, чтобы не читать рваную запись.
+        var sim = _simulation;
+        var version = System.Threading.Volatile.Read(ref sim.StallVersion);
+        if ((version & 1) != 0)
+        {
+            version = System.Threading.Volatile.Read(ref sim.StallVersion);
+            if ((version & 1) != 0)
+            {
+                return;
+            }
+        }
+
+        const string f = "0.############E+000";
+        const string ff = "0.######";
+        var detail =
+            $"idle={idleSeconds}s "
+            + $"display={sim.GameTimeSec.ToString(ff, System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"boundary={sim.StallBoundarySec.ToString(ff, System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"goal={sim.StallGoalSec.ToString(ff, System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"event={sim.StallEventSec.ToString(f, System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"stop={sim.StallStopSec.ToString(f, System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"step={sim.StallStepSec.ToString(f, System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"round={sim.StallRoundKind} "
+            + $"commits={sim.StallCommitCount} "
+            + $"outer={sim.StallOuterRounds} "
+            + $"lastCommit={sim.StallLastCommitSec.ToString(f, System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"iter={sim.StallIterations} "
+            + $"phase={sim.StallPhase} "
+            + $"omega={sim.StallOmega.ToString("R", System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"angle={sim.StallAngle.ToString("R", System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"dir={sim.StallDirection.ToString("R", System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"dv={sim.StallDvRemainingMS.ToString("R", System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"rcs={sim.StallRcsKg.ToString("R", System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"ttt={sim.StallTimeToTargetSec.ToString("R", System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"ttfuel={sim.StallTimeToFuelSec.ToString("R", System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"turnStart={sim.StallTurnStartSec.ToString(f, System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"burnStart={sim.StallBurnStartSec.ToString(f, System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"orderDue={sim.StallOrderDueSec.ToString(f, System.Globalization.CultureInfo.InvariantCulture)} "
+            + $"decoy={sim.StallDecoyExpireSec.ToString(f, System.Globalization.CultureInfo.InvariantCulture)}";
+        DiagnosticsLog.Write(sim.GameTimeSec, "stall", detail);
     }
 
     public override void Render(DrawingContext context)
@@ -593,6 +678,7 @@ internal sealed partial class GameView : Control
 
     private void Tick()
     {
+        System.Threading.Interlocked.Increment(ref _tickHeartbeat);
         var tickStartSec = RealTimeSec;
         var now = RealTimeSec;
         // Сырая дельта — для лога (тикет 72): именно реальный межкадровый промежуток
