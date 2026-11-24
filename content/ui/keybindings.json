@@ -14,7 +14,7 @@
     "time.untilEvent": "E",
     "time.slower": "OemComma",
     "time.faster": "OemPeriod",
-    "time.base": "Back",
+    "time.base": "OemQuestion",
     "rotate.left": "A",
     "rotate.right": "D",
     "throttle.up": "W",
