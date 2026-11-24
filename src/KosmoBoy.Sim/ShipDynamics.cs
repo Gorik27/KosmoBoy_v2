@@ -237,43 +237,55 @@ internal static class ShipDynamics
                 AngularVelocityRadPerSec = angularVelocity,
             };
 
-            if (!(model.RcsPropellantKg(current) > 0))
-            {
-                return (angle, angularVelocity, manual with { TorqueCommand = 0, Damping = false }, true);
-            }
-
+            // Активаторы поворота: гиродин всегда (бесплатно), RCS — при включённом
+            // переключателе и непустом баке (тикет 69). Пустой RCS-бак даёт нулевой RCS-момент.
+            var availableNm = model.AttitudeTorqueNm(current);
+            var rcsAvailableNm = model.RcsTorqueAvailableNm(current);
             var inertiaKgM2 = model.MomentOfInertiaKgM2(current);
-            var alphaMaxRadPerS2 = model.RcsTorqueNm / inertiaKgM2;
-            double torqueNm;
+            var alphaMaxRadPerS2 = availableNm / inertiaKgM2;
+            double torqueNm = 0;
 
             if (manual.Damping)
             {
-                // Релейное торможение: полный момент против вращения; в последнем подшаге
-                // скорость гасится точно до нуля, чтобы реле не «дрожало» вокруг нуля.
-                torqueNm = angularVelocity switch
+                if (availableNm <= 0)
                 {
-                    > 0 => -model.RcsTorqueNm,
-                    < 0 => model.RcsTorqueNm,
-                    _ => 0,
-                };
+                    // Гасить нечем (вырожденный случай, тикет 69): признак сбрасывается,
+                    // корпус дрейфует с постоянной угловой скоростью.
+                    manual = manual with { Damping = false };
+                }
+                else
+                {
+                    // Релейное торможение: полный момент против вращения; в последнем подшаге
+                    // скорость гасится точно до нуля, чтобы реле не «дрожало» вокруг нуля.
+                    torqueNm = angularVelocity switch
+                    {
+                        > 0 => -availableNm,
+                        < 0 => availableNm,
+                        _ => 0,
+                    };
 
-                if (Math.Abs(angularVelocity) <= alphaMaxRadPerS2 * chunkSec)
-                {
-                    torqueNm = -inertiaKgM2 * angularVelocity / chunkSec;
+                    if (Math.Abs(angularVelocity) <= alphaMaxRadPerS2 * chunkSec)
+                    {
+                        torqueNm = -inertiaKgM2 * angularVelocity / chunkSec;
+                    }
                 }
             }
-            else
+
+            if (!manual.Damping && manual.TorqueCommand != 0)
             {
-                torqueNm = Math.Sign(manual.TorqueCommand) * model.RcsTorqueNm;
+                torqueNm = Math.Sign(manual.TorqueCommand) * availableNm;
             }
 
             var torqueDurationSec = chunkSec;
 
             if (torqueNm != 0)
             {
-                var requestedKg = model.RcsMassFlowKgPerSec(torqueNm) * chunkSec;
+                // Расход только с RCS-части суммы: гиродин топлива не тратит (тикет 69).
+                var rcsShareNm = Math.Sign(torqueNm) * Math.Min(Math.Abs(torqueNm), rcsAvailableNm);
+                var requestedKg = model.RcsMassFlowKgPerSec(rcsShareNm) * chunkSec;
                 var consumedKg = model.ConsumeRcsPropellant(current, requestedKg, tanks);
-                if (requestedKg > 0 && consumedKg < requestedKg)
+                var rcsExhausted = requestedKg > 0 && consumedKg < requestedKg;
+                if (rcsExhausted)
                 {
                     torqueDurationSec = chunkSec * (consumedKg / requestedKg);
                 }
@@ -285,6 +297,21 @@ internal static class ShipDynamics
 
                 if (torqueDurationSec < chunkSec)
                 {
+                    // RCS-часть выгорела: с гиродином поворот продолжается бесплатно на
+                    // оставшейся части шага, без отмены команды (тикет 69). Гасить нечем —
+                    // только если момента не осталось вовсе.
+                    var gyroShareNm = Math.Sign(torqueNm) * Math.Min(Math.Abs(torqueNm), model.GyroTorqueNm);
+                    if (gyroShareNm != 0)
+                    {
+                        var restSec = chunkSec - torqueDurationSec;
+                        var alphaGyro = gyroShareNm / inertiaKgM2;
+                        angle += (angularVelocity * restSec)
+                                 + (0.5 * alphaGyro * restSec * restSec);
+                        angularVelocity += alphaGyro * restSec;
+                        elapsedSec += chunkSec;
+                        return (angle, angularVelocity, manual, false);
+                    }
+
                     angle += angularVelocity * (chunkSec - torqueDurationSec);
                     return (angle, angularVelocity, manual with { TorqueCommand = 0, Damping = false }, true);
                 }
@@ -402,19 +429,40 @@ internal static class ShipDynamics
                 AngularVelocityRadPerSec = angularVelocity,
             };
 
-            if (!(model.RcsPropellantKg(current) > 0))
+            // Активаторы доворота: сумма гиродин + RCS (если включён и есть топливо), тикет 69.
+            var availableNm = model.AttitudeTorqueNm(current);
+            if (availableNm <= 0)
             {
-                return (angle, angularVelocity, Completed: false, Exhausted: true, startTimeSec + elapsedSec);
+                // Вырожденный случай: без гиродина и с выключенным (или пустым) RCS крутить нечем.
+                // Гиродин есть, а топливо кончилось — ресурс исчерпан, как раньше при пустом RCS.
+                return (
+                    angle,
+                    angularVelocity,
+                    Completed: false,
+                    Exhausted: model.GyroTorqueNm <= 0 && state.RcsEnabled,
+                    startTimeSec + elapsedSec);
             }
 
+            var rcsAvailableNm = model.RcsTorqueAvailableNm(current);
             var inertiaKgM2 = model.MomentOfInertiaKgM2(current);
-            var alphaMaxRadPerS2 = model.RcsTorqueNm / inertiaKgM2;
-            var errorRad = NormalizeAngle(maneuver.DirectionRad - angle);
-            var torqueNm = TorqueCommand(errorRad, angularVelocity, alphaMaxRadPerS2, model.RcsTorqueNm);
+            var alphaMaxRadPerS2 = availableNm / inertiaKgM2;
 
-            // Внутри мёртвой зоны по углу скорость гасится за один подшаг, а не «перещёлкивается»
-            // с ±α·dt: иначе автопилот качается вокруг цели и жжёт RCS без конца.
-            if (Math.Abs(errorRad) <= AttitudeDeadZoneRad
+            // Кап подшага (тикет 69): релейное торможение меняет ω на α·h за чанк, и при большом
+            // моменте (RCS поверх гиродина) шаг 0.1 с перескакивает мёртвую зону: реле не попадает
+            // в неё и крутится вокруг цели, расходуя RCS. Кап sqrt(2·дзоны/α) гарантирует, что
+            // смещение за подшаг α·h²/2 ≤ дзоны — в зону можно попасть и затормозить в ней.
+            // Для слабых активаторов (гиродин один, Ironman) кап больше кванта и ничего не меняет.
+            var arrivalCapSec = Math.Sqrt(2 * AttitudeDeadZoneRad / alphaMaxRadPerS2);
+            chunkSec = Math.Min(chunkSec, arrivalCapSec);
+
+            var errorRad = NormalizeAngle(maneuver.DirectionRad - angle);
+            var torqueNm = TorqueCommand(errorRad, angularVelocity, alphaMaxRadPerS2, availableNm);
+
+            // Точная посадка (тикет 69): когда торможение в этом подшаге выводит в мёртвую зону
+            // (|error + ω·h/2| ≤ дзоны) и скорость погасится за подшаг (|ω| ≤ α·h), тормозим
+            // ровно до ω = 0: на границе зоны останавливаемся без предельного цикла.
+            var stopErrorRad = errorRad + (angularVelocity * chunkSec * 0.5);
+            if (Math.Abs(stopErrorRad) <= AttitudeDeadZoneRad
                 && Math.Abs(angularVelocity) <= alphaMaxRadPerS2 * chunkSec)
             {
                 torqueNm = -inertiaKgM2 * angularVelocity / chunkSec;
@@ -424,7 +472,9 @@ internal static class ShipDynamics
 
             if (torqueNm != 0)
             {
-                var requestedKg = model.RcsMassFlowKgPerSec(torqueNm) * chunkSec;
+                // Расход только с RCS-части суммы: гиродин топлива не тратит (тикет 69).
+                var rcsShareNm = Math.Sign(torqueNm) * Math.Min(Math.Abs(torqueNm), rcsAvailableNm);
+                var requestedKg = model.RcsMassFlowKgPerSec(rcsShareNm) * chunkSec;
                 var consumedKg = model.ConsumeRcsPropellant(current, requestedKg, tanks);
                 if (requestedKg > 0 && consumedKg < requestedKg)
                 {

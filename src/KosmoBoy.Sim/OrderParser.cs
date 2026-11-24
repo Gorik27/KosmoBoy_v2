@@ -46,6 +46,9 @@ internal sealed record SetThrottleCommand(ManualThrottleDirection Direction) : S
 /// <summary>Ручной пуск или остановка маршевого двигателя на текущем дросселе.</summary>
 internal sealed record EngineToggleCommand : ShipCommand;
 
+/// <summary>Переключатель RCS (тикет 69): включённый RCS добавляет свой момент к гиродину.</summary>
+internal sealed record RcsToggleCommand : ShipCommand;
+
 /// <summary>
 /// Разбор аргументов приказа. Приказ — данные, поэтому ошибка в имени или типе аргумента
 /// отклоняет его с понятным сообщением, а не молча даёт значение по умолчанию.
@@ -63,6 +66,7 @@ internal static class OrderParser
     private static readonly string[] RotateKeys = ["torque"];
     private static readonly string[] SetThrottleKeys = ["direction"];
     private static readonly string[] EngineToggleKeys = [];
+    private static readonly string[] RcsToggleKeys = [];
 
     public static bool TryParse(Order order, ShipModel model, ShipState state, out ShipCommand command, out string error)
     {
@@ -109,6 +113,9 @@ internal static class OrderParser
 
                 case OrderKind.EngineToggle:
                     return TryParseEngineToggle(order.Arguments, out command, out error);
+
+                case OrderKind.RcsToggle:
+                    return TryParseRcsToggle(order.Arguments, out command, out error);
 
                 default:
                     error = $"Приказ «{DataNames.Of(order.Kind)}» не поддерживается на этом этапе.";
@@ -500,6 +507,21 @@ internal static class OrderParser
         }
 
         command = new EngineToggleCommand();
+        return true;
+    }
+
+    /// <summary>Приказ переключателя RCS: без аргументов, лишние отклоняются как у прочих.</summary>
+    private static bool TryParseRcsToggle(JsonObject? arguments, out ShipCommand command, out string error)
+    {
+        command = null!;
+        error = string.Empty;
+
+        if (!EnsureOnly(arguments, RcsToggleKeys, out error))
+        {
+            return false;
+        }
+
+        command = new RcsToggleCommand();
         return true;
     }
 

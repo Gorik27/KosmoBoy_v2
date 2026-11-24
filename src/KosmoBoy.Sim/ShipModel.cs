@@ -14,11 +14,19 @@ internal sealed class ShipModel
     private readonly double _hullDryMassKg;
     private readonly double _moduleDryMassKg;
 
-    public ShipModel(ShipDefinition definition)
+    public ShipModel(ShipDefinition definition, double attitudeInertiaDivisor)
     {
         ArgumentNullException.ThrowIfNull(definition);
+        if (!double.IsFinite(attitudeInertiaDivisor) || attitudeInertiaDivisor < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(attitudeInertiaDivisor),
+                attitudeInertiaDivisor,
+                "Множитель инерции поворота должен быть конечным числом не меньше 1.");
+        }
 
         Definition = definition;
+        AttitudeInertiaDivisor = attitudeInertiaDivisor;
         _hullDryMassKg = definition.Hull.DryMassKg;
 
         var tanks = new List<ShipTank>();
@@ -26,6 +34,7 @@ internal sealed class ShipModel
         var launchers = new List<ShipLauncher>();
         var decoyLaunchers = new List<ShipDecoyLauncher>();
         ShipRcs? rcs = null;
+        double gyroTorqueNm = 0;
         ModuleDefinition? sensorModule = null;
         var sensorCount = 0;
         var radiatorHeatRejectionW = 0.0;
@@ -83,6 +92,10 @@ internal sealed class ShipModel
                         : rcs.Add(module, entry.Count);
                     break;
 
+                case ModuleKind.Gyro:
+                    gyroTorqueNm += module.TorqueNm!.Value * entry.Count;
+                    break;
+
                 case ModuleKind.Launcher:
                     launchers.Add(new ShipLauncher(
                         module.Id,
@@ -120,6 +133,7 @@ internal sealed class ShipModel
         }
 
         Rcs = rcs ?? throw new ContentFormatException($"У корабля «{definition.Id}» нет модуля RCS.");
+        GyroTorqueNm = gyroTorqueNm;
 
         var mainPropellant = _engines[0].Propellant;
         foreach (var engine in _engines)
@@ -252,6 +266,15 @@ internal sealed class ShipModel
 
     public ShipRcs Rcs { get; }
 
+    /// <summary>Суммарный момент гиродинов загрузки, Н·м; гиродин топлива не тратит (тикет 69).</summary>
+    public double GyroTorqueNm { get; }
+
+    /// <summary>Есть ли гиродин в загрузке.</summary>
+    public bool HasGyro => GyroTorqueNm > 0;
+
+    /// <summary>Множитель инерции поворота k: <c>I_eff = I/k</c>; часть прогона, не состояния.</summary>
+    public double AttitudeInertiaDivisor { get; }
+
     /// <summary>Сенсорные средства корабля; null — сенсорного модуля в загрузке нет.</summary>
     public SensorSuite? Sensor { get; }
 
@@ -289,9 +312,28 @@ internal sealed class ShipModel
                + (state.DecoyCount * DecoyMassPerUnitKg);
     }
 
-    /// <summary>Текущий момент инерции <c>I = m·r_g²</c>, кг·м².</summary>
+    /// <summary>
+    /// Эффективный момент инерции <c>I_eff = m·r_g²/k</c>, кг·м² (тикет 69): единственный шов
+    /// для всех потребителей — ручной поворот, упреждение автопилота, цена разворота 180°
+    /// и предрасчёты согласованы автоматически.
+    /// </summary>
     public double MomentOfInertiaKgM2(ShipState state) =>
-        WetMassKg(state) * Definition.Hull.RadiusOfGyrationM * Definition.Hull.RadiusOfGyrationM;
+        WetMassKg(state) * Definition.Hull.RadiusOfGyrationM * Definition.Hull.RadiusOfGyrationM
+        / AttitudeInertiaDivisor;
+
+    /// <summary>
+    /// Момент RCS, доступный переключателем и топливом, Н·м: включённый RCS с непустым баком —
+    /// полный момент, иначе 0. Расход топлива считается только по этой части суммы.
+    /// </summary>
+    public double RcsTorqueAvailableNm(ShipState state) =>
+        state.RcsEnabled && RcsPropellantKg(state) > 0 ? RcsTorqueNm : 0;
+
+    /// <summary>
+    /// Доступная сумма моментов актуаторов, Н·м: гиродин всегда (бесплатно), RCS — при
+    /// включённом переключателе и непустом баке. Вырожденный случай — без гиродина и с
+    /// выключенным RCS сумма нулевая: корабль не поворачивается и не гасится.
+    /// </summary>
+    public double AttitudeTorqueNm(ShipState state) => GyroTorqueNm + RcsTorqueAvailableNm(state);
 
     public double MainPropellantKg(ShipState state) => PropellantKg(state, MainPropellant);
 

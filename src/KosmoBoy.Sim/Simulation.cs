@@ -166,7 +166,7 @@ public sealed class Simulation
             }
 
             var definition = world.Ships[shipId];
-            var model = new ShipModel(definition);
+            var model = new ShipModel(definition, config.AttitudeInertiaDivisor);
             var start = side.Start!;
             var motion = start.Resolve(
                 _system,
@@ -315,7 +315,8 @@ public sealed class Simulation
         }
 
         var requiresPlanning = order.Kind is OrderKind.Burn or OrderKind.Attitude;
-        var isManualOrder = order.Kind is OrderKind.Rotate or OrderKind.SetThrottle or OrderKind.EngineToggle;
+        var isManualOrder = order.Kind is OrderKind.Rotate or OrderKind.SetThrottle
+            or OrderKind.EngineToggle or OrderKind.RcsToggle;
         if (isManualOrder)
         {
             // Ручное управление обязано отзываться мгновенно: мир фиксируется на границе шага,
@@ -1128,6 +1129,15 @@ public sealed class Simulation
 
             while (true)
             {
+                // События пересчитываются на каждой границе шага: пока мир идёт естественными
+                // шагами сквозь чужую границу (например, через границу разворота маневра),
+                // время отсечки прожига устаревает — Циолковский считается от массы на момент
+                // события, а масса уже уменьшилась. Старая оценка резала последний шаг прожига
+                // не там, где его режет прогноз, который пересчитывает отсечку от свежего
+                // состояния на каждой своей границе (тикет 69).
+                eventTimeSec = NextInternalEventTime();
+                stopSec = Math.Min(goalSec, eventTimeSec);
+
                 var stepSec = ChooseStepSec();
                 if (!(stepSec > 0) || _stepBoundaryTimeSec + stepSec > stopSec + TimeEpsilon)
                 {
@@ -1486,24 +1496,32 @@ public sealed class Simulation
             case RotateCommand rotate:
             {
                 var manual = state.Manual ?? new ShipManualControl();
-                var message = rotate.Torque switch
-                {
-                    > 0 => "Ручной поворот вправо: полный момент RCS до отпускания клавиши.",
-                    < 0 => "Ручной поворот влево: полный момент RCS до отпускания клавиши.",
-                    _ => "Клавиша поворота отпущена: RCS гасит угловую скорость до нуля.",
-                };
-
+                // Ironman (divisor = 1): отпускание запускает релейное автогашение, как в тикете 48.
+                // Обычный прогон (тикет 69): жёсткая остановка — ω обнуляется сразу на границе
+                // шага, детерминированно и без расхода RCS.
+                var relayDamping = _config.AttitudeInertiaDivisor <= 1;
+                string message;
                 if (rotate.Torque == 0)
                 {
                     manual = manual with
                     {
                         TorqueCommand = 0,
-                        Damping = Math.Abs(state.AngularVelocityRadPerSec) > ShipDynamics.AngularVelocityDeadZoneRadPerSec,
+                        Damping = relayDamping
+                            && Math.Abs(state.AngularVelocityRadPerSec) > ShipDynamics.AngularVelocityDeadZoneRadPerSec,
                     };
+                    message = relayDamping
+                        ? "Клавиша поворота отпущена: RCS гасит угловую скорость до нуля."
+                        : "Клавиша поворота отпущена: корпус остановлен мгновенно, без расхода RCS.";
                 }
                 else
                 {
                     manual = manual with { TorqueCommand = rotate.Torque, Damping = false };
+                    message = rotate.Torque switch
+                    {
+                        > 0 => "Ручной поворот вправо: полный момент актуаторов до отпускания клавиши.",
+                        < 0 => "Ручной поворот влево: полный момент актуаторов до отпускания клавиши.",
+                        _ => string.Empty,
+                    };
                 }
 
                 // Ручной поворот снимает заказанный доворот автопилота, но не заказанный
@@ -1516,6 +1534,10 @@ public sealed class Simulation
                 var rotateState = state with
                 {
                     Manual = manual,
+                    // Жёсткая остановка в обычном прогоне: отпускание замирает корпус на месте.
+                    AngularVelocityRadPerSec = rotate.Torque == 0 && !relayDamping
+                        ? 0
+                        : state.AngularVelocityRadPerSec,
                     Maneuver = rotate.Torque != 0 && state.Maneuver is { Kind: ManeuverKind.Attitude }
                         ? null
                         : state.Maneuver,
@@ -1561,6 +1583,21 @@ public sealed class Simulation
                 var engineState = state with { Manual = manual };
                 _stepBoundaryShipStates[shipIndex] = engineState;
                 InvalidateShipForecast(shipIndex, _stepBoundaryTimeSec, engineState, null);
+                Emit(SimEventKind.OrderApplied, order.Side, order.Kind, message);
+                break;
+            }
+
+            case RcsToggleCommand:
+            {
+                // Переключатель RCS (тикет 69): состояние корабля, а не ручного управления —
+                // тумблером распоряжаются и автопилотные правила, поэтому поле ставится напрямую.
+                var rcsState = state with { RcsEnabled = !state.RcsEnabled };
+                var message = rcsState.RcsEnabled
+                    ? $"RCS включён: поворот суммой моментов {model.GyroTorqueNm + model.RcsTorqueNm:0} Н·м " +
+                      $"(гиродин {model.GyroTorqueNm:0} + RCS {model.RcsTorqueNm:0}), расход по правилу тикета 18."
+                    : $"RCS выключен: поворот только гиродином ({model.GyroTorqueNm:0} Н·м), без расхода топлива.";
+                _stepBoundaryShipStates[shipIndex] = rcsState;
+                InvalidateShipForecast(shipIndex, _stepBoundaryTimeSec, rcsState, null);
                 Emit(SimEventKind.OrderApplied, order.Side, order.Kind, message);
                 break;
             }
@@ -1701,7 +1738,8 @@ public sealed class Simulation
         double directionRad,
         double orderTimeSec)
     {
-        var alphaMaxRadPerS2 = model.RcsTorqueNm / model.MomentOfInertiaKgM2(state);
+        // Та же сумма актуаторов, что в шаге: гиродин + RCS при включённом переключателе (тикет 69).
+        var alphaMaxRadPerS2 = model.AttitudeTorqueNm(state) / model.MomentOfInertiaKgM2(state);
         var errorRad = ShipDynamics.NormalizeAngle(directionRad - state.AngleRad);
         var turnTimeSec = ShipDynamics.TurnTimeSec(errorRad, state.AngularVelocityRadPerSec, alphaMaxRadPerS2);
         return (turnTimeSec, Math.Max(orderTimeSec, _stepBoundaryTimeSec + turnTimeSec));
@@ -2801,6 +2839,8 @@ public sealed class Simulation
                 CurrentThrustN = currentThrustN,
                 CurrentAccelerationMPerS2 = wetMassKg > 0 ? currentThrustN / wetMassKg : 0,
                 RcsTorqueNm = model.RcsTorqueNm,
+                GyroTorqueNm = model.GyroTorqueNm,
+                RcsEnabled = state.RcsEnabled,
                 RcsMassFlowKgPerSecPerNm = model.Rcs.MassFlowPerTorqueKgPerSecPerNm,
                 RcsHalfTurnPropellantKg = halfTurnPropellantKg,
                 RcsHalfTurnCount = halfTurnPropellantKg > 0

@@ -413,7 +413,12 @@ internal sealed partial class GameView
                 $"RCS: {Formatting.Mass(performance.RcsPropellantKg)} из " +
                 $"{Formatting.Mass(performance.RcsPropellantCapacityKg)} " +
                 $"({Formatting.Share(performance.RcsPropellantKg, performance.RcsPropellantCapacityKg)}), " +
-                $"момент {Formatting.Torque(performance.RcsTorqueNm)}",
+                $"переключатель: {(performance.RcsEnabled ? "вкл" : "выкл")}",
+                TextBrush);
+            PanelLine(
+                context,
+                cursor,
+                $"Гиродин: момент {Formatting.Torque(performance.GyroTorqueNm)}, без расхода топлива",
                 TextBrush);
             PanelLine(
                 context,

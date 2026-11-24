@@ -511,8 +511,8 @@ internal sealed partial class GameView : Control
         var released = true;
         switch (_keys.ActionFor(e.Key))
         {
-            case "rotate.left" when _manualRotateTorque == -1:
-            case "rotate.right" when _manualRotateTorque == 1:
+            case "rotate.left" when _manualRotateTorque == 1:
+            case "rotate.right" when _manualRotateTorque == -1:
                 _manualRotateTorque = 0;
                 SubmitManualOrder(OrderKind.Rotate, new JsonObject { ["torque"] = 0 });
                 break;
@@ -547,7 +547,15 @@ internal sealed partial class GameView : Control
         try
         {
             _world = ContentFiles.LoadScenario(_scenarioPath);
-            _simulation = Simulation.Create(_world, seed: 1);
+            // Множитель инерции поворота — параметр прогона (тикет 69): Ironman — честная k = 1,
+            // обычный запуск — аркадное умолчание из SimulationConfig.
+            var config = new SimulationConfig();
+            if (_ironman)
+            {
+                config = config with { AttitudeInertiaDivisor = 1 };
+            }
+
+            _simulation = Simulation.Create(_world, seed: 1, config);
             var sides = _world.Sides;
             var player = sides.FirstOrDefault(side => side.ShipId is not null) ?? sides[0];
             _playerSide = new SideId(player.Id);
@@ -1720,14 +1728,6 @@ internal sealed partial class GameView : Control
         _orientationHintUntil = RealTimeSec + 3;
     }
 
-    private void SetInertialOrientation()
-    {
-        _orientation = MapOrientation.Inertial;
-        _camera.RotationRad = 0;
-        _orientationHint = "Карта сброшена в инерциальный вид.";
-        _orientationHintUntil = RealTimeSec + 3;
-    }
-
     private void ApplyLayout(int index)
     {
         if (_layouts.Presets.Count == 0)
@@ -1932,9 +1932,6 @@ internal sealed partial class GameView : Control
             case "view.heliocentric":
                 SetLevel(ViewLevel.Heliocentric);
                 break;
-            case "view.inertial":
-                SetInertialOrientation();
-                break;
             case "view.orientation":
                 CycleOrientation();
                 break;
@@ -1988,11 +1985,24 @@ internal sealed partial class GameView : Control
             case "rotate.right":
                 if (_manualKeysDown.Add(key))
                 {
-                    _manualRotateTorque = action == "rotate.right" ? 1 : -1;
+                    // Направления (тикет 69): +1 = против часовой в мире и на экране.
+                    // A — против часовой, D — по часовой; симуляция знака не инвертирует.
+                    _manualRotateTorque = action == "rotate.left" ? 1 : -1;
                     SubmitManualOrder(OrderKind.Rotate, new JsonObject { ["torque"] = _manualRotateTorque });
                 }
 
                 break;
+            case "rcs.toggle":
+            {
+                var rcsWasOn = OwnShip?.State.RcsEnabled ?? false;
+                SubmitManualOrder(
+                    OrderKind.RcsToggle,
+                    new JsonObject(),
+                    rcsWasOn
+                        ? "RCS выключен (R): поворот только гиродином, без расхода топлива."
+                        : "RCS включён (R): поворот суммой гиродин и RCS, RCS-топливо расходуется.");
+                break;
+            }
             case "throttle.up":
             case "throttle.down":
                 if (_manualKeysDown.Add(key))
@@ -2877,11 +2887,12 @@ internal sealed partial class GameView : Control
         var lines = new[]
         {
             "1 / 2 / 3 — корабельный, планетный, гелиоцентрический уровень",
-            "R — инерциальный вид, V — ориентация по скорости/носу, H — показать систему",
+            "V — ориентация по скорости/носу, H — показать систему",
             "Колесо — зум к курсору; средняя кнопка — панорама; Shift + мышь — вращение",
             "F / T / C — центрировать свой корабль / цель / фокус уровня",
             "P — пауза, E — до события, , / . — ступени множителя, Backspace — ×1",
-            "A / D — ручной поворот, W / S — дроссель, Пробел — пуск/стоп двигателя",
+            "A / D — ручной поворот (A — против часовой), W / S — дроссель, Пробел — двигатель",
+            "R — переключатель RCS: вкл — сумма гиродин и RCS, выкл — только гиродин",
             "F5 / F6 / F7 — раскладки «Перелёт», «Бой», «Отладка скриптов»",
             "G — сетка, Enter — прожиг, ↑ / ↓ — Δv, B — направление прожига",
             "X — параметры сближения в панели «Навигация»",

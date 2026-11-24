@@ -137,7 +137,7 @@ public sealed class OrderTests
         var ship = simulation.Snapshot().Ships[0];
         Assert.True(ship.Tanks[0].Jettisoned);
         Assert.True(ship.Tanks[1].Jettisoned);
-        Assert.Equal(84_100, ship.Performance.WetMassKg, 3);
+        Assert.Equal(85_600, ship.Performance.WetMassKg, 3); // +1500 кг гиродина ГД-15, тикет 69
         Assert.DoesNotContain(simulation.DrainEvents(), item => item.Kind == SimEventKind.OrderReplaced);
     }
 

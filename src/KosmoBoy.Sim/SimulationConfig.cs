@@ -91,6 +91,13 @@ public sealed record SimulationConfig
     public double ManualThrottleRatePerSec { get; init; } = 0.5;
 
     /// <summary>
+    /// Множитель инерции поворота k (тикет 69): эффективный момент инерции
+    /// <c>I_eff = I/k</c>. Обычный прогон — 100 (аркадный отзывчивый поворот), Ironman — 1
+    /// (честная физика). Значение — часть прогона: до манифестов сохранений живёт в конфиге.
+    /// </summary>
+    public double AttitudeInertiaDivisor { get; init; } = 100;
+
+    /// <summary>
     /// Квант сенсоров в ближнем бою, с; на дистанции он растёт до <c>R/(10c)</c> (тикет 05).
     /// Пока есть на что смотреть, шаг мира не больше этого кванта.
     /// </summary>
@@ -233,6 +240,14 @@ public sealed record SimulationConfig
                 nameof(AttitudeQuantumSec),
                 AttitudeQuantumSec,
                 "Квант автопилота (AttitudeQuantumSec) должен быть положительным конечным числом.");
+        }
+
+        if (!double.IsFinite(AttitudeInertiaDivisor) || AttitudeInertiaDivisor < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(AttitudeInertiaDivisor),
+                AttitudeInertiaDivisor,
+                "Множитель инерции поворота (AttitudeInertiaDivisor) должен быть конечным числом не меньше 1.");
         }
 
         if (!double.IsFinite(ManualThrottleRatePerSec) || ManualThrottleRatePerSec <= 0)

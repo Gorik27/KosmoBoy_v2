@@ -1,25 +1,28 @@
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using KosmoBoy.Sim;
 
 namespace KosmoBoy.Sim.Tests;
 
 /// <summary>
-/// Ручное управление через фасад (тикет 48, спека §7 и тест T26): приказы rotate, set_throttle
-/// и engine_toggle меняют угловую скорость, тягу и расход RCS как обычные приказы; автогашение
-/// доводит ω до 0; ручной rotate снимает заказанный доворот, заказанный прожиг стартует
-/// по наведению носа — в том числе вручную.
+/// Ручное управление и поворот через фасад (тикеты 48 и 69, спека §7, тесты T26 и T27): приказы
+/// rotate, set_throttle, engine_toggle и rcs_toggle меняют угловую скорость, тягу и расход как
+/// обычные приказы; гиродин крутит без расхода, переключатель RCS добавляет свой момент,
+/// жёсткая остановка — в обычном прогоне, релейное гашение — только при k = 1.
 /// </summary>
 public sealed class ManualControlTests
 {
     private static WorldDefinition KorvetWorld => SandboxScenario.Load("ship-korvet");
 
     [Fact]
-    public void Rotate_applies_full_torque_and_damping_stops_the_spin()
+    public void Rotate_turns_by_the_gyro_for_free_and_hard_stops_on_release() // T27
     {
         var simulation = Simulation.Create(KorvetWorld, SandboxScenario.Seed);
         var rcsBeforeKg = simulation.Snapshot().Ships[0].Performance.RcsPropellantKg;
+        Assert.False(simulation.Snapshot().Ships[0].State.RcsEnabled);
         simulation.DrainEvents();
 
+        // Переключатель RCS по умолчанию выключен: крутит гиродин, топлива не тратит.
         simulation.Submit(ShipOrders.Rotate(1));
         var applied = simulation.DrainEvents();
         Assert.Contains(applied, item => item.Kind == SimEventKind.OrderApplied && item.OrderKind == OrderKind.Rotate);
@@ -29,13 +32,89 @@ public sealed class ManualControlTests
         var spinning = simulation.Snapshot().Ships[0];
         Assert.True(
             spinning.State.AngularVelocityRadPerSec > 0.01,
-            $"Полный момент должен раскрутить корпус, ω = {spinning.State.AngularVelocityRadPerSec:0.###} рад/с.");
+            $"Гиродин должен раскрутить корпус, ω = {spinning.State.AngularVelocityRadPerSec:0.###} рад/с.");
         Assert.Equal(1, spinning.State.Manual!.TorqueCommand);
-        Assert.True(
-            spinning.Performance.RcsPropellantKg < rcsBeforeKg,
-            "Ручной поворот должен тратить RCS-топливо по правилу тикета 18.");
+        Assert.Equal(
+            rcsBeforeKg,
+            spinning.Performance.RcsPropellantKg,
+            9);
 
-        var rcsBeforeDampingKg = spinning.Performance.RcsPropellantKg;
+        // Жёсткая остановка (тикет 69): отпускание обнуляет ω сразу, без расхода.
+        simulation.Submit(ShipOrders.Rotate(0));
+        SandboxScenario.AdvanceThrough(simulation, 11);
+
+        var settled = simulation.Snapshot().Ships[0];
+        Assert.Equal(0, settled.State.AngularVelocityRadPerSec);
+        Assert.False(settled.State.Manual!.Damping);
+        Assert.Equal(rcsBeforeKg, settled.Performance.RcsPropellantKg, 9);
+
+        SandboxScenario.AdvanceThrough(simulation, 700);
+        var idle = simulation.Snapshot().Ships[0];
+        Assert.Equal(0, idle.State.AngularVelocityRadPerSec);
+        Assert.Equal(rcsBeforeKg, idle.Performance.RcsPropellantKg, 9);
+    }
+
+    [Fact]
+    public void Rcs_toggle_sums_the_torque_and_spends_propellant() // T27
+    {
+        var simulation = Simulation.Create(KorvetWorld, SandboxScenario.Seed);
+        simulation.DrainEvents();
+
+        // Гиродин один: 2 с от состояния покоя.
+        simulation.Submit(ShipOrders.Rotate(1));
+        SandboxScenario.AdvanceThrough(simulation, 2);
+        var gyroOnly = simulation.Snapshot().Ships[0];
+        var gyroOnlyOmega = gyroOnly.State.AngularVelocityRadPerSec;
+        var fuelWithGyroOnlyKg = gyroOnly.Performance.RcsPropellantKg;
+
+        simulation.Submit(ShipOrders.Rotate(0));
+        simulation.Submit(ShipOrders.RcsToggle());
+        var applied = simulation.DrainEvents();
+        Assert.Contains(applied, item => item.Kind == SimEventKind.OrderApplied && item.OrderKind == OrderKind.RcsToggle);
+        Assert.True(simulation.Snapshot().Ships[0].State.RcsEnabled);
+
+        // Сумма гиродин + RCS: 15000 + 150000 = 165000 Н·м — разгон примерно в 11 раз быстрее,
+        // и RCS-топливо расходуется по ṁ = |τ_rcs|/(плечо · Isp · g0).
+        simulation.Submit(ShipOrders.Rotate(1));
+        var fuelBeforeKg = simulation.Snapshot().Ships[0].Performance.RcsPropellantKg;
+        SandboxScenario.AdvanceThrough(simulation, 4);
+
+        var withSum = simulation.Snapshot().Ships[0];
+        Assert.True(
+            withSum.State.AngularVelocityRadPerSec > 10 * gyroOnlyOmega,
+            $"Сумма моментов должна крутить заметно быстрее гиродина: " +
+            $"{withSum.State.AngularVelocityRadPerSec:0.###} против {gyroOnlyOmega:0.###} рад/с.");
+        Assert.True(
+            withSum.Performance.RcsPropellantKg < fuelBeforeKg,
+            "Включённый RCS должен тратить топливо при повороте.");
+        Assert.Equal(fuelWithGyroOnlyKg, fuelBeforeKg, 9);
+
+        // Тумблер выключается обратно: снова только гиродин, без расхода.
+        simulation.Submit(ShipOrders.Rotate(0));
+        simulation.Submit(ShipOrders.RcsToggle());
+        Assert.False(simulation.Snapshot().Ships[0].State.RcsEnabled);
+    }
+
+    [Fact]
+    public void Ironman_relay_damping_stops_the_spin_with_the_available_sum() // T27
+    {
+        // Ironman-прогон создаётся с k = 1: отпускание включает релейное автогашение
+        // доступной суммой актуаторов — гиродин гасит бесплатно, RCS с расходом.
+        var simulation = Simulation.Create(
+            KorvetWorld,
+            SandboxScenario.Seed,
+            new SimulationConfig { AttitudeInertiaDivisor = 1 });
+        simulation.DrainEvents();
+
+        simulation.Submit(ShipOrders.RcsToggle());
+        Assert.True(simulation.Snapshot().Ships[0].State.RcsEnabled);
+
+        simulation.Submit(ShipOrders.Rotate(1));
+        SandboxScenario.AdvanceThrough(simulation, 5);
+        var spinning = simulation.Snapshot().Ships[0];
+        var fuelAfterSpinKg = spinning.Performance.RcsPropellantKg;
+        Assert.True(spinning.State.AngularVelocityRadPerSec > 0.01);
+
         simulation.Submit(ShipOrders.Rotate(0));
         SandboxScenario.AdvanceThrough(simulation, 120);
 
@@ -44,14 +123,82 @@ public sealed class ManualControlTests
             Math.Abs(settled.State.AngularVelocityRadPerSec) <= 1e-4,
             $"Автогашение должно довести ω до нуля, ω = {settled.State.AngularVelocityRadPerSec} рад/с.");
         Assert.False(settled.State.Manual!.Damping);
+        Assert.True(
+            settled.Performance.RcsPropellantKg < fuelAfterSpinKg,
+            "Релейное гашение при включённом RCS расходует топливо.");
+    }
 
-        var rcsAfterSettleKg = settled.Performance.RcsPropellantKg;
-        Assert.True(rcsAfterSettleKg < rcsBeforeDampingKg + 1e-9);
-        SandboxScenario.AdvanceThrough(simulation, 600);
-        Assert.Equal(
-            rcsAfterSettleKg,
-            simulation.Snapshot().Ships[0].Performance.RcsPropellantKg,
-            9);
+    [Fact]
+    public void Ship_without_a_gyro_and_with_rcs_off_does_not_turn() // T27, вырожденный случай
+    {
+        var simulation = Simulation.Create(KorvetWorldWithoutGyro(), SandboxScenario.Seed);
+        simulation.DrainEvents();
+
+        var before = simulation.Snapshot().Ships[0];
+        Assert.Equal(0, before.Performance.GyroTorqueNm, 6);
+
+        simulation.Submit(ShipOrders.Rotate(1));
+        SandboxScenario.AdvanceThrough(simulation, 5);
+
+        var after = simulation.Snapshot().Ships[0];
+        Assert.Equal(before.State.AngleRad, after.State.AngleRad, 12);
+        Assert.Equal(before.State.AngularVelocityRadPerSec, after.State.AngularVelocityRadPerSec, 12);
+    }
+
+    [Fact]
+    public void Empty_rcs_tank_leaves_the_gyro_turning_for_free() // T27
+    {
+        var simulation = Simulation.Create(KorvetWorld, SandboxScenario.Seed);
+        simulation.DrainEvents();
+
+        simulation.Submit(ShipOrders.RcsToggle());
+        simulation.Submit(ShipOrders.Rotate(1));
+
+        // Крутим суммой, пока RCS-бак не выгорит: ~5 000 кг при 8,28 кг/с — около 10 минут.
+        SandboxScenario.AdvanceThrough(simulation, 700);
+        var drained = simulation.Snapshot().Ships[0];
+        var omegaAtEmpty = drained.State.AngularVelocityRadPerSec;
+        Assert.True(omegaAtEmpty > 0.01, $"Корпус должен вращаться, ω = {omegaAtEmpty:0.###} рад/с.");
+
+        // Пустой бак даёт нулевой RCS-момент: остаётся гиродин — вращение продолжается,
+        // топливо больше не убывает.
+        var fuelAtEmptyKg = drained.Performance.RcsPropellantKg;
+        Assert.Equal(0, fuelAtEmptyKg, 6);
+        SandboxScenario.AdvanceThrough(simulation, 740);
+
+        var later = simulation.Snapshot().Ships[0];
+        Assert.True(
+            later.State.AngularVelocityRadPerSec > omegaAtEmpty,
+            "Гиродин должен продолжать разгон после опустошения RCS.");
+        Assert.Equal(0, later.Performance.RcsPropellantKg, 9);
+    }
+
+    /// <summary>Корвет без ГД-15 в загрузке: тот же сценарий, но загрузка без гиродина.</summary>
+    private static WorldDefinition KorvetWorldWithoutGyro()
+    {
+        var scenarioPath = Path.Combine(SandboxScenario.ContentRoot, "scenarios", "ship-korvet.json");
+        var json = File.ReadAllText(KosmoBoy.Content.ContentFiles.ShipPathFor(scenarioPath, "korvet"));
+        var withoutGyro = System.Text.RegularExpressions.Regex.Replace(
+            json,
+            "\\s*\\{\\s*\"module\":\\s*\"gd-15\"[^}]*\\},",
+            string.Empty,
+            RegexOptions.Singleline);
+        var ship = ShipDefinition.Parse(withoutGyro);
+
+        var modules = new Dictionary<string, ModuleDefinition>(StringComparer.Ordinal);
+        foreach (var entry in ship.Loadout)
+        {
+            if (modules.ContainsKey(entry.ModuleId))
+            {
+                continue;
+            }
+
+            using var stream = File.OpenRead(KosmoBoy.Content.ContentFiles.ModulePathFor(scenarioPath, entry.ModuleId));
+            modules[entry.ModuleId] = ModuleDefinition.Parse(stream);
+        }
+
+        return SandboxScenario.Load("ship-korvet").WithShips(
+            new Dictionary<string, ShipDefinition>(StringComparer.Ordinal) { ["korvet"] = ship.WithModules(modules) });
     }
 
     [Fact]
@@ -123,7 +270,7 @@ public sealed class ManualControlTests
             var ship = simulation.Snapshot().Ships[0];
             var errorRad = NormalizeAngle(directionRad - ship.State.AngleRad);
             // Как живой пилот: полный момент на доворот, в зоне допуска — отпустить клавишу;
-            // релейное автогашение доводит ω точно до нуля без дрожи вокруг оси.
+            // отпускание ставит ω = 0 мгновенно (тикет 69), заказанный прожиг стартует по наведению.
             var torque = Math.Abs(errorRad) > 0.02 ? Math.Sign(errorRad) : 0;
 
             if (torque != lastTorque)
@@ -192,6 +339,7 @@ public sealed class ManualControlTests
         var script = new (OrderKind Kind, JsonObject Arguments)[]
         {
             (OrderKind.Rotate, new JsonObject { ["torque"] = 1 }),
+            (OrderKind.RcsToggle, []),
             (OrderKind.SetThrottle, new JsonObject { ["direction"] = "up" }),
             (OrderKind.EngineToggle, []),
         };
@@ -232,6 +380,7 @@ public sealed class ManualControlTests
         Assert.Equal(a.State.AngularVelocityRadPerSec, b.State.AngularVelocityRadPerSec, 9);
         Assert.Equal(a.State.Manual!.Throttle, b.State.Manual!.Throttle, 9);
         Assert.Equal(a.State.Manual.EngineOn, b.State.Manual.EngineOn);
+        Assert.Equal(a.State.RcsEnabled, b.State.RcsEnabled);
         Assert.Equal(a.Performance.RcsPropellantKg, b.Performance.RcsPropellantKg, 9);
         Assert.Equal(a.Performance.MainPropellantKg, b.Performance.MainPropellantKg, 9);
     }

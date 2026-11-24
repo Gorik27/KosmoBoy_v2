@@ -63,6 +63,12 @@ public sealed record ShipPerformance
     /// <summary>Момент RCS на полной тяге, Н·м.</summary>
     public required double RcsTorqueNm { get; init; }
 
+    /// <summary>Момент гиродина, Н·м; гиродина в загрузке нет — 0 (тикет 69).</summary>
+    public required double GyroTorqueNm { get; init; }
+
+    /// <summary>Переключатель RCS включён: RCS добавляет свой момент к гиродину (тикет 69).</summary>
+    public required bool RcsEnabled { get; init; }
+
     /// <summary>Расход RCS-топлива на единицу момента, кг/(с·Н·м).</summary>
     public required double RcsMassFlowKgPerSecPerNm { get; init; }
 

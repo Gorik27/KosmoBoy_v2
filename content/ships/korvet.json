@@ -14,6 +14,7 @@
     { "module": "rd-900", "count": 1 },
     { "module": "b-160", "count": 2 },
     { "module": "rsu-150", "count": 1 },
+    { "module": "gd-15", "count": 1 },
     { "module": "b-rcs-5", "count": 1 },
     { "module": "pu-4", "count": 2 },
     { "module": "ko-8", "count": 1 },

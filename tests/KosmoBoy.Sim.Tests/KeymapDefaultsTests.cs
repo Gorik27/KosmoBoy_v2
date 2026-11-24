@@ -36,4 +36,13 @@ public class KeymapDefaultsTests
         Assert.Equal(Key.Back, keymap.Keys["time.base"]); // Backspace в Avalonia — Key.Back
         Assert.Equal(Key.X, keymap.Keys["approach.toggle"]);
     }
+
+    [Fact]
+    public void R_switches_rcs_and_view_inertial_is_gone() // тикет 69
+    {
+        var keymap = KosmoBoyApp::KosmoBoy.App.Keymap.Default;
+        Assert.Equal(Key.R, keymap.Keys["rcs.toggle"]);
+        Assert.Equal("rcs.toggle", keymap.ActionFor(Key.R));
+        Assert.False(keymap.Keys.ContainsKey("view.inertial"));
+    }
 }

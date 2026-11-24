@@ -23,4 +23,5 @@ public enum OrderKind
     Rotate,
     SetThrottle,
     EngineToggle,
+    RcsToggle,
 }

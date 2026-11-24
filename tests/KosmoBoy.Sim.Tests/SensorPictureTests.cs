@@ -72,8 +72,10 @@ public sealed class SensorPictureTests
         Assert.InRange(track.RangeM!.Value, 689_000, 691_000);
 
         // Разворот носом: RCS 2 м² вместо 10 — отношение 2,9 порога, ниже порога потери 5.
+        // На гиродине (тикет 69) разворот идёт в 10 раз быстрее прежнего RCS: нос отворачивается
+        // от радара раньше, поэтому «coasted» проверяем раньше, пока возраст трека меньше 2R/c + 60.
         simulation.Submit(ShipOrders.Attitude(lineOfSight, side: SensorScenarios.Enemy));
-        SandboxScenario.AdvanceThrough(simulation, 100);
+        SandboxScenario.AdvanceThrough(simulation, 60);
 
         track = Assert.Single(simulation.Observe(SensorScenarios.Player).Sensors.Tracks);
         Assert.Equal(TrackStatus.Coasted, track.Status);

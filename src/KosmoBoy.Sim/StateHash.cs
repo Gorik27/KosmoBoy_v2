@@ -95,6 +95,7 @@ internal static class StateHash
                 false_track_radial_velocity_m_s = config.FalseTrackRadialVelocityMS,
                 warp_ceiling_transit = config.WarpCeilingTransit,
                 warp_ceiling_contact = config.WarpCeilingContact,
+                attitude_inertia_divisor = config.AttitudeInertiaDivisor,
             },
             ended,
         });
@@ -180,6 +181,7 @@ internal static class StateHash
                 }).ToArray(),
                 tank_order = state.TankOrder.ToArray(),
                 ammo_count = state.AmmoCount,
+                rcs_enabled = state.RcsEnabled,
                 destroyed = state.Destroyed,
                 destroyed_by_body_id = state.DestroyedByBodyId,
                 maneuver = Canonical(state.Maneuver),

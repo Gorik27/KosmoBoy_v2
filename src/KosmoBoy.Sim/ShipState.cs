@@ -143,6 +143,14 @@ public sealed record ShipState
     /// <summary>Приманки в отстрельщиках, штук: отстрел уменьшает массу корабля.</summary>
     public required int DecoyCount { get; init; }
 
+    /// <summary>
+    /// Переключатель RCS (тикет 69, как в KSP): включённый RCS добавляет свой момент к гиродину
+    /// с расходом топлива, выключенный оставляет только гиродин. По умолчанию выключен —
+    /// сохранения без миграции. Приказ <c>rcs_toggle</c> переключает; тумблером распоряжаются
+    /// и автопилотные правила, поэтому поле не зависит от <see cref="Manual"/>.
+    /// </summary>
+    public bool RcsEnabled { get; init; }
+
     public ShipManeuver? Maneuver { get; init; }
 
     /// <summary>

@@ -14,6 +14,8 @@ public sealed class AutopilotTests
     public void Autopilot_turns_before_the_burn_with_lead_and_spends_rcs()
     {
         var simulation = Simulation.Create(KorvetWorld, SandboxScenario.Seed);
+        // Переключатель RCS включён: доворот крутит суммой и расходует RCS-топливо (тикет 69).
+        simulation.Submit(ShipOrders.RcsToggle());
         var rcsBeforeKg = simulation.Snapshot().Ships[0].Performance.RcsPropellantKg;
         simulation.DrainEvents();
 
@@ -23,17 +25,21 @@ public sealed class AutopilotTests
         Assert.Equal(AdvanceStop.Order, result.Reason);
         Assert.Equal(600, result.ReachedGameTimeSec, 6);
 
+        // Прожиг начинается сразу после доворота (около 600 с): доводим мир до конца доворота.
+        SandboxScenario.AdvanceThrough(simulation, 700);
+
         var events = simulation.DrainEvents();
         var turnStarted = Assert.Single(events, item => item.Kind == SimEventKind.AttitudeTurnStarted);
         var burnStarted = Assert.Single(events, item => item.Kind == SimEventKind.BurnStarted);
 
+        // Упреждение при сумме гиродин + RCS: разворот на 2.26 рад занимает около 5.3 с.
         Assert.True(
-            turnStarted.GameTimeSec <= 600 - 20,
+            turnStarted.GameTimeSec <= 600 - 5,
             $"Разворот начался в {turnStarted.GameTimeSec:0.###} с — без упреждения к прожигу в 600 с.");
-        Assert.Equal(600, burnStarted.GameTimeSec, 3);
+        Assert.InRange(burnStarted.GameTimeSec, 600, 601);
 
         var ship = simulation.Snapshot().Ships[0];
-        Assert.Equal(ManeuverPhase.Burning, ship.State.Maneuver!.Phase);
+        Assert.Equal(ManeuverPhase.Completed, ship.State.Maneuver!.Phase);
         Assert.True(
             Math.Abs(NormalizeAngle(ship.State.AngleRad - ship.State.Maneuver.DirectionRad)) <= 0.01,
             "Корпус должен быть довёрнут к направлению прожига.");
@@ -46,6 +52,7 @@ public sealed class AutopilotTests
     public void Immediate_burn_turns_first_and_burns_after_alignment()
     {
         var simulation = Simulation.Create(KorvetWorld, SandboxScenario.Seed);
+        simulation.Submit(ShipOrders.RcsToggle());
         simulation.DrainEvents();
 
         simulation.Submit(ShipOrders.Burn(100));
@@ -128,7 +135,8 @@ public sealed class AutopilotTests
         Assert.True(
             Math.Abs(NormalizeAngle(ship.State.AngleRad - Math.PI)) <= 0.01,
             $"Корпус должен быть довёрнут к π, а стоит на {ship.State.AngleRad:0.######} рад.");
-        Assert.True(ship.Performance.RcsPropellantKg < 5_000);
+        // Переключатель RCS по умолчанию выключен: доворот крутит гиродин и топлива не тратит.
+        Assert.Equal(5_000, ship.Performance.RcsPropellantKg, 6);
     }
 
     private static double NormalizeAngle(double angleRad) => Math.IEEERemainder(angleRad, 2 * Math.PI);

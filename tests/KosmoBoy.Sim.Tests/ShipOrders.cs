@@ -140,4 +140,13 @@ internal static class ShipOrders
             Side = side ?? Player,
             AtGameTimeSec = atGameTimeSec,
         };
+
+    /// <summary>Переключатель RCS (тикет 69): без аргументов, меняет признак на противоположный.</summary>
+    public static Order RcsToggle(double? atGameTimeSec = null, SideId? side = null) =>
+        new()
+        {
+            Kind = OrderKind.RcsToggle,
+            Side = side ?? Player,
+            AtGameTimeSec = atGameTimeSec,
+        };
 }

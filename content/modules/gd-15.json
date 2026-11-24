@@ -1,0 +1,8 @@
+{
+  "format_version": 1,
+  "id": "gd-15",
+  "name": "ГД-15",
+  "kind": "gyro",
+  "dry_mass_kg": 1500,
+  "torque_nm": 15000
+}

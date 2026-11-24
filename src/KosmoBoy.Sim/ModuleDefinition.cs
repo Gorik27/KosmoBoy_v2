@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 namespace KosmoBoy.Sim;
 
 /// <summary>
-/// Вид модуля: двигатель, бак, RCS, пусковая, отстрельщик приманок, сенсор, навигация
+/// Вид модуля: двигатель, бак, RCS, гиродин, пусковая, отстрельщик приманок, сенсор, навигация
 /// или жилой отсек. Имена членов в данных — snake_case.
 /// </summary>
 public enum ModuleKind
@@ -13,6 +13,7 @@ public enum ModuleKind
     Engine,
     Tank,
     Rcs,
+    Gyro,
     Launcher,
     DecoyLauncher,
     Sensor,
@@ -208,6 +209,11 @@ public sealed record ModuleDefinition
                     RequirePositive(thrust, "thrust_n", "тяга");
                 }
 
+                break;
+
+            case ModuleKind.Gyro:
+                // Гиродин крутит без рабочего тела: топливо не требуется, нужен только момент.
+                RequirePositive(TorqueNm, "torque_nm", "момент");
                 break;
 
             case ModuleKind.Launcher:

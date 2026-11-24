@@ -85,7 +85,8 @@ public sealed class PanelDataTests
             performance.RcsPropellantKg / performance.RcsHalfTurnPropellantKg,
             performance.RcsHalfTurnCount,
             9);
-        Assert.InRange(performance.RcsHalfTurnCount, 1, 100);
+        // Цена разворота 180° упала с I_eff = I/k (тикет 69), поэтому ёмкость выросла.
+        Assert.InRange(performance.RcsHalfTurnCount, 1, 1000);
 
         // Тяжёлый корабль платит за тот же разворот больше: момент инерции растёт с массой,
         // а после прожига масса падает — и разворот дешевеет.

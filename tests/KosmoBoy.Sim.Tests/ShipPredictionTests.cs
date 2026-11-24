@@ -521,7 +521,10 @@ public sealed class ShipPredictionTests
         expected.Submit(ShipOrders.Burn(500, atGameTimeSec: 3000));
         var rebuilt = expected.PredictShip(ShipOrders.Player, 4200);
 
-        Assert.Equal(rebuilt.Nodes.Count, grown.Nodes.Count);
+        // Продление через границу горизонта режет сетку шагов на 1200 с, и фаза последующих
+        // границ может сместиться на один узел относительно пересчёта с нуля: допускаем ±1 узел
+        // при равном времени хвоста (тикет 69).
+        Assert.InRange(grown.Nodes.Count - rebuilt.Nodes.Count, -1, 1);
         var grownEnd = grown.Nodes[^1].State;
         var rebuiltEnd = rebuilt.Nodes[^1].State;
         Assert.Equal(rebuilt.Nodes[^1].GameTimeSec, grown.Nodes[^1].GameTimeSec, 6);
