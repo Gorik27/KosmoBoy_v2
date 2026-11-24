@@ -1543,7 +1543,22 @@ public sealed class Simulation
                         : state.Maneuver,
                 };
                 _stepBoundaryShipStates[shipIndex] = rotateState;
-                InvalidateShipForecast(shipIndex, _stepBoundaryTimeSec, rotateState, null);
+
+                // Поворот корпуса не меняет траекторию центра масс (тикет 71): позиция, скорость
+                // и масса в момент приказа те же, а свободный полёт от массы не зависит. Поколение
+                // поднимается только когда приказ меняет будущее движение:
+                // — отменён заказанный доворот: плановый прожиг не стартует;
+                // — остался незавершённый маневр: ручной поворот имеет приоритет над доворотом
+                //   и сдвигает старт разворота и прожига;
+                // — Ironman: релейное автогашение тратит RCS-топливо, масса меняется.
+                var maneuverCancelled = rotate.Torque != 0
+                    && state.Maneuver is { Kind: ManeuverKind.Attitude };
+                var rcsDamping = rotate.Torque == 0 && relayDamping && manual.Damping;
+                if (maneuverCancelled || rotateState.Maneuver is not null || rcsDamping)
+                {
+                    InvalidateShipForecast(shipIndex, _stepBoundaryTimeSec, rotateState, null);
+                }
+
                 Emit(SimEventKind.OrderApplied, order.Side, order.Kind, message);
                 break;
             }

@@ -589,6 +589,75 @@ public sealed class ShipPredictionTests
     }
 
     [Fact]
+    public void Rotate_order_does_not_bump_trajectory_generation()
+    {
+        // Тикет 71: поворот корпуса не меняет траекторию центра масс — подача и отпускание
+        // rotate в обычном прогоне (гиродин, жёсткая остановка) поколение не поднимают
+        // и прогноз «устаревшим» не помечают.
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+
+        simulation.Submit(ShipOrders.Rotate(1));
+        Assert.Equal(0, simulation.Snapshot().TrajectoryGenerations[0]);
+
+        simulation.AdvanceTo(2);
+        simulation.Submit(ShipOrders.Rotate(0));
+        Assert.Equal(0, simulation.Snapshot().TrajectoryGenerations[0]);
+
+        var after = simulation.PredictShip(ShipOrders.Player, HourSec);
+        Assert.Equal(simulation.Snapshot().TrajectoryGenerations[0], after.Generation);
+
+        // Линия осталась той же: конец прогноза совпадает с прогоном без поворотов.
+        // Допуск — сетка шага во время ручного поворота мельче (квант 0,1 с), интеграл
+        // расходится с эталоном на субмиллиметровом уровне.
+        var reference = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        reference.AdvanceTo(2);
+        var referenceForecast = reference.PredictShip(ShipOrders.Player, HourSec);
+        Assert.Equal(0, referenceForecast.Nodes[^1].State.Motion.PositionM.DistanceTo(after.Nodes[^1].State.Motion.PositionM), 0.001);
+    }
+
+    [Fact]
+    public void Rotate_cancelling_the_ordered_attitude_turn_bumps_generation()
+    {
+        // Отменённый заказанный доворот: плановый прожиг не стартует — траектория меняется.
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        simulation.Submit(ShipOrders.Attitude(directionRad: 1.0, atGameTimeSec: 600));
+        Assert.Equal(1, simulation.Snapshot().TrajectoryGenerations[0]);
+
+        simulation.Submit(ShipOrders.Rotate(1));
+        Assert.Equal(2, simulation.Snapshot().TrajectoryGenerations[0]);
+    }
+
+    [Fact]
+    public void Rotate_with_a_pending_maneuver_bumps_generation()
+    {
+        // Незавершённый маневр: ручной поворот имеет приоритет над доворотом и сдвигает
+        // старт прожига — траектория меняется.
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        simulation.Submit(ShipOrders.Burn(500, atGameTimeSec: 600));
+        Assert.Equal(1, simulation.Snapshot().TrajectoryGenerations[0]);
+
+        simulation.Submit(ShipOrders.Rotate(1));
+        Assert.Equal(2, simulation.Snapshot().TrajectoryGenerations[0]);
+    }
+
+    [Fact]
+    public void Rotate_release_with_relay_damping_bumps_generation()
+    {
+        // Ironman (divisor = 1): отпускание запускает релейное гашение RCS-топливом —
+        // масса меняется, поколение поднимается.
+        var simulation = Simulation.Create(
+            SandboxScenario.Load("ship-korvet"),
+            SandboxScenario.Seed,
+            new SimulationConfig { AttitudeInertiaDivisor = 1 });
+        simulation.Submit(ShipOrders.Rotate(1));
+        Assert.Equal(0, simulation.Snapshot().TrajectoryGenerations[0]);
+
+        simulation.AdvanceTo(2);
+        simulation.Submit(ShipOrders.Rotate(0));
+        Assert.Equal(1, simulation.Snapshot().TrajectoryGenerations[0]);
+    }
+
+    [Fact]
     public void Ship_prediction_closes_at_the_same_rate_regardless_of_warp()
     {
         // Каденция интерфейса: каждый кадр — AdvanceTo на frameGameSec игрового времени
