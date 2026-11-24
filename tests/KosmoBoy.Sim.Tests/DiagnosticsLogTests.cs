@@ -151,6 +151,46 @@ public sealed class DiagnosticsLogTests
         }
     }
 
+    [Fact]
+    public void Unavailable_primary_directory_falls_back_next_to_exe()
+    {
+        // Первичный каталог — путь внутри несуществующего файла: CreateDirectory обязан упасть.
+        var blocker = Path.Combine(AppContext.BaseDirectory, "logtests-blocker");
+        File.WriteAllText(blocker, "это файл, а не каталог");
+        try
+        {
+            var primary = Path.Combine(blocker, "cannot", "exist");
+            DiagnosticsLog.Initialize(enabled: true, primary);
+            Assert.False(DiagnosticsLog.Enabled);
+            Assert.NotNull(DiagnosticsLog.InitializationError);
+
+            // Фолбэк — внутренним швом с явным фолбэк-каталогом: лог открывается во втором
+            // каталоге и первой строкой пишет причину отказа первичного.
+            var fallback = Path.Combine(AppContext.BaseDirectory, "logtests", Guid.NewGuid().ToString("N"));
+            try
+            {
+                DiagnosticsLog.InitializeWithFallbackForTests(enabled: true, primary, fallback);
+                Assert.True(DiagnosticsLog.Enabled, DiagnosticsLog.InitializationError);
+                Assert.StartsWith(fallback, DiagnosticsLog.CurrentFilePath, StringComparison.OrdinalIgnoreCase);
+                var logFilePath = DiagnosticsLog.CurrentFilePath!;
+                DiagnosticsLog.Shutdown();
+                var content = File.ReadAllText(logFilePath);
+                Assert.Contains("primary log directory failed", content);
+                Assert.Contains("startup", content);
+            }
+            finally
+            {
+                DiagnosticsLog.Shutdown();
+                TryDelete(fallback);
+            }
+        }
+        finally
+        {
+            DiagnosticsLog.Shutdown();
+            File.Delete(blocker);
+        }
+    }
+
     private static string NewDirectory()
     {
         // Тесты идут в песочнице: системный temp может быть запрещён — пишем рядом с собой.

@@ -64,7 +64,13 @@ public static class DiagnosticsLog
     }
 
     /// <summary>Открыть лог в каталоге по умолчанию. <paramref name="enabled"/>=false — не писать.</summary>
-    public static void Initialize(bool enabled) => Initialize(enabled, DefaultDirectory());
+    /// <remarks>
+    /// Если штатный каталог недоступен, лог открывается рядом с программой
+    /// (<c>logs\</c> возле <c>.exe</c>), а его первой строкой становится причина отказа
+    /// штатного пути: пропавший лог не должен оставаться невидимым (инцидент 2026-11-24).
+    /// </remarks>
+    public static void Initialize(bool enabled) =>
+        InitializeWithFallback(enabled, DefaultDirectory(), MaxTotalBytes, PortableDirectory());
 
     /// <summary>
     /// Открыть лог в явном каталоге (тесты подставляют временный каталог в workspace).
@@ -73,8 +79,22 @@ public static class DiagnosticsLog
     public static void Initialize(bool enabled, string directory) =>
         Initialize(enabled, directory, MaxTotalBytes);
 
-    /// <summary>Внутренний шов для тестов чистки: явный лимит вместо 200 МБ.</summary>
-    internal static void Initialize(bool enabled, string directory, long maxTotalBytes)
+    /// <summary>Внутренний шов для тестов чистки: явный лимит вместо 200 МБ, без фолбэка.</summary>
+    internal static void Initialize(bool enabled, string directory, long maxTotalBytes) =>
+        InitializeWithFallback(enabled, directory, maxTotalBytes, fallbackDirectory: null);
+
+    /// <summary>Внутренний шов для теста фолбэка: явные первичный и аварийный каталоги.</summary>
+    internal static void InitializeWithFallbackForTests(bool enabled, string directory, string fallbackDirectory) =>
+        InitializeWithFallback(enabled, directory, MaxTotalBytes, fallbackDirectory);
+
+    /// <summary>Аварийный каталог рядом с программой: <c>logs\</c> возле <c>.exe</c>.</summary>
+    private static string PortableDirectory() => Path.Combine(AppContext.BaseDirectory, "logs");
+
+    private static void InitializeWithFallback(
+        bool enabled,
+        string directory,
+        long maxTotalBytes,
+        string? fallbackDirectory)
     {
         ArgumentNullException.ThrowIfNull(directory);
         lock (Gate)
@@ -92,26 +112,49 @@ public static class DiagnosticsLog
             }
 
             InitializationError = null;
-            try
+            if (TryOpen(directory, maxTotalBytes))
             {
-                Directory.CreateDirectory(directory);
-                var fileName = $"log-{DateTime.Now:yyyyMMdd-HHmmss-fff}.txt";
-                var filePath = Path.Combine(directory, fileName);
-                _writer = new StreamWriter(filePath, append: false)
-                {
-                    AutoFlush = true,
-                };
-                _currentFilePath = filePath;
-                PruneOldFiles(directory, filePath, maxTotalBytes);
+                return;
             }
-            catch (Exception exception)
+
+            // Штатный каталог недоступен: пробуем каталог рядом с программой, если он другой.
+            if (fallbackDirectory is { } fallback
+                && !string.Equals(
+                    Path.GetFullPath(fallback).TrimEnd('\\', '/'),
+                    Path.GetFullPath(directory).TrimEnd('\\', '/'),
+                    StringComparison.OrdinalIgnoreCase)
+                && TryOpen(fallback, maxTotalBytes))
             {
-                // Нет доступа к диску — логирование молча отключается: оно не должно ломать запуск.
-                InitializationError = exception.ToString();
-                _writer?.Dispose();
-                _writer = null;
-                _currentFilePath = null;
+                WriteStartup($"primary log directory failed: {InitializationError}");
+                return;
             }
+        }
+    }
+
+    /// <summary>Открыть файл лога в каталоге; при неудаче — false, причина в InitializationError.</summary>
+    private static bool TryOpen(string directory, long maxTotalBytes)
+    {
+        try
+        {
+            Directory.CreateDirectory(directory);
+            var fileName = $"log-{DateTime.Now:yyyyMMdd-HHmmss-fff}.txt";
+            var filePath = Path.Combine(directory, fileName);
+            _writer = new StreamWriter(filePath, append: false)
+            {
+                AutoFlush = true,
+            };
+            _currentFilePath = filePath;
+            PruneOldFiles(directory, filePath, maxTotalBytes);
+            return true;
+        }
+        catch (Exception exception)
+        {
+            // Нет доступа к диску — пробуем фолбэк, иначе отключаемся: лог не должен ломать запуск.
+            InitializationError = exception.ToString();
+            _writer?.Dispose();
+            _writer = null;
+            _currentFilePath = null;
+            return false;
         }
     }
 
