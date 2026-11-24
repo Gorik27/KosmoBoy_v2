@@ -32,8 +32,8 @@ public class KeymapDefaultsTests
         Assert.Equal("rotate.right", keymap.ActionFor(Key.D));
 
         // Переезд с освобождённых клавиш: Пробел теперь пуск двигателя,
-        // базовая скорость — Backspace, сближение — X (спека §12).
-        Assert.Equal(Key.Back, keymap.Keys["time.base"]); // Backspace в Avalonia — Key.Back
+        // Базовая скорость — «/» (в англ. раскладке), сближение — X (спека §12).
+        Assert.Equal(Key.OemQuestion, keymap.Keys["time.base"]); // клавиша «/» в Avalonia — Key.OemQuestion
         Assert.Equal(Key.X, keymap.Keys["approach.toggle"]);
     }
 

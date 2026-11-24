@@ -29,7 +29,7 @@ internal sealed class Keymap
             ["time.untilEvent"] = "E",
             ["time.slower"] = "OemComma",
             ["time.faster"] = "OemPeriod",
-            ["time.base"] = "Back", // Key.Back — Backspace
+            ["time.base"] = "OemQuestion", // клавиша «/» (в английской раскладке)
             ["rotate.left"] = "A",
             ["rotate.right"] = "D",
             ["throttle.up"] = "W",
