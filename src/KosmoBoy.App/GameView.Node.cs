@@ -29,6 +29,10 @@ internal sealed partial class GameView
     private const double NodeButtonsOffsetXPx = 52;
     private const double NodeButtonsOffsetYPx = -44;
     private const double NodeMinLeadSec = 60;
+    // Уходящая орбита не имеет периода: горизонт пунктира после узла задаётся
+    // фиксированным запасом, чтобы дуга ухода была видна (тикет 81, замечание о
+    // «пропадающей» линии при Δv выше скорости ухода).
+    private const double NodeEscapeHorizonSec = 3600;
     private const double NodeDvLimitMS = 10_000;
     private const double NodeDvTotalLimitMS = 20_000;
     private const double NodeDvStepMS = 5;
@@ -239,6 +243,8 @@ internal sealed partial class GameView
 
         return null;
     }
+
+    /// <summary>Снимок тела по идентификатору (в том числе доминирующего — для маркеров апсид).</summary>
 
     /// <summary>
     /// Точка прогноза в момент <paramref name="timeSec"/>: относительная позиция для отрисовки
@@ -1074,11 +1080,12 @@ internal sealed partial class GameView
         _nodePreviewPrediction = null;
     }
 
-    /// <summary>Горизонт узла: до узла плюс один период орбиты после узла (тикет 81).</summary>
+    /// <summary>Горизонт узла: до узла плюс один период орбиты после узла (тикет 81);
+    /// у уходящей орбиты периода нет — берётся фиксированный запас NodeEscapeHorizonSec.</summary>
     private double ComputeNodeDisplayHorizonSec(NodeContext ctx)
     {
         var leadSec = Math.Max(0, ctx.Node.TimeSec - ctx.NowSec);
-        return Math.Max(60, leadSec + (ctx.PostElements.PeriodSec ?? 0));
+        return Math.Max(60, leadSec + (ctx.PostElements.PeriodSec ?? NodeEscapeHorizonSec));
     }
 
     /// <summary>Голова расчёта (headless): предпросмотр узла синхронно, горизонт уже продлён.</summary>
@@ -1397,18 +1404,13 @@ internal sealed partial class GameView
             return;
         }
 
-        var frameBody = FindFrameBody(ballistic.FrameBodyId);
-        if (frameBody is null)
-        {
-            return;
-        }
-
         var drawnEndSec = ballistic.AnchorGameTimeSec + (_forecastDisplayHorizonSec ?? double.PositiveInfinity);
 
-        // Баллистическая линия: маркеры только когда тело рамки — доминирующее тело орбиты.
+        // Баллистическая линия: маркеры орбиты вокруг доминирующего тела; тело может не
+        // совпадать с телом рамки прогноза (гелиоцентрический вид) — берём его снимок напрямую.
         if (ship.Orbit is { IsClosed: true } orbit
             && EccentricityVisible(orbit.Eccentricity)
-            && string.Equals(frameBody.Id, ship.DominantBodyId, StringComparison.Ordinal))
+            && FindFrameBody(ship.DominantBodyId) is { } dominant)
         {
             var periapsisAngle = orbit.PeriapsisLongitudeRad;
             var apoapsisAngle = periapsisAngle + Math.PI;
@@ -1432,29 +1434,28 @@ internal sealed partial class GameView
 
             DrawApsisMarker(
                 context,
-                frameBody.PositionM
+                dominant.PositionM
                     + (orbit.PeriapsisRadiusM * new Vec2(Math.Cos(periapsisAngle), Math.Sin(periapsisAngle))),
                 anchor + timeToPeriapsis,
                 drawnEndSec,
                 "перицентр",
-                frameBody.RadiusM,
+                dominant.RadiusM,
                 NodeApsisBallisticBrush);
             DrawApsisMarker(
                 context,
-                frameBody.PositionM
+                dominant.PositionM
                     + (orbit.ApoapsisRadiusM!.Value * new Vec2(Math.Cos(apoapsisAngle), Math.Sin(apoapsisAngle))),
                 anchor + timeToApoapsis,
                 drawnEndSec,
                 "апоцентр",
-                frameBody.RadiusM,
+                dominant.RadiusM,
                 NodeApsisBallisticBrush);
         }
 
-        // После узла: маркеры орбиты с Δv, только когда тело узла — тело рамки прогноза.
+        // После узла: маркеры орбиты с Δv; позиция задаётся телом узла, вид не важен
+        // (гелиоцентрический вид показывает те же маркеры у тела узла).
         var post = ctx.PostElements;
-        if (post.Kind != NodeOrbitKind.Ellipse
-            || !EccentricityVisible(post.Eccentricity)
-            || !string.Equals(ctx.Frame.BodyId, ballistic.FrameBodyId, StringComparison.Ordinal))
+        if (post.Kind != NodeOrbitKind.Ellipse || !EccentricityVisible(post.Eccentricity))
         {
             return;
         }
