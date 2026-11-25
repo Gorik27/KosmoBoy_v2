@@ -1,6 +1,6 @@
 # Node acceptance analysis (ticket 81). Usage:
 #   python node81_analyze.py <png> ship          -> ship X Y (yellow cluster center)
-#   python node81_analyze.py <png> node X Y R    -> count of #78dce8 pixels within R of (X,Y)
+#   python node81_analyze.py <png> node X Y R    -> count of #4f9bd9 marker pixels within R of (X,Y)
 #   python node81_analyze.py <png> panel X0 Y0 X1 Y1 -> border pixels #3c5574 count in rect
 #   python node81_analyze.py <png> slider X0 Y0 X1 Y1 -> #78dce8 fill pixels count in rect
 from PIL import Image
@@ -33,7 +33,7 @@ def main():
         x0, y0, r = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
         n = sum(1 for y in range(max(0, y0 - r), min(h, y0 + r))
                 for x in range(max(0, x0 - r), min(w, x0 + r))
-                if close(px[x, y], (0x78, 0xdc, 0xe8), 20))
+                if close(px[x, y], (0x4f, 0x9b, 0xd9), 8))
         print('NODE %d' % n)
         return
 
@@ -41,7 +41,7 @@ def main():
         x0, y0, r = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
         pts = [(x, y) for y in range(max(0, y0 - r), min(h, y0 + r))
                for x in range(max(0, x0 - r), min(w, x0 + r))
-               if close(px[x, y], (0x78, 0xdc, 0xe8), 20)]
+               if close(px[x, y], (0x4f, 0x9b, 0xd9), 8)]
         if not pts:
             print('MCENTER NONE')
             return

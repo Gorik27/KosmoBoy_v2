@@ -386,8 +386,10 @@ internal sealed partial class GameView : Control
             DrawPrediction(context);
             DrawBodies(context);
             DrawTracks(context);
-            DrawOwnShip(context);
+            // Узел (тикет 81) рисуется до корабля: его ручки и подписи не должны
+            // закрывать обозначение корабля и его метки (порядок прототипа 49).
             DrawNodeLayer(context);
+            DrawOwnShip(context);
             if (_showTruth)
             {
                 DrawTruthLayer(context);

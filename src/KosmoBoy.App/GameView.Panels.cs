@@ -62,6 +62,13 @@ internal sealed partial class GameView
             return false;
         }
 
+        // Панель узла (тикет 81) перехватывает мышь первой: её хиты не должны
+        // активировать панели, лежащие под ней.
+        if (NodePanelVisible && PanelRect("node").Contains(point))
+        {
+            return true;
+        }
+
         foreach (var panelName in LayoutSettings.KnownPanels)
         {
             if (panelName == "loss" && !LossPanelVisible)
@@ -87,6 +94,21 @@ internal sealed partial class GameView
     /// <summary>Панель двигается за заголовок; место пресета остаётся точкой отсчёта сдвига.</summary>
     private bool TryBeginPanelDrag(Point point)
     {
+        // Панель узла (тикет 81) — первой: перетаскивание её заголовка не должно
+        // цеплять панели, лежащие под ней.
+        if (NodePanelVisible)
+        {
+            var nodeRect = PanelRect("node");
+            var nodeHeader = new Rect(nodeRect.X, nodeRect.Y, nodeRect.Width, Math.Min(PanelHeaderHeight, nodeRect.Height));
+            if (nodeHeader.Contains(point))
+            {
+                _draggingPanel = "node";
+                _draggingPanelOrigin = CurrentPlacement("node");
+                _panelDragPointer = point;
+                return true;
+            }
+        }
+
         foreach (var panelName in LayoutSettings.KnownPanels)
         {
             if (panelName == "loss" && !LossPanelVisible)

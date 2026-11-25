@@ -96,13 +96,13 @@ if ($shipOut -match '^SHIP (-?\d+) (-?\d+)') {
     Write-Output ("slider_before {0}" -f (Run slider @('live_node.png','slider','680','557','1020','880')))
     # second-node attempt: a click ON the line 25 px above the marker (line curvature
     # keeps it within the 14 px tolerance) must be rejected with a banner (ticket 81 §13)
-    $mcOut0 = Run mcenter @('live_node.png','mcenter',"$nx","$ny",'40')
+    $mcOut0 = Run mcenter @('live_node.png','mcenter',"$nx","$ny",'18')
     if ($mcOut0 -match '^MCENTER (-?\d+) (-?\d+)') {
         ClickAt ([int]$Matches[1]) ([int]$Matches[2] - 25) 'second-node-rejected'
         Snap 'live_second_rejected.png'
         Write-Output ("marker_after_second {0}" -f (Run node @('live_second_rejected.png','node',"$nx","$ny",'70')))
     }
-    $mcOut = Run mcenter @('live_node.png','mcenter',"$nx","$ny",'40')
+    $mcOut = Run mcenter @('live_node.png','mcenter',"$nx","$ny",'18')
     Write-Output $mcOut
 
     if ($mcOut -match '^MCENTER (-?\d+) (-?\d+)') {

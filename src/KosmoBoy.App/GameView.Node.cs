@@ -39,7 +39,33 @@ internal sealed partial class GameView
     private static readonly IPen NodeOutlinePen = new Pen(Solid("#05080e"), 1.5);
     private static readonly IPen NodePreviewPen =
         new Pen(new SolidColorBrush(Color.FromArgb(0x80, 0x8a, 0x94, 0xa6)), 1.5, DashStyle.Dash);
-    private static readonly IPen NodeStemPen = new Pen(Solid("#78dce8"), 1.2);
+
+    // Маркер узла и ручки — цвета прототипа 49 (handleDefs, drawNode).
+    private static readonly IPen NodeMarkerPen = new Pen(Solid("#4f9bd9"), 1.8);
+    private static readonly IPen NodeMarkerCommittedPen = new Pen(Solid("#c9d1de"), 1.8);
+    private static readonly IPen NodeMarkerCommittedRingPen =
+        new Pen(new SolidColorBrush(Color.FromArgb(153, 0x8a, 0x94, 0xa6)), 1.4);
+    private static readonly IPen NodeHandleRimPen = new Pen(Solid("#10161f"), 1.5);
+    private static readonly IPen NodeHandleRimActivePen = new Pen(Solid("#f2f6fc"), 2);
+    private static readonly IBrush NodeHandleDarkBrush = Solid("#10161f");
+    private static readonly IBrush NodeProgradeBrush = Solid("#4f9bd9");
+    private static readonly IBrush NodeRetrogradeBrush = Solid("#d96a4f");
+    private static readonly IBrush NodeRadOutBrush = Solid("#b06bd9");
+    private static readonly IBrush NodeRadInBrush = Solid("#6bd9c4");
+    private static readonly IBrush NodeGhostBrush =
+        new SolidColorBrush(Color.FromArgb(115, 0x4f, 0x9b, 0xd9));
+    private static readonly IPen NodeGhostPen =
+        new Pen(new SolidColorBrush(Color.FromArgb(153, 0x4f, 0x9b, 0xd9)), 1);
+
+    /// <summary>Цвет ручки по её направлению (прототип 49: handleDefs).</summary>
+    private static IBrush NodeHandleBrush(NodeHandleKind kind) => kind switch
+    {
+        NodeHandleKind.Prograde => NodeProgradeBrush,
+        NodeHandleKind.Retrograde => NodeRetrogradeBrush,
+        NodeHandleKind.RadOut => NodeRadOutBrush,
+        NodeHandleKind.RadIn => NodeRadInBrush,
+        _ => NodeBrush,
+    };
 
     // ==== Состояние узла ====
 
@@ -48,6 +74,9 @@ internal sealed partial class GameView
 
     /// <summary>«В план» подано: приказы attitude+burn стоят в очереди симуляции.</summary>
     private bool _nodeInPlan;
+
+    /// <summary>Редактирование открыто (панель, ручки, кнопки); после ✓/✕ сворачивается — остаётся маркер.</summary>
+    private bool _nodeEditingOpen = true;
 
     /// <summary>Ревизия правок узла — основа ключа пересборки предпросмотра (RebuildKey).</summary>
     private int _nodeRevision;
@@ -270,7 +299,9 @@ internal sealed partial class GameView
         Point pointer,
         double tolerancePx,
         out double timeSec,
-        out Vec2 relativePosition)
+        out Vec2 relativePosition,
+        double? minTimeSec = null,
+        double? maxTimeSec = null)
     {
         timeSec = 0;
         relativePosition = Vec2.Zero;
@@ -300,6 +331,13 @@ internal sealed partial class GameView
         {
             var a = nodes[index - 1];
             var b = nodes[Math.Min(index, lastIndex)];
+            // Окно времени (тикет 81): при перетаскивании узла смотрим только сегменты
+            // около текущего момента — иначе проекция прыгает на чужой виток линии.
+            if (b.GameTimeSec < minTimeSec || a.GameTimeSec > maxTimeSec)
+            {
+                continue;
+            }
+
             var aScreen = _camera.WorldToScreen(frameOffset + a.RelativePositionM);
             var bScreen = _camera.WorldToScreen(frameOffset + b.RelativePositionM);
             var segment = bScreen - aScreen;
@@ -358,17 +396,6 @@ internal sealed partial class GameView
             return false;
         }
 
-        // Узел один на корабль (тикет 81): попытка поставить второй отклоняется баннером.
-        if (_shipBallisticPrediction is { } existingPrediction
-            && TryProjectPointerOnForecastLine(existingPrediction, point, NodeLineHitPx, out _, out _)
-            && BuildNodeContext() is { } existingCtx
-            && Math.Sqrt(Math.Pow(point.X - existingCtx.NodeScreen.X, 2)
-                + Math.Pow(point.Y - existingCtx.NodeScreen.Y, 2)) > NodeHitPx)
-        {
-            ShowNodeBanner("У корабля уже есть узел: правьте текущий — второй не ставится.");
-            return true;
-        }
-
         var ctx = BuildNodeContext();
         if (ctx is null)
         {
@@ -385,24 +412,32 @@ internal sealed partial class GameView
                 return true;
             }
 
+            // Клик по узлу снова открывает редактирование (замечание приёмки тикета 81).
+            _nodeEditingOpen = true;
             _nodeDragKind = "node";
             _nodePointer = point;
             return true;
         }
 
-        if (ctx.Editable && HitNodeHandle(ctx, point) is { } handle)
+        if (ctx.Editable && _nodeEditingOpen && HitNodeHandle(ctx, point) is { } handle)
         {
             _nodeDragKind = handle;
             _nodePointer = point;
             return true;
         }
 
+        // Узел один на корабль: попытка поставить второй отклоняется баннером (тикет 81).
+        if (_shipBallisticPrediction is { } existingPrediction
+            && TryProjectPointerOnForecastLine(existingPrediction, point, NodeLineHitPx, out _, out _))
+        {
+            ShowNodeBanner("У корабля уже есть узел: правьте текущий — второй не ставится.");
+            return true;
+        }
+
         if (!_nodeInPlan
             && ctx.Node.DvAlongMS == 0
             && ctx.Node.DvPerpMS == 0
-            && distanceToNode > NodeMissRemovePx
-            && (_shipBallisticPrediction is not { } linePrediction
-                || !TryProjectPointerOnForecastLine(linePrediction, point, NodeLineHitPx, out _, out _)))
+            && distanceToNode > NodeMissRemovePx)
         {
             // Клик мимо узла и линии: узел с нулевой Δv больше не нужен (прототип 49).
             RemoveNode(submitCancel: false);
@@ -510,8 +545,27 @@ internal sealed partial class GameView
 
         if (_nodeDragKind == "node")
         {
-            if (_shipBallisticPrediction is { } ballistic
-                && TryProjectPointerOnForecastLine(ballistic, point, 3 * NodeLineHitPx, out var timeSec, out _))
+            if (_node is { } draggedNode
+                && ctx.AnchorPeriodSec > 0
+                && _shipBallisticPrediction is { } ballistic)
+            {
+                // Окно ±половина витка вокруг текущего момента узла: проекция не
+                // перескакивает на чужой виток линии (приёмка тикета 81).
+                var halfWindow = ctx.AnchorPeriodSec / 2;
+                if (TryProjectPointerOnForecastLine(
+                        ballistic,
+                        point,
+                        3 * NodeLineHitPx,
+                        out var windowTimeSec,
+                        out _,
+                        minTimeSec: draggedNode.TimeSec - halfWindow,
+                        maxTimeSec: draggedNode.TimeSec + halfWindow))
+                {
+                    SetNodeTimeFromDrag(ctx, windowTimeSec);
+                }
+            }
+            else if (_shipBallisticPrediction is { } fallbackPrediction
+                && TryProjectPointerOnForecastLine(fallbackPrediction, point, 3 * NodeLineHitPx, out var timeSec, out _))
             {
                 SetNodeTimeFromDrag(ctx, timeSec);
             }
@@ -610,6 +664,7 @@ internal sealed partial class GameView
 
         _node = new NodePlan(now + (revolutions * period) + fraction, 0, 0, revolutions);
         _nodeInPlan = false;
+        _nodeEditingOpen = true;
         _nodePreviewPrediction = null;
         _nodeOwnOrderApplied.Clear();
         BumpNodeRevision();
@@ -834,6 +889,8 @@ internal sealed partial class GameView
         // чужая замена приказов должна попасть в журнал как обычно.
         _nodeSuppressOrderReplaced = false;
         _nodeInPlan = true;
+        // После подачи плана редактирование сворачивается: узел остаётся на карте (приёмка 81).
+        _nodeEditingOpen = false;
 
         if (ctx.TurnDurationSec > ctx.Node.TimeSec - ctx.NowSec)
         {
@@ -878,11 +935,34 @@ internal sealed partial class GameView
 
         _node = null;
         _nodeInPlan = false;
+        _nodeEditingOpen = false;
         _nodePreviewPrediction = null;
         _nodeOwnOrderApplied.Clear();
         _nodeSliderRects.Clear();
         EndNodePointer();
         ShowNodeBanner("Узел манёвра убран.");
+    }
+
+    /// <summary>
+    /// Закрытие окна узла (✕ панели): с нулевой Δv узел не нужен и удаляется,
+    /// с ненулевой — узел остаётся, редактирование сворачивается (приёмка тикета 81).
+    /// </summary>
+    private void CloseNodeEditorOrRemove()
+    {
+        if (_node is not { } node)
+        {
+            return;
+        }
+
+        if (node.DvAlongMS == 0 && node.DvPerpMS == 0 && !_nodeInPlan)
+        {
+            RemoveNode(submitCancel: false);
+            return;
+        }
+
+        _nodeEditingOpen = false;
+        _nodeSliderRects.Clear();
+        EndNodePointer();
     }
 
     private void CancelNodeByKey()
@@ -1111,14 +1191,15 @@ internal sealed partial class GameView
         }
 
         var ghostPoint = _camera.WorldToScreen(frameBody.PositionM + relPos);
-        context.DrawEllipse(
-            new SolidColorBrush(Color.FromArgb(115, 0x78, 0xdc, 0xe8)),
-            null,
-            ghostPoint,
-            5,
-            5);
+        context.DrawEllipse(NodeGhostBrush, NodeGhostPen, ghostPoint, 5, 5);
         var now = _snapshot?.GameTimeSec ?? 0;
-        Text(context, $"узел · через {Formatting.Duration(timeSec - now)}", ghostPoint.X + 10, ghostPoint.Y - 20, MutedBrush, 11);
+        Text(
+            context,
+            $"узел · через {Formatting.Duration(timeSec - now)}",
+            ghostPoint.X + 10,
+            ghostPoint.Y - 8,
+            new SolidColorBrush(Color.FromArgb(191, 0x4f, 0x9b, 0xd9)),
+            11);
     }
 
     /// <summary>Маркер узла, четыре ручки и кнопки подтверждения/отмены (прототип 49).</summary>
@@ -1130,18 +1211,58 @@ internal sealed partial class GameView
             return;
         }
 
+        // Маркер: голубой до плана, серый с кольцом после «в план» (drawNode прототипа).
+        var committed = _nodeInPlan;
+        context.DrawEllipse(
+            Solid("#0b111a"),
+            committed ? NodeMarkerCommittedPen : NodeMarkerPen,
+            center,
+            6,
+            6);
+        if (committed)
+        {
+            context.DrawEllipse(null, NodeMarkerCommittedRingPen, center, 10, 10);
+        }
+
+        if (!_nodeEditingOpen)
+        {
+            // Свёрнуто: интерактивные стрелки и кнопки скрыты, клик по маркеру снова открывает.
+            return;
+        }
+
         foreach (var (kind, _) in NodeHandles)
         {
             var offset = NodeHandleOffset(ctx, kind);
             var handle = new Point(center.X + offset.X, center.Y + offset.Y);
             var active = _nodeDragKind is not null and not "node" && IsHandleKind(_nodeDragKind, kind);
-            context.DrawLine(NodeStemPen, center, handle);
+            var radius = 7 + (active ? _nodeHandleAnim * 2 : 0);
+            context.DrawEllipse(NodeHandleBrush(kind), active ? NodeHandleRimActivePen : NodeHandleRimPen, handle, radius, radius);
             var (ux, uy) = NodeHandleScreenDirection(ctx, kind);
-            var angle = Math.Atan2(ux, -uy);
-            DrawNodeHandleIcon(context, kind, handle, angle, active ? AccentBrush : TextBrush);
-        }
+            // Поворот значка: локальная −Y («наружу») должна смотреть вдоль ручки (прототип 49).
+            var angle = Math.Atan2(ux, uy);
+            DrawNodeHandleIcon(context, kind, handle, angle, NodeHandleDarkBrush);
 
-        context.DrawEllipse(NodeBrush, NodeOutlinePen, center, 6, 6);
+            // Подпись положительной составляющей цветом ручки (drawHandles прототипа).
+            var own = kind switch
+            {
+                NodeHandleKind.Prograde => ctx.Node.DvAlongMS,
+                NodeHandleKind.Retrograde => -ctx.Node.DvAlongMS,
+                NodeHandleKind.RadOut => ctx.Node.DvPerpMS,
+                NodeHandleKind.RadIn => -ctx.Node.DvPerpMS,
+                _ => 0,
+            };
+            if (own > 0.5)
+            {
+                Text(
+                    context,
+                    $"{own:0} м/с",
+                    handle.X + (ux * 14),
+                    handle.Y + (-uy * 14) - 8,
+                    NodeHandleBrush(kind),
+                    10,
+                    bold: true);
+            }
+        }
 
         var commitAction = (Action)(() => CommitNodeToPlan());
         var removeAction = (Action)(() => RemoveNode(submitCancel: _nodeInPlan));
@@ -1167,13 +1288,10 @@ internal sealed partial class GameView
     private void DrawNodeMapButton(DrawingContext context, double x, double y, string glyph, Action action, bool enabled, IBrush? accent = null)
     {
         var center = new Point(x, y);
-        context.DrawEllipse(enabled ? ButtonBrush : DisabledBrush, ButtonBorderPen, center, 9, 9);
-        if (enabled && accent is { })
-        {
-            // Зелёная «галочка» и красный «крестик» тикета 81: цветное кольцо поверх кнопки.
-            context.DrawEllipse(null, new Pen(accent, 2), center, 9, 9);
-        }
-        var formatted = FormatText(glyph, 12, enabled ? (accent ?? TextBrush) : MutedBrush, bold: true);
+        // Заполненный цветной круг (drawNodeButtons прототипа): ✓ зелёная, ✕ красная.
+        var fill = enabled ? (accent ?? ButtonBrush) : DisabledBrush;
+        context.DrawEllipse(fill, NodeHandleRimPen, center, 9, 9);
+        var formatted = FormatText(glyph, 12, enabled ? NodeHandleDarkBrush : MutedBrush, bold: true);
         context.DrawText(formatted, new Point(center.X - (formatted.Width / 2), center.Y - (formatted.Height / 2)));
         if (enabled)
         {
@@ -1183,51 +1301,53 @@ internal sealed partial class GameView
 
     /// <summary>
     /// ЕДИНЫЙ источник значков направлений (тикет 81): и ручки на карте, и значки по краям
-    /// шкал панели рисуются этим методом. Локальные координаты: −Y — «наружу» ручки;
-    /// поворот подбирает место применения. Цвет — параметр места.
+    /// шкал панели рисуются этим методом — геометрия повторяет HANDLE_ICONS прототипа 49.
+    /// Локальные координаты: −Y — «наружу» от узла; цвет — параметр места применения.
     /// </summary>
     private static void DrawNodeHandleIcon(DrawingContext context, NodeHandleKind kind, Point center, double angleRad, IBrush color)
     {
-        var pen = new Pen(color, 1.6, lineCap: PenLineCap.Round);
+        var pen = new Pen(color, 1.3, lineCap: PenLineCap.Round);
         using (context.PushTransform(Matrix.CreateTranslation(center.X, center.Y)))
         using (context.PushTransform(Matrix.CreateRotation(angleRad)))
         {
             switch (kind)
             {
                 case NodeHandleKind.Prograde:
-                    // Круг с точкой и три луча наружу: «по движению».
-                    context.DrawEllipse(null, pen, new Point(0, -2.4), 2.6, 2.6);
-                    context.DrawEllipse(color, null, new Point(0, -2.4), 0.9, 0.9);
-                    DrawNodeIconRays(context, pen);
+                    // Круг с точкой и три луча через 120°: «по движению».
+                    context.DrawEllipse(color, null, new Point(0, 0), 2.3, 2.3);
+                    context.DrawLine(pen, new Point(0, -3.4), new Point(0, -5.8));
+                    context.DrawLine(pen, new Point(2.94, 1.7), new Point(5.02, 2.9));
+                    context.DrawLine(pen, new Point(-2.94, 1.7), new Point(-5.02, 2.9));
                     break;
                 case NodeHandleKind.Retrograde:
-                    // Контур круга с крестом и три луча: «против движения».
-                    context.DrawEllipse(null, pen, new Point(0, -2.4), 2.6, 2.6);
-                    context.DrawLine(pen, new Point(-1.8, -4.2), new Point(1.8, -0.6));
-                    context.DrawLine(pen, new Point(1.8, -4.2), new Point(-1.8, -0.6));
-                    DrawNodeIconRays(context, pen);
+                    // Три луча, контур круга и крест: «против движения».
+                    context.DrawLine(pen, new Point(0, -3.4), new Point(0, -5.8));
+                    context.DrawLine(pen, new Point(2.94, 1.7), new Point(5.02, 2.9));
+                    context.DrawLine(pen, new Point(-2.94, 1.7), new Point(-5.02, 2.9));
+                    context.DrawEllipse(null, pen, new Point(0, 0), 2.3, 2.3);
+                    context.DrawLine(pen, new Point(-1.5, -1.5), new Point(1.5, 1.5));
+                    context.DrawLine(pen, new Point(1.5, -1.5), new Point(-1.5, 1.5));
                     break;
                 case NodeHandleKind.RadOut:
-                    // Стрелка наружу.
-                    context.DrawLine(pen, new Point(0, 2), new Point(0, -8.5));
-                    context.DrawLine(pen, new Point(-3, -5.5), new Point(0, -8.5));
-                    context.DrawLine(pen, new Point(3, -5.5), new Point(0, -8.5));
+                    // Двусторонняя стрелка: оба острия наружу от узла.
+                    context.DrawLine(pen, new Point(0, -2.6), new Point(0, -5.6));
+                    context.DrawLine(pen, new Point(-1.7, -3.9), new Point(0, -5.6));
+                    context.DrawLine(pen, new Point(1.7, -3.9), new Point(0, -5.6));
+                    context.DrawLine(pen, new Point(0, 2.6), new Point(0, 5.6));
+                    context.DrawLine(pen, new Point(-1.7, 3.9), new Point(0, 5.6));
+                    context.DrawLine(pen, new Point(1.7, 3.9), new Point(0, 5.6));
                     break;
                 case NodeHandleKind.RadIn:
-                    // Стрелка внутрь.
-                    context.DrawLine(pen, new Point(0, -8.5), new Point(0, 2));
-                    context.DrawLine(pen, new Point(-3, -1.5), new Point(0, 2));
-                    context.DrawLine(pen, new Point(3, -1.5), new Point(0, 2));
+                    // Двусторонняя стрелка: оба острия внутрь, к узлу.
+                    context.DrawLine(pen, new Point(0, -5.6), new Point(0, -2.6));
+                    context.DrawLine(pen, new Point(-1.7, -0.9), new Point(0, -2.6));
+                    context.DrawLine(pen, new Point(1.7, -0.9), new Point(0, -2.6));
+                    context.DrawLine(pen, new Point(0, 5.6), new Point(0, 2.6));
+                    context.DrawLine(pen, new Point(-1.7, 0.9), new Point(0, 2.6));
+                    context.DrawLine(pen, new Point(1.7, 0.9), new Point(0, 2.6));
                     break;
             }
         }
-    }
-
-    private static void DrawNodeIconRays(DrawingContext context, IPen pen)
-    {
-        context.DrawLine(pen, new Point(0, -5.4), new Point(0, -11));
-        context.DrawLine(pen, new Point(-3.1, -4.2), new Point(-5.8, -9.6));
-        context.DrawLine(pen, new Point(3.1, -4.2), new Point(5.8, -9.6));
     }
 
     /// <summary>Пунктирная линия предпросмотра после узла — тот же численный предрасчёт.</summary>
@@ -1405,12 +1525,12 @@ internal sealed partial class GameView
 
     // ==== Панель узла ====
 
-    private bool NodePanelVisible => _node is not null;
+    private bool NodePanelVisible => _node is not null && _nodeEditingOpen;
 
     /// <summary>Панель узла (тикет 81): момент, витки, компоненты Δv, пресеты, план.</summary>
     private void DrawNodePanel(DrawingContext context)
     {
-        if (_node is null || BuildNodeContext() is not { } ctx)
+        if (_node is null || !_nodeEditingOpen || BuildNodeContext() is not { } ctx)
         {
             return;
         }
@@ -1424,7 +1544,7 @@ internal sealed partial class GameView
 
             PanelHeader(context, rect, "Узел манёвра", cursor);
             var closeButtonRect = new Rect(rect.Right - 40, rect.Y + 3, 18, 18);
-            DrawButton(context, closeButtonRect, "✕", () => RemoveNode(submitCancel: _nodeInPlan));
+            DrawButton(context, closeButtonRect, "✕", CloseNodeEditorOrRemove);
 
             var editable = ctx.Editable;
 
@@ -1562,7 +1682,7 @@ internal sealed partial class GameView
         }
     }
 
-    /// <summary>Ползунок компоненты Δv со значками направлений по краям шкалы и кнопками ±.</summary>
+    /// <summary>Ползунок компоненты Δv со значками направлений по краям шкалы и кнопками ± (строки прототипа 49).</summary>
     private void DrawNodeComponentSlider(
         DrawingContext context,
         PanelCursor cursor,
@@ -1574,32 +1694,27 @@ internal sealed partial class GameView
         string key,
         bool editable)
     {
+        // Строка «название + значение» (row прототипа); значение не выходит за край панели.
         Text(context, title, cursor.X, cursor.Y, MutedBrush, PanelTextSize);
-        cursor.Skip(14);
+        var valueText = $"{valueMS.ToString("+0;-0;0", CultureInfo.CurrentCulture)} м/с";
+        Text(context, valueText, panelRect.Right - 88, cursor.Y, TextBrush, PanelTextSize, bold: true);
+        cursor.Skip(17);
 
-        var sliderLeft = cursor.X + 26;
-        var sliderRight = panelRect.Right - 40;
-        DrawNodeHandleIcon(context, leftKind, new Point(cursor.X + 10, cursor.Y + 8), 0, NodeBrush);
-        DrawNodeHandleIcon(context, rightKind, new Point(sliderRight + 16, cursor.Y + 8), 0, NodeBrush);
+        // Строка шкалы: [значок −] [дорожка] [значок +] [−] [+]; значки цвета своего направления.
+        var trackLeft = cursor.X + 24;
+        var trackRight = panelRect.Right - 132;
+        DrawNodeHandleIcon(context, leftKind, new Point(cursor.X + 10, cursor.Y + 8), 0, NodeHandleBrush(leftKind));
+        DrawNodeHandleIcon(context, rightKind, new Point(trackRight + 12, cursor.Y + 8), 0, NodeHandleBrush(rightKind));
 
         var fraction = Math.Clamp((valueMS + NodeDvLimitMS) / (2 * NodeDvLimitMS), 0, 1);
-        var sliderRect = DrawNodeSlider(context, cursor, fraction, left: sliderLeft, right: sliderRight);
+        var sliderRect = DrawNodeSlider(context, cursor, fraction, left: trackLeft, right: trackRight);
         _nodeSliderRects[key] = sliderRect;
-        cursor.Skip(20);
 
-        var minusRect = new Rect(cursor.X, cursor.Y, 26, 20);
-        DrawButton(context, minusRect, "−", () => AdjustNodeComponent(key == "along", -1), enabled: editable);
-        Text(
-            context,
-            $"{valueMS.ToString("+0;-0;0", CultureInfo.CurrentCulture)} м/с",
-            minusRect.Right + 8,
-            cursor.Y + 4,
-            TextBrush,
-            PanelTextSize,
-            bold: true);
-        var plusRect = new Rect(minusRect.Right + 118, cursor.Y, 26, 20);
+        var plusRect = new Rect(panelRect.Right - 66, cursor.Y - 3, 26, 20);
         DrawButton(context, plusRect, "+", () => AdjustNodeComponent(key == "along", 1), enabled: editable);
-        cursor.Skip(26);
+        var minusRect = new Rect(panelRect.Right - 96, cursor.Y - 3, 26, 20);
+        DrawButton(context, minusRect, "−", () => AdjustNodeComponent(key == "along", -1), enabled: editable);
+        cursor.Skip(22);
     }
 
     private Rect DrawNodeSlider(DrawingContext context, PanelCursor cursor, double fraction, double? left = null, double? right = null)
