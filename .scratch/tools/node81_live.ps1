@@ -80,14 +80,19 @@ function MoveTo($x, $y) {
 # 1) resume intro dialog, then pause the sim
 ClickAt 212 112 'resume'
 Key 'p' 'pause'
+Start-Sleep -Seconds 5
 Snap 'live_s0.png'
 
-# 2) find the ship, click 30 px above it (on the ballistic line)
+# 2) find the ship, click 12 px above it (on the ballistic line)
 $shipOut = Run ship @('live_s0.png','ship')
 Write-Output $shipOut
 if ($shipOut -match '^SHIP (-?\d+) (-?\d+)') {
     $sx = [int]$Matches[1]; $sy = [int]$Matches[2]
-    $nx = $sx; $ny = $sy - 30
+    $nx = $sx; $ny = $sy - 12
+    # ghost check: hover over the line BEFORE placing the node
+    MoveTo $nx $ny
+    Snap 'live_ghost.png'
+    Write-Output ("ghost {0}" -f (Run ghost @('live_ghost.png','ghost',"$nx","$ny",'40')))
 
     ClickAt $nx $ny 'place-node'
     Snap 'live_node.png'
@@ -95,7 +100,7 @@ if ($shipOut -match '^SHIP (-?\d+) (-?\d+)') {
     Write-Output ("panel {0}" -f (Run panel @('live_node.png','panel','672','533','1008','843')))
     Write-Output ("slider_before {0}" -f (Run slider @('live_node.png','slider','680','557','1020','880')))
     # second-node attempt: a click ON the line 25 px above the marker (line curvature
-    # keeps it within the 14 px tolerance) must be rejected with a banner (ticket 81 §13)
+    # keeps it within the 14 px tolerance) must be rejected with a banner (ticket 81 В§13)
     $mcOut0 = Run mcenter @('live_node.png','mcenter',"$nx","$ny",'18')
     if ($mcOut0 -match '^MCENTER (-?\d+) (-?\d+)') {
         ClickAt ([int]$Matches[1]) ([int]$Matches[2] - 25) 'second-node-rejected'
@@ -141,3 +146,4 @@ else {
 
 Get-Process -Name KosmoBoy -ErrorAction SilentlyContinue | Stop-Process -Force
 Write-Output 'DONE'
+

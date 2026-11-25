@@ -1,30 +1,58 @@
-using System.Diagnostics;
+using System.Globalization;
 using KosmoBoy.Content;
 using KosmoBoy.Sim;
 
-// Зонд тикета 70: замер производительности кадра на НОО при ×10⁷.
-// Кадр = AdvanceTo на 16 мс реального времени при множителе 1e7 → 160 000 с игрового времени.
-var world = ContentFiles.LoadScenario(
-    @"C:\Users\Georgiy\dsh_workspace\KosmoBoy\content\scenarios\ship-korvet.json");
-var simulation = Simulation.Create(world, 1);
-
-var chunkSec = 1e7 * 0.016; // 160 000 с игрового времени на кадр
-var frames = 20;
-var sw = Stopwatch.StartNew();
-for (var frame = 0; frame < frames; frame++)
+// Зонд: размах узлов баллистического прогноза вокруг текущего момента.
+// Аргументы: <scenario.json> [t1;t2;...]
+var scenarioPath = args.Length > 0 ? args[0]
+    : @"C:\Users\Georgiy\dsh_workspace\KosmoBoy\content\scenarios\ship-korvet.json";
+var times = new List<double> { 0, 100, 600 };
+if (args.Length > 1)
 {
-    var stop = simulation.AdvanceTo(simulation.GameTimeSec + chunkSec);
-    if (stop.Reason != AdvanceStop.ReachedTarget)
-    {
-        Console.WriteLine($"кадр {frame}: остановка {stop.Reason} на t={simulation.GameTimeSec:F0} с");
-        break;
-    }
+    times = args[1].Split(';', StringSplitOptions.RemoveEmptyEntries)
+        .Select(s => double.Parse(s, CultureInfo.InvariantCulture)).ToList();
 }
 
-sw.Stop();
-var ship = simulation.Snapshot().Ships[0];
-var earth = simulation.Snapshot().Bodies.First(b => b.Id == "earth");
-var r = (ship.State.Motion.PositionM - earth.PositionM).Length;
-Console.WriteLine($"кадров: {frames}, игровое время на кадр: {chunkSec:F0} с");
-Console.WriteLine($"полное время: {sw.ElapsedMilliseconds} мс, на кадр: {sw.ElapsedMilliseconds / (double)frames:F1} мс");
-Console.WriteLine($"итоговое t = {simulation.GameTimeSec:F0} с, |r| от Земли = {r / 1000:F0} км");
+var world = ContentFiles.LoadScenario(scenarioPath);
+var simulation = Simulation.Create(world, 1);
+var side = world.Sides.First(s => s.ShipId is not null);
+var sideId = new SideId(side.Id);
+
+double prev = 0;
+foreach (var t in times)
+{
+    var target = t;
+    if (target < prev)
+    {
+        continue;
+    }
+
+    simulation.AdvanceTo(target);
+    prev = target;
+
+    var observation = simulation.Observe(sideId);
+    var ship = observation.OwnShip;
+    var snapshot = simulation.Snapshot();
+    var shipOrbit = ship?.Orbit;
+    var period = shipOrbit is { IsClosed: true, PeriodSec: { } p } ? p : 3600;
+    Console.WriteLine($"=== t = {snapshot.GameTimeSec.ToString("F1", CultureInfo.InvariantCulture)} с, период {period.ToString("F0", CultureInfo.InvariantCulture)} с ===");
+    var forecast = simulation.PredictShipBallistic(sideId, period, stepBudget: 200000);
+    var nodes = forecast.Nodes;
+    Console.WriteLine(
+        $"узлов {nodes.Count}; якорь {forecast.AnchorGameTimeSec.ToString("F1", CultureInfo.InvariantCulture)}; " +
+        $"span [{nodes.First().GameTimeSec.ToString("F1", CultureInfo.InvariantCulture)} .. {nodes.Last().GameTimeSec.ToString("F1", CultureInfo.InvariantCulture)}] " +
+        $"= {(nodes.Last().GameTimeSec - nodes.First().GameTimeSec).ToString("F0", CultureInfo.InvariantCulture)} с ({((nodes.Last().GameTimeSec - nodes.First().GameTimeSec) / period * 100).ToString("F0", CultureInfo.InvariantCulture)}% периода)");
+    var frameBody = snapshot.Bodies.FirstOrDefault(b => b.Id == forecast.FrameBodyId);
+    if (frameBody is { } fb && nodes.Count > 2)
+    {
+        // Угловое покрытие относительно тела рамки (планетный вид).
+        var bins = new int[36];
+        foreach (var node in nodes)
+        {
+            var rel = node.RelativePositionM;
+            var ang = Math.Atan2(rel.Y, rel.X);
+            bins[(int)(((ang / Math.PI + 1) / 2 * 36) % 36)]++;
+        }
+        Console.WriteLine("углы (10°): " + string.Join(' ', bins.Select(b => b > 0 ? "X" : ".")));
+    }
+}

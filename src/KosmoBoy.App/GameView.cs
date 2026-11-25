@@ -3370,13 +3370,52 @@ internal sealed partial class GameView : Control
                     // в зависания hang-map.md).
                     DiagnosticsLog.Write(job.AnchorGameTimeSec, "forecast", "produce start");
                     var produceStopwatch = Stopwatch.StartNew();
-                    _publish(producer.Produce(job));
+                    var prediction = producer.Produce(job);
+                    _publish(prediction);
                     produceStopwatch.Stop();
                     DiagnosticsLog.WriteDuration(
                         job.AnchorGameTimeSec,
                         "forecast",
                         produceStopwatch.Elapsed.TotalMilliseconds,
                         $"produce end rebuilt={producer.LastProduceRebuiltCache}");
+
+                    // Достройка хвоста не зависит от кадровых Submit (тикет 81): при паузе кадры
+                    // перестают рендериться, работник засыпал, и линия замерзала недостроенной.
+                    // Пока хвост не достроен, расчёт не дошёл до предела шагов или столкновения
+                    // и не пришла более свежая заявка — продлеваем тем же заданием: Slide по
+                    // тому же якорю пуст, Extend дорастает бюджетом следующих вызовов.
+                    var covered = prediction.ComputedUntilGameTimeSec;
+                    while (covered < prediction.HorizonEndGameTimeSec - 1e-9)
+                    {
+                        ShipForecastJob? newer;
+                        lock (_gate)
+                        {
+                            if (_stopped)
+                            {
+                                return;
+                            }
+
+                            newer = _pending;
+                            _pending = null;
+                        }
+
+                        if (newer is not null)
+                        {
+                            break;
+                        }
+
+                        var before = covered;
+                        prediction = producer.Produce(job);
+                        _publish(prediction);
+                        covered = prediction.ComputedUntilGameTimeSec;
+                        if (prediction.Stop is PredictionStop.StepLimit or PredictionStop.BodyImpact
+                            || covered <= before + 1e-9)
+                        {
+                            // Дальше продление само не идёт: предел шагов, столкновение или
+                            // бюджет без сдвига — ждём следующую кадровую заявку.
+                            break;
+                        }
+                    }
                 }
                 catch (Exception exception)
                 {

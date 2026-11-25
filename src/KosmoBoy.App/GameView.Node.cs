@@ -1152,8 +1152,16 @@ internal sealed partial class GameView
     private void DrawNodeLayer(DrawingContext context)
     {
         AnimateNodeHandles();
-        var ctx = BuildNodeContext();
-        if (ctx is null)
+
+        if (_node is null)
+        {
+            // Без узла слой рисует только призрак постановки (BuildNodeContext без узла
+            // не построить — раньше ранний выход не давал призраку появиться).
+            DrawNodeGhost(context);
+            return;
+        }
+
+        if (BuildNodeContext() is not { } ctx)
         {
             return;
         }
@@ -1163,12 +1171,6 @@ internal sealed partial class GameView
         if (!_nodeInPlan && _nodePreviewPrediction is { } preview && preview.Nodes.Count >= 2)
         {
             DrawNodePreviewLine(context, preview);
-        }
-
-        if (_node is null)
-        {
-            DrawNodeGhost(context);
-            return;
         }
 
         DrawNodeMarker(context, ctx);
@@ -1196,8 +1198,8 @@ internal sealed partial class GameView
         Text(
             context,
             $"узел · через {Formatting.Duration(timeSec - now)}",
-            ghostPoint.X + 10,
-            ghostPoint.Y - 8,
+            ghostPoint.X + 12,
+            ghostPoint.Y - 22,
             new SolidColorBrush(Color.FromArgb(191, 0x4f, 0x9b, 0xd9)),
             11);
     }

@@ -51,6 +51,14 @@ def main():
             len(pts)))
         return
 
+    if mode == 'ghost':
+        x0, y0, r = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+        n = sum(1 for y in range(max(0, y0 - r), min(h, y0 + r))
+                for x in range(max(0, x0 - r), min(w, x0 + r))
+                if close(px[x, y], (0x2a, 0x4e, 0x6a), 14))
+        print('GHOST %d' % n)
+        return
+
     if mode == 'panel':
         x0, y0, x1, y1 = map(int, sys.argv[3:7])
         n = sum(1 for y in range(y0, y1, 2) for x in range(x0, x1, 2)
