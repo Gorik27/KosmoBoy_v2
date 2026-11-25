@@ -387,6 +387,7 @@ internal sealed partial class GameView : Control
             DrawBodies(context);
             DrawTracks(context);
             DrawOwnShip(context);
+            DrawNodeLayer(context);
             if (_showTruth)
             {
                 DrawTruthLayer(context);
@@ -460,6 +461,22 @@ internal sealed partial class GameView : Control
 
         if (IsOverPanel(point))
         {
+            // Ползунки панели узла (тикет 81): захват драга раньше обычной логики панелей.
+            if (NodePanelVisible && PanelRect("node").Contains(point) && BeginNodeSliderDrag(point))
+            {
+                e.Pointer.Capture(this);
+                e.Handled = true;
+                return;
+            }
+
+            e.Handled = true;
+            return;
+        }
+
+        if (properties.IsLeftButtonPressed && HandleNodeMapPressed(point, e.KeyModifiers))
+        {
+            // Узел манёвра (тикет 81): постановка, ручки и кнопки у узла — раньше пана и цели.
+            e.Pointer.Capture(this);
             e.Handled = true;
             return;
         }
@@ -502,20 +519,36 @@ internal sealed partial class GameView : Control
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
+        var point = e.GetPosition(this);
+
+        // Узел манёвра (тикет 81): призрак постановки следит за указателем, драги идут всегда.
+        _nodePointer = point;
+        _nodePointerOverMap = !_showHelp && !IsOverPanel(point);
+        if (_nodeDragKind is not null || _nodeDraggingSlider is not null)
+        {
+            ContinueNodePointer(point, e.KeyModifiers);
+            InvalidateVisual();
+            return;
+        }
 
         if (_draggingPanel is not null)
         {
-            ContinuePanelDrag(e.GetPosition(this));
+            ContinuePanelDrag(point);
             InvalidateVisual();
             return;
         }
 
         if (!_dragging)
         {
+            if (_node is null && _nodePointerOverMap)
+            {
+                // Призрак узла двигается вместе с указателем — кадр перерисовывается.
+                InvalidateVisual();
+            }
+
             return;
         }
 
-        var point = e.GetPosition(this);
         var delta = point - _lastPointerPoint;
         _lastPointerPoint = point;
 
@@ -539,6 +572,16 @@ internal sealed partial class GameView : Control
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        if (_nodeDragKind is not null || _nodeDraggingSlider is not null)
+        {
+            // Драг узла и ручек (тикет 81) заканчивается без фиксации выбора.
+            EndNodePointer();
+            e.Pointer.Capture(null);
+            e.Handled = true;
+            InvalidateVisual();
+            return;
+        }
+
         if (_draggingPanel is not null)
         {
             EndPanelDrag();
@@ -707,13 +750,24 @@ internal sealed partial class GameView : Control
             DrainEvents();
             if (result.Reason != AdvanceStop.ReachedTarget)
             {
-                _time.Stopped(result.Reason);
-                _banner = _time.StopMessage;
-                _bannerUntil = now + 8;
+                if (result.Reason == AdvanceStop.Order && ShouldAutoBaseSpeedAtNode(result.ReachedGameTimeSec))
+                {
+                    // Узел манёвра (тикет 81): пауз нет — при начале прожига темп сам падает к ×1.
+                    _time.RunAtBaseSpeed();
+                    ShowNodeBanner("Автосброс ускорения к ×1: прожиг узла манёвра.");
+                }
+                else
+                {
+                    _time.Stopped(result.Reason);
+                    _banner = _time.StopMessage;
+                    _bannerUntil = now + 8;
+                }
             }
 
             RefreshState();
         }
+
+        HandleNodeExecution();
 
         UpdateDerivedWarnings(now);
         UpdateDominantBody(now);
@@ -906,6 +960,7 @@ internal sealed partial class GameView : Control
             _shipBallisticPrediction = null;
             _forecastDisplayHorizonSec = null;
             _plannedForecastDisplayHorizonSec = null;
+            ClearNodePreview();
             return;
         }
 
@@ -958,6 +1013,24 @@ internal sealed partial class GameView : Control
         }
 
         var goal = Math.Max(60, goalSec);
+
+        // Узел манёвра (тикет 81): расчётный горизонт обязан покрыть обе линии — время до узла
+        // и один период орбиты после узла. При поданном плане плановая линия рисует ровно
+        // этот горизонт, баллистическая дотягивается до узла, чтобы обе прошли через его точку.
+        if (NodeForecastHorizonSec() is { } nodeHorizonSec)
+        {
+            goal = Math.Max(goal, nodeHorizonSec * 1.05);
+            if (_nodeInPlan)
+            {
+                _plannedForecastDisplayHorizonSec = nodeHorizonSec;
+            }
+
+            if (_forecastDisplayHorizonSec is { } ballisticHorizon
+                && ballisticHorizon < nodeHorizonSec)
+            {
+                _forecastDisplayHorizonSec = nodeHorizonSec;
+            }
+        }
 
         try
         {
@@ -1029,6 +1102,9 @@ internal sealed partial class GameView : Control
                     goal = Math.Max(goal, periodValue * 1.05);
                     ComputeForecasts(goal);
                 }
+
+                // Предпросмотр узла (тикет 81): синхронная линия пунктиром до «в план».
+                UpdateNodePreviewHeadless(goal);
             }
             else
             {
@@ -1074,6 +1150,9 @@ internal sealed partial class GameView : Control
                         _realTimeSec,
                         ForecastFrameBodyId()),
                     _ballisticForecastWorker);
+
+                // Предпросмотр узла (тикет 81): фоновый работник пунктирной линии до «в план».
+                UpdateNodePreviewLive(goal, _snapshot?.StateHash ?? string.Empty, ForecastFrameBodyId());
             }
 
             _predictionError = null;
@@ -1354,6 +1433,24 @@ internal sealed partial class GameView : Control
             }
 
             var level = WarningRules.ForPlayerEvent(simEvent.Kind);
+
+            // Узел манёвра (тикет 81): журнал — только физика. Подача приказов узла, правки,
+            // отмена и ускорения в журнал не пишутся: замену приказов и применение узла гасим.
+            if (simEvent.Kind == SimEventKind.OrderReplaced
+                && _nodeSuppressOrderReplaced)
+            {
+                _nodeSuppressOrderReplaced = false;
+                continue;
+            }
+
+            if (simEvent.Kind == SimEventKind.OrderApplied
+                && _nodeOwnOrderApplied.Any(own =>
+                    simEvent.OrderKind == own.Kind
+                    && Math.Abs(simEvent.GameTimeSec - own.TimeSec) <= 1))
+            {
+                continue;
+            }
+
             var text = JournalText.For(simEvent.Kind, simEvent.KindName, simEvent.Message);
             AddJournal(simEvent.GameTimeSec, simEvent.KindName, text, level);
             AddWarning(level, text, simEvent.GameTimeSec, now);
@@ -2167,6 +2264,9 @@ internal sealed partial class GameView : Control
                 break;
             case "burn.magnitudeDown":
                 AdjustBurn(-1);
+                break;
+            case "node.cancel":
+                CancelNodeByKey();
                 break;
             case "help.toggle":
                 _showHelp = !_showHelp;
@@ -3025,6 +3125,8 @@ internal sealed partial class GameView : Control
             "R — переключатель RCS: вкл — сумма гиродин и RCS, выкл — только гиродин",
             "F5 / F6 / F7 — раскладки «Перелёт», «Бой», «Отладка скриптов»",
             "G — сетка, Enter — прожиг, ↑ / ↓ — Δv, B — направление прожига",
+            "Клик по баллистической линии — узел манёвра: ручки — Δv, панель — план",
+            "Backspace / Delete — отменить манёвр узла (приказ cancel_maneuver)",
             "X — параметры сближения в панели «Навигация»",
             "F2 — «Всевидящее око»: истина пунктиром; в Ironman недоступно",
             "F3 — пополнить баки (отладочный чит refuel)",

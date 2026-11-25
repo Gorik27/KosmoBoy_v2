@@ -100,7 +100,7 @@ public sealed class Simulation
     private long _nextOrderSequence;
     private int _returnedEventCount;
     private Prediction? _prediction;
-    private readonly Dictionary<(SideId Side, string? ApproachBodyId, bool Ballistic), ShipForecastCache> _shipForecastCaches = [];
+    private readonly Dictionary<(SideId Side, string? ApproachBodyId, bool Ballistic, bool NodePreview), ShipForecastCache> _shipForecastCaches = [];
     private int _stateRevision;
     private int _nextDecoyId = DecoySystem.FirstDecoyId;
 
@@ -352,7 +352,7 @@ public sealed class Simulation
 
         var requiresPlanning = order.Kind is OrderKind.Burn or OrderKind.Attitude;
         var isManualOrder = order.Kind is OrderKind.Rotate or OrderKind.SetThrottle
-            or OrderKind.EngineToggle or OrderKind.RcsToggle;
+            or OrderKind.EngineToggle or OrderKind.RcsToggle or OrderKind.CancelManeuver;
         if (isManualOrder)
         {
             // Ручное управление обязано отзываться мгновенно: мир фиксируется на границе шага,
@@ -661,6 +661,34 @@ public sealed class Simulation
     }
 
     /// <summary>
+    /// Предпросмотр узла манёвра (тикет 81): линия будущего с инжектированным виртуальным
+    /// маневром узла — тем же предрасчётом, что и плановая линия после «в план». Рамка —
+    /// <paramref name="frameBodyId"/>, без него прежнее якорное правило. Синхронный вариант
+    /// для headless-приёмки; живой вид берёт <see cref="CaptureNodePreviewShipForecastJob"/>.
+    /// </summary>
+    /// <param name="rebuildKey">Подпись параметров узла: правка узла пересобирает кэш с якоря.</param>
+    public ShipPrediction PredictShipNodePreview(
+        SideId side,
+        double horizonSec,
+        ShipManeuver previewManeuver,
+        string rebuildKey,
+        int? stepBudget = null,
+        string? frameBodyId = null)
+    {
+        return PredictShipCore(
+            side,
+            horizonSec,
+            approachBody: null,
+            stepBudget,
+            wallClockBudgetSec: null,
+            wallClockSec: null,
+            ballistic: false,
+            frameBodyId: frameBodyId,
+            previewManeuver: previewManeuver,
+            rebuildKey: rebuildKey);
+    }
+
+    /// <summary>
     /// Есть ли у корабля стороны отложенные приказы (тикет 58): расчётная линия прогноза
     /// отличается от баллистической только при них, иначе она не рисуется.
     /// </summary>
@@ -775,6 +803,129 @@ public sealed class Simulation
     }
 
     /// <summary>
+    /// Снять задание на фоновый предпросмотр узла манёвра (тикет 81): состояние корабля без
+    /// отложенных приказов с инжектированным виртуальным маневром узла. Линия предпросмотра
+    /// считается тем же предрасчётом, что и обе основные линии, поэтому пунктир до «в план»
+    /// и сплошная плановая после — одна и та же дуга. <paramref name="rebuildKey"/> — подпись
+    /// параметров узла: их правка пересобирает кэш с якоря.
+    /// </summary>
+    public ShipForecastJob CaptureNodePreviewShipForecastJob(
+        SideId side,
+        double horizonSec,
+        ShipManeuver previewManeuver,
+        string rebuildKey,
+        string anchorStateHash,
+        Func<double>? wallClockSec = null,
+        string? frameBodyId = null,
+        int? generation = null)
+    {
+        ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
+
+        if (string.IsNullOrEmpty(anchorStateHash))
+        {
+            throw new ArgumentException("The anchor state hash cannot be empty.", nameof(anchorStateHash));
+        }
+
+        if (string.IsNullOrEmpty(rebuildKey))
+        {
+            throw new ArgumentException("The rebuild key cannot be empty.", nameof(rebuildKey));
+        }
+
+        var horizonEndSec = _gameTimeSec + horizonSec;
+        if (!double.IsFinite(horizonEndSec))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(horizonSec),
+                horizonSec,
+                "The forecast horizon exceeds the representable game time.");
+        }
+
+        var shipIndex = ShipIndexOf(side);
+        var anchorState = ShipForecastBuilder.StripPlannedOrders(_shipStates[shipIndex])
+            with { Maneuver = previewManeuver };
+        return new ShipForecastJob(
+            _shipForecastBuilder,
+            _shipRuntimes[shipIndex].Model,
+            approachBody: null,
+            side,
+            anchorState,
+            _gameTimeSec,
+            horizonEndSec,
+            generation ?? _trajectoryGenerations[SideIndexOf(side)],
+            anchorStateHash,
+            wallClockBudgetSec: _config.ShipPredictionWallClockBudgetSec,
+            wallClockSec: wallClockSec,
+            frameBody: frameBodyId is null ? null : ResolveBody(frameBodyId),
+            rebuildKey: rebuildKey);
+    }
+
+    /// <summary>
+    /// Виртуальный маневр узла для предпросмотра (тикет 81): Burn в фазе Waiting с моментами
+    /// доворота и прожига узла. В состояние предпросмотра инжектируется как Maneuver —
+    /// предрасчёт исполняет его тем же кодом фазовых переходов, что и настоящий маневр.
+    /// </summary>
+    public static ShipManeuver BuildNodePreviewManeuver(
+        double gameTimeSec,
+        double turnStartTimeSec,
+        double burnTimeSec,
+        NodeBurnPlan plan,
+        double throttle = 1)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (throttle is not ( > 0) || throttle > 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(throttle), throttle, "Node preview throttle must be in (0; 1].");
+        }
+
+        return new ShipManeuver
+        {
+            Kind = ManeuverKind.Burn,
+            Preset = plan.IsPreset
+                ? (plan.PresetPrograde ? DirectionPreset.Prograde : DirectionPreset.Retrograde)
+                : DirectionPreset.Fixed,
+            DirectionRad = plan.DirectionRad,
+            DeltaVTargetMS = plan.DeltaVMS,
+            DeltaVRemainingMS = plan.DeltaVMS,
+            Throttle = throttle,
+            OrderTimeSec = gameTimeSec,
+            HasDeadline = true,
+            TurnStartTimeSec = turnStartTimeSec,
+            StartTimeSec = burnTimeSec,
+            Phase = ManeuverPhase.Waiting,
+        };
+    }
+
+    /// <summary>
+    /// Система отсчёта узла манёвра (тикет 81): состояние корабля в точке узла относительно
+    /// доминирующего тела на момент узла, параметры тела. Чтение для борткомпьютера карты:
+    /// компоненты Δv узла задаются относительно скорости у тела, как пресеты приказов.
+    /// Положение и скорость корабля в точке узла даёт вызывающий — интерполяцией узлов
+    /// предрасчёта, у фасада будущего состояния нет.
+    /// </summary>
+    public NodeFrameInfo ResolveNodeFrame(
+        SideId side,
+        Vec2 shipPositionAtNodeM,
+        Vec2 shipVelocityAtNodeMS,
+        double nodeGameTimeSec)
+    {
+        ValidateForecastArguments(side);
+        var found = DominantBodySearch.Find(
+            _system, _ephemeris, _ephemerisOffsetSec, shipPositionAtNodeM, nodeGameTimeSec);
+        var bodyRadiusM = found.EphemerisIndex is { } bodyIndex
+            ? _system.Bodies[bodyIndex].RadiusM
+            : _system.Star.RadiusM;
+        return new NodeFrameInfo
+        {
+            BodyId = found.Id,
+            BodyName = found.Name,
+            BodyRadiusM = bodyRadiusM,
+            RelativePositionM = shipPositionAtNodeM - found.State.PositionM,
+            RelativeVelocityMS = shipVelocityAtNodeMS - found.State.VelocityMS,
+            GravitationalParameterM3PerS2 = found.GravitationalParameter,
+        };
+    }
+
+    /// <summary>
     /// Потолок горизонта прогноза на гиперболическом участке (тикет 52): оценка времени выхода
     /// корабля из сферы доминирования его тела — радиус, внутри которого тело перетягивает
     /// звезду по μ/r², — с запасом-множителем, но не больше глобального потолка. У звезды сферы
@@ -839,7 +990,9 @@ public sealed class Simulation
         double? wallClockBudgetSec,
         Func<double>? wallClockSec,
         bool ballistic = false,
-        string? frameBodyId = null)
+        string? frameBodyId = null,
+        ShipManeuver? previewManeuver = null,
+        string? rebuildKey = null)
     {
         ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
 
@@ -860,6 +1013,13 @@ public sealed class Simulation
                 nameof(wallClockSec));
         }
 
+        if (previewManeuver is not null && string.IsNullOrEmpty(rebuildKey))
+        {
+            throw new ArgumentException(
+                "A preview maneuver needs a rebuild key: its edits change the trajectory without a generation bump.",
+                nameof(rebuildKey));
+        }
+
         var horizonEndSec = _gameTimeSec + horizonSec;
         if (!double.IsFinite(horizonEndSec))
         {
@@ -873,12 +1033,17 @@ public sealed class Simulation
         var runtime = _shipRuntimes[shipIndex];
         // Баллистическая линия (тикет 58): якорное состояние без отложенных приказов, события
         // сближений не ищутся — у баллистики нет запланированной траектории сближения.
-        var shipState = ballistic
-            ? ShipForecastBuilder.StripPlannedOrders(_shipStates[shipIndex])
-            : _shipStates[shipIndex];
-        var forecastApproachBody = ballistic ? null : approachBody;
-        var cacheKey = (side, forecastApproachBody?.Id, ballistic);
-        if (!_shipForecastCaches.TryGetValue(cacheKey, out var cache))
+        // Предпросмотр узла (тикет 81): якорь без приказов, но с виртуальным маневром узла —
+        // орбита после узла считается тем же предрасчётом.
+        var shipState = previewManeuver is not null
+            ? ShipForecastBuilder.StripPlannedOrders(_shipStates[shipIndex]) with { Maneuver = previewManeuver }
+            : ballistic
+                ? ShipForecastBuilder.StripPlannedOrders(_shipStates[shipIndex])
+                : _shipStates[shipIndex];
+        var forecastApproachBody = ballistic || previewManeuver is not null ? null : approachBody;
+        var cacheKey = (side, forecastApproachBody?.Id, ballistic, previewManeuver is not null);
+        if (!_shipForecastCaches.TryGetValue(cacheKey, out var cache)
+            || !string.Equals(cache.RebuildKey, rebuildKey, StringComparison.Ordinal))
         {
             cache = _shipForecastBuilder.StartCache(
                 shipState,
@@ -886,6 +1051,7 @@ public sealed class Simulation
                 side,
                 forecastApproachBody?.Id,
                 _trajectoryGenerations[sideIndex]);
+            cache.RebuildKey = rebuildKey;
             _shipForecastCaches[cacheKey] = cache;
         }
 
@@ -1755,6 +1921,34 @@ public sealed class Simulation
                 _stepBoundaryShipStates[shipIndex] = rcsState;
                 InvalidateShipForecast(shipIndex, _stepBoundaryTimeSec, rcsState, null);
                 Emit(SimEventKind.OrderApplied, order.Side, order.Kind, message);
+                break;
+            }
+
+            case CancelManeuverCommand:
+            {
+                // Отмена запланированного манёвра (тикет 81): обнуляет маневр — и заказанный
+                // доворот, и заказанный прожиг. Будущий заказ не спешит: он попадёт в очередь
+                // позже и применится своим моментом.
+                var canceled = state.Maneuver is not null;
+                _stepBoundaryShipStates[shipIndex] = state with { Maneuver = null };
+                if (canceled)
+                {
+                    InvalidateShipForecast(shipIndex, _stepBoundaryTimeSec, state with { Maneuver = null }, null);
+                    Emit(
+                        SimEventKind.OrderApplied,
+                        order.Side,
+                        order.Kind,
+                        "Запланированный манёвр отменён: доворот и прожиг отозваны.");
+                }
+                else
+                {
+                    Emit(
+                        SimEventKind.OrderApplied,
+                        order.Side,
+                        order.Kind,
+                        "Отмена манёвра принята: заказанного манёвра не было, мир не изменён.");
+                }
+
                 break;
             }
         }
@@ -3107,6 +3301,7 @@ public sealed class Simulation
     /// <summary>
     /// Конфликтуют ли два вида приказов. Прожиг и доворот делят единственный маневр корабля,
     /// поэтому это одна группа конфликта: новый маневр отменяет прежний любого из этих видов.
+    /// Отмена манёвра (тикет 81) отзывает любой заказанный маневр и саму себя.
     /// Остальные виды конфликтуют сами с собой.
     /// </summary>
     private static bool Conflicts(OrderKind newKind, OrderKind pendingKind)
@@ -3114,6 +3309,11 @@ public sealed class Simulation
         if (newKind is OrderKind.Burn or OrderKind.Attitude)
         {
             return pendingKind is OrderKind.Burn or OrderKind.Attitude;
+        }
+
+        if (newKind is OrderKind.CancelManeuver)
+        {
+            return pendingKind is OrderKind.Burn or OrderKind.Attitude or OrderKind.CancelManeuver;
         }
 
         return newKind == pendingKind;

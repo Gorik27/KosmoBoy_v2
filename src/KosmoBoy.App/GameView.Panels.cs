@@ -31,6 +31,7 @@ internal sealed partial class GameView
         DrawTargetPanel(context);
         DrawEventsPanel(context);
         DrawManeuverPanel(context);
+        DrawNodePanel(context);
         DrawLossPanel(context);
     }
 
@@ -68,6 +69,12 @@ internal sealed partial class GameView
                 continue;
             }
 
+            // Панель узла (тикет 81) существует, только когда узел поставлен.
+            if (panelName == "node" && !NodePanelVisible)
+            {
+                continue;
+            }
+
             if (PanelRect(panelName).Contains(point))
             {
                 return true;
@@ -83,6 +90,12 @@ internal sealed partial class GameView
         foreach (var panelName in LayoutSettings.KnownPanels)
         {
             if (panelName == "loss" && !LossPanelVisible)
+            {
+                continue;
+            }
+
+            // Панель узла (тикет 81) существует, только когда узел поставлен.
+            if (panelName == "node" && !NodePanelVisible)
             {
                 continue;
             }

@@ -21,7 +21,8 @@ public sealed class ShipForecastJob
         string anchorStateHash,
         double? wallClockBudgetSec = null,
         Func<double>? wallClockSec = null,
-        EventBody? frameBody = null)
+        EventBody? frameBody = null,
+        string? rebuildKey = null)
     {
         Builder = builder;
         Model = model;
@@ -35,6 +36,7 @@ public sealed class ShipForecastJob
         WallClockBudgetSec = wallClockBudgetSec;
         WallClockSec = wallClockSec;
         FrameBody = frameBody;
+        RebuildKey = rebuildKey;
     }
 
     internal ShipForecastBuilder Builder { get; }
@@ -78,6 +80,12 @@ public sealed class ShipForecastJob
     /// якорное правило (<c>ChooseFrameBody</c>) для headless-вызовов без вида.
     /// </summary>
     internal EventBody? FrameBody { get; }
+
+    /// <summary>
+    /// Ключ пересборки (тикет 81): подпись входов задания, меняющих траекторию без смены
+    /// поколения мира (параметры виртуального маневра предпросмотра). null — обычная линия.
+    /// </summary>
+    internal string? RebuildKey { get; }
 }
 
 /// <summary>
@@ -110,6 +118,10 @@ public sealed class ShipForecastProducer
     // кэш не перестраивается каждый кадр на любом ускорении времени.
     private Vec2? _velocityAtBuild;
     private double _fillAtBuildKg = double.NaN;
+
+    // Ключ пересборки последнего построенного кэша (тикет 81): смена ключа между заданиями
+    // (правка узла манёвра) означает, что скользить по кэшу нельзя — траектория другая.
+    private string? _rebuildKeyAtBuild;
 
     // Допуск накопленного Δv (м/с) с последней постройки кэша (тикет 62): после прожига топлива
     // и ухода скорости якоря от построенной дуги сверх допуска кэш пересобирается с якоря —
@@ -159,6 +171,7 @@ public sealed class ShipForecastProducer
             || !string.Equals(_approachBodyId, job.ApproachBodyId, StringComparison.Ordinal)
             || _generation != job.Generation
             || _thrustAtBuild != thrustAtAnchor
+            || !string.Equals(_rebuildKeyAtBuild, job.RebuildKey, StringComparison.Ordinal)
             || (isBallisticAnchor && fillKg != _fillAtBuildKg && driftMS > RebuildDeltaVMs);
         if (rebuildNeeded)
         {
@@ -175,6 +188,7 @@ public sealed class ShipForecastProducer
             _thrustAtBuild = thrustAtAnchor;
             _velocityAtBuild = job.ShipState.Motion.VelocityMS;
             _fillAtBuildKg = fillKg;
+            _rebuildKeyAtBuild = job.RebuildKey;
             LastProduceRebuiltCache = true;
         }
         else if (_cache is { } cache)

@@ -1,0 +1,8 @@
+{
+  "kind": "burn",
+  "at_game_time_sec": 3600,
+  "arguments": {
+    "preset": "prograde",
+    "delta_v_m_s": 300
+  }
+}

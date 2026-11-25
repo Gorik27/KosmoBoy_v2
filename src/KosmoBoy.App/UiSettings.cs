@@ -44,20 +44,46 @@ internal sealed class Keymap
             ["burn.preset"] = "B",
             ["burn.magnitudeUp"] = "Up",
             ["burn.magnitudeDown"] = "Down",
+            ["node.cancel"] = "Back",
             ["debug.eye"] = "F2",
             ["debug.refuel"] = "F3",
             ["help.toggle"] = "F1",
         };
 
+    /// <summary>
+    /// Дополнительные клавиши действий (тикет 81): одно действие — несколько клавиш.
+    /// Основная клавиша живёт в <see cref="Defaults"/> и видна в таблице <c>Keys</c>,
+    /// дополнительные добавляются в <c>ActionFor</c> наравне с основной.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> DefaultExtraKeys =
+        new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+        {
+            ["node.cancel"] = ["Delete"],
+        };
+
     private readonly Dictionary<Key, string> _actionsByKey = [];
 
-    private Keymap(IReadOnlyDictionary<string, Key> keys, IReadOnlyList<string> warnings)
+    private Keymap(
+        IReadOnlyDictionary<string, Key> keys,
+        IReadOnlyList<string> warnings,
+        IReadOnlyDictionary<string, IReadOnlyList<Key>>? extraKeys = null)
     {
         Keys = keys;
         Warnings = warnings;
         foreach (var (action, key) in keys)
         {
             _actionsByKey[key] = action;
+        }
+
+        if (extraKeys is not null)
+        {
+            foreach (var (action, keysList) in extraKeys)
+            {
+                foreach (var key in keysList)
+                {
+                    _actionsByKey[key] = action;
+                }
+            }
         }
     }
 
@@ -95,10 +121,13 @@ internal sealed class Keymap
             }
 
             var keys = new Dictionary<string, Key>(StringComparer.Ordinal);
+            var extraKeys = new Dictionary<string, IReadOnlyList<Key>>(StringComparer.Ordinal);
             foreach (var action in Defaults.Keys)
             {
                 keys[action] = Parse(Defaults[action], action, warnings);
             }
+
+            ApplyDefaultExtraKeys(extraKeys, warnings);
 
             foreach (var binding in bindings.EnumerateObject())
             {
@@ -108,17 +137,27 @@ internal sealed class Keymap
                     continue;
                 }
 
-                var text = ReadKeyText(binding.Value);
-                if (text is null)
+                var texts = ReadKeyTexts(binding.Value);
+                if (texts.Count == 0)
                 {
                     warnings.Add($"Привязка «{binding.Name}»: ожидается имя клавиши или их список.");
                     continue;
                 }
 
-                keys[binding.Name] = Parse(text, binding.Name, warnings);
+                var parsed = texts.Select(text => Parse(text, binding.Name, warnings)).Where(key => key != Key.None).ToList();
+                if (parsed.Count == 0)
+                {
+                    continue;
+                }
+
+                keys[binding.Name] = parsed[0];
+                if (parsed.Count > 1)
+                {
+                    extraKeys[binding.Name] = parsed;
+                }
             }
 
-            return new Keymap(keys, warnings);
+            return new Keymap(keys, warnings, extraKeys);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or FormatException or InvalidOperationException)
         {
@@ -129,12 +168,15 @@ internal sealed class Keymap
 
     public string? ActionFor(Key key) => _actionsByKey.TryGetValue(key, out var action) ? action : null;
 
-    private static string? ReadKeyText(JsonElement value) => value.ValueKind switch
+    private static IReadOnlyList<string> ReadKeyTexts(JsonElement value) => value.ValueKind switch
     {
-        JsonValueKind.String => value.GetString(),
-        JsonValueKind.Array when value.GetArrayLength() > 0 && value[0].ValueKind == JsonValueKind.String
-            => value[0].GetString(),
-        _ => null,
+        JsonValueKind.String => [value.GetString() ?? string.Empty],
+        JsonValueKind.Array => value.EnumerateArray()
+            .Where(item => item.ValueKind == JsonValueKind.String)
+            .Select(item => item.GetString() ?? string.Empty)
+            .Where(text => text.Length > 0)
+            .ToList(),
+        _ => [],
     };
 
     private static Key Parse(string text, string action, List<string> warnings)
@@ -151,12 +193,30 @@ internal sealed class Keymap
     private static Keymap FromDefaults(List<string> warnings)
     {
         var keys = new Dictionary<string, Key>(StringComparer.Ordinal);
+        var extraKeys = new Dictionary<string, IReadOnlyList<Key>>(StringComparer.Ordinal);
         foreach (var (action, text) in Defaults)
         {
             keys[action] = Parse(text, action, warnings);
         }
 
-        return new Keymap(keys, warnings);
+        ApplyDefaultExtraKeys(extraKeys, warnings);
+
+        return new Keymap(keys, warnings, extraKeys);
+    }
+
+    /// <summary>Дополнительные клавиши (вторая и далее) для действий из умолчаний.</summary>
+    private static void ApplyDefaultExtraKeys(
+        Dictionary<string, IReadOnlyList<Key>> extraKeys,
+        List<string> warnings)
+    {
+        foreach (var (action, extra) in DefaultExtraKeys)
+        {
+            var parsed = extra.Select(text => Parse(text, action, warnings)).Where(key => key != Key.None).ToList();
+            if (parsed.Count > 0)
+            {
+                extraKeys[action] = parsed;
+            }
+        }
     }
 }
 
@@ -187,7 +247,7 @@ internal sealed class LayoutSettings
 {
     public const int CurrentFormatVersion = 1;
 
-    public static readonly string[] KnownPanels = ["status", "ship", "navigation", "target", "events", "maneuver", "loss"];
+    public static readonly string[] KnownPanels = ["status", "ship", "navigation", "target", "events", "maneuver", "node", "loss"];
 
     private LayoutSettings(IReadOnlyList<LayoutPreset> presets, IReadOnlyList<string> warnings)
     {
@@ -212,6 +272,7 @@ internal sealed class LayoutSettings
                     ["target"] = new(0.73, 0.22, 0.25, 0.24),
                     ["events"] = new(0.73, 0.47, 0.25, 0.24),
                     ["maneuver"] = new(0.73, 0.72, 0.25, 0.26),
+                    ["node"] = new(0.48, 0.50, 0.24, 0.49),
                     ["loss"] = new(0.35, 0.24, 0.36, 0.12),
                 }),
             new LayoutPreset(
@@ -225,6 +286,7 @@ internal sealed class LayoutSettings
                     ["ship"] = new(0.70, 0.22, 0.28, 0.28),
                     ["navigation"] = new(0.70, 0.51, 0.28, 0.24),
                     ["maneuver"] = new(0.70, 0.76, 0.28, 0.22),
+                    ["node"] = new(0.36, 0.52, 0.28, 0.47),
                     ["loss"] = new(0.34, 0.24, 0.34, 0.12),
                 }),
             new LayoutPreset(
@@ -236,6 +298,7 @@ internal sealed class LayoutSettings
                     ["ship"] = new(0.02, 0.02, 0.24, 0.36),
                     ["navigation"] = new(0.02, 0.39, 0.24, 0.39),
                     ["maneuver"] = new(0.28, 0.02, 0.22, 0.22),
+                    ["node"] = new(0.28, 0.26, 0.22, 0.44),
                     ["target"] = new(0.74, 0.02, 0.24, 0.30),
                     ["events"] = new(0.74, 0.33, 0.24, 0.45),
                     ["loss"] = new(0.52, 0.02, 0.20, 0.12),

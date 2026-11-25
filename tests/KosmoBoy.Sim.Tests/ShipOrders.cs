@@ -149,4 +149,13 @@ internal static class ShipOrders
             Side = side ?? Player,
             AtGameTimeSec = atGameTimeSec,
         };
+
+    /// <summary>Отмена запланированного манёвра (тикет 81): без аргументов.</summary>
+    public static Order CancelManeuver(double? atGameTimeSec = null, SideId? side = null) =>
+        new()
+        {
+            Kind = OrderKind.CancelManeuver,
+            Side = side ?? Player,
+            AtGameTimeSec = atGameTimeSec,
+        };
 }

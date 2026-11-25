@@ -24,4 +24,7 @@ public enum OrderKind
     SetThrottle,
     EngineToggle,
     RcsToggle,
+
+    /// <summary>Отмена запланированного манёвра: обнуляет маневр и отзывает заказанный доворот (тикет 81).</summary>
+    CancelManeuver,
 }

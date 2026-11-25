@@ -50,6 +50,12 @@ internal sealed record EngineToggleCommand : ShipCommand;
 internal sealed record RcsToggleCommand : ShipCommand;
 
 /// <summary>
+/// Отмена запланированного манёвра (тикет 81): обнуляет маневр корабля — и заказанный
+/// доворот, и заказанный прожиг. Аргументов нет.
+/// </summary>
+internal sealed record CancelManeuverCommand : ShipCommand;
+
+/// <summary>
 /// Разбор аргументов приказа. Приказ — данные, поэтому ошибка в имени или типе аргумента
 /// отклоняет его с понятным сообщением, а не молча даёт значение по умолчанию.
 /// </summary>
@@ -67,6 +73,7 @@ internal static class OrderParser
     private static readonly string[] SetThrottleKeys = ["direction"];
     private static readonly string[] EngineToggleKeys = [];
     private static readonly string[] RcsToggleKeys = [];
+    private static readonly string[] CancelManeuverKeys = [];
 
     public static bool TryParse(Order order, ShipModel model, ShipState state, out ShipCommand command, out string error)
     {
@@ -116,6 +123,9 @@ internal static class OrderParser
 
                 case OrderKind.RcsToggle:
                     return TryParseRcsToggle(order.Arguments, out command, out error);
+
+                case OrderKind.CancelManeuver:
+                    return TryParseCancelManeuver(order.Arguments, out command, out error);
 
                 default:
                     error = $"Приказ «{DataNames.Of(order.Kind)}» не поддерживается на этом этапе.";
@@ -522,6 +532,21 @@ internal static class OrderParser
         }
 
         command = new RcsToggleCommand();
+        return true;
+    }
+
+    /// <summary>Приказ отмены манёвра: без аргументов, лишние отклоняются как у прочих.</summary>
+    private static bool TryParseCancelManeuver(JsonObject? arguments, out ShipCommand command, out string error)
+    {
+        command = null!;
+        error = string.Empty;
+
+        if (!EnsureOnly(arguments, CancelManeuverKeys, out error))
+        {
+            return false;
+        }
+
+        command = new CancelManeuverCommand();
         return true;
     }
 
