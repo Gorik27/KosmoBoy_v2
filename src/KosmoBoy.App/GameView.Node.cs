@@ -172,10 +172,15 @@ internal sealed partial class GameView
             return null;
         }
 
+        // Направление Δv в точке узла — от скорости относительно доминирующего тела;
+        // время разворота корпуса — по формуле прототипа 49 (2·sqrt(|Δθ|/α) + запас 30 с).
+        var dvWorld = ManeuverNodeMath.DvVector(frame.RelativeVelocityMS, node.DvAlongMS, node.DvPerpMS);
+        // Орбита ПОСЛЕ узла: элементы считаются от скорости с уже прибавленным импульсом —
+        // от них зависят горизонт «до узла + период после» и апсис-маркеры плановой линии.
         if (ManeuverNodeMath.ElementsFromState(
                 frame.GravitationalParameterM3PerS2,
                 frame.RelativePositionM,
-                frame.RelativeVelocityMS,
+                frame.RelativeVelocityMS + dvWorld,
                 node.TimeSec) is not { } postElements)
         {
             return null;
@@ -184,9 +189,6 @@ internal sealed partial class GameView
         var maneuver = OwnShip?.State.Maneuver;
         var editable = !_snapshot.Ended && (!_nodeInPlan || maneuver is { Phase: ManeuverPhase.Waiting });
 
-        // Направление Δv в точке узла — от скорости относительно доминирующего тела;
-        // время разворота корпуса — по формуле прототипа 49 (2·sqrt(|Δθ|/α) + запас 30 с).
-        var dvWorld = ManeuverNodeMath.DvVector(frame.RelativeVelocityMS, node.DvAlongMS, node.DvPerpMS);
         var turnDurationSec = 0.0;
         if (dvWorld.LengthSquared > 0 && OwnShip is { } ship)
         {
