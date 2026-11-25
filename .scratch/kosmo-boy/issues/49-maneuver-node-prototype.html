@@ -1,0 +1,2106 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>KosmoBoy — прототип узла маневра (тикет 49)</title>
+<!--
+  ПРОТОТИП — ОДНОРАЗОВЫЙ АРТЕФАКТ ТИКЕТА 49 (.scratch/kosmo-boy/issues/49-maneuver-node-prototype.md).
+
+  Вопрос тикета: как выглядит и ведёт себя узел маневра по образцу KSP, но в 2D и в межпланетном
+  масштабе — постановка на предрасчёт, ручки Δv (по/против движения и перпендикуляр), показ
+  «до/после», перевод узла в приказы attitude/burn, поведение на ускорении времени и предельный
+  горизонт предрасчёта.
+
+  Файл открывается двойным кликом, без сборки и сети. Математика узла — чистый модуль
+  KB (метки MATH-BEGIN/END), переносимый в реализацию без изменений; всё остальное — оболочка.
+  Сценарии — мок: Кеплер вместо численного интегратора, импульсный прожиг вместо конечной тяги.
+-->
+<style>
+  :root {
+    --bg: #0d131c; --panel: #161d29; --panel2: #10161f; --border: #2a3342;
+    --text: #c9d1de; --muted: #8a94a6; --accent: #4f9bd9; --warn: #d9a54f;
+    --danger: #d96a4f; --ok: #6bd98a; --blue: #4f9bd9;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 14px/1.45 "Segoe UI", system-ui, sans-serif;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  header { padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--panel2); }
+  header .title { font-size: 15px; font-weight: 600; }
+  header .title .badge {
+    font-size: 11px; font-weight: 600; color: var(--warn);
+    border: 1px solid var(--warn); border-radius: 3px; padding: 0 5px; margin-left: 8px;
+    vertical-align: 2px;
+  }
+  header .question { color: var(--muted); font-size: 12.5px; margin-top: 2px; max-width: 1100px; }
+  header .controls { margin-top: 7px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .seg { display: flex; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+  .seg button {
+    background: var(--panel); color: var(--text); border: 0; padding: 4px 10px;
+    font: 12.5px/1 "Segoe UI", system-ui; cursor: pointer;
+  }
+  .seg button.on { background: var(--accent); color: #0b111a; font-weight: 600; }
+  .cycle {
+    background: var(--panel); color: var(--text); border: 1px solid var(--border);
+    border-radius: 4px; padding: 4px 10px; font: 12.5px/1 "Segoe UI", system-ui; cursor: pointer;
+  }
+  .cycle b { color: var(--accent); font-weight: 600; }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 372px; min-height: 0; }
+  #mapwrap { position: relative; min-width: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #walkthrough {
+    position: absolute; left: 10px; bottom: 10px; width: 392px; max-height: 62%;
+    background: rgba(16, 22, 31, .94); border: 1px solid var(--border); border-radius: 6px;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  #walkthrough.collapsed { max-height: none; }
+  #wt-tabs { display: flex; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  #wt-tabs button {
+    background: none; border: 0; color: var(--muted); padding: 6px 9px; cursor: pointer;
+    font: 12px/1 "Segoe UI", system-ui;
+  }
+  #wt-tabs button.on { color: var(--text); border-bottom: 2px solid var(--accent); }
+  #wt-body { padding: 8px 10px; overflow-y: auto; }
+  #wt-intro { color: var(--muted); font-size: 12px; margin-bottom: 7px; white-space: pre-line; }
+  .wt-step { padding: 6px 7px; border: 1px solid transparent; border-radius: 4px; margin-bottom: 5px; }
+  .wt-step.active { border-color: var(--accent); background: rgba(79, 155, 217, .07); }
+  .wt-step.done { opacity: .55; }
+  .wt-step .num { color: var(--muted); font-size: 11px; }
+  .wt-step .txt { font-size: 12.5px; margin: 1px 0 4px; }
+  .wt-step .txt .wait { color: var(--warn); }
+  .wt-step button, .wt-step .skip {
+    background: var(--panel); border: 1px solid var(--border); color: var(--text);
+    border-radius: 3px; padding: 3px 9px; font: 12px/1 "Segoe UI", system-ui; cursor: pointer;
+  }
+  .wt-step .skip { background: none; border-color: transparent; color: var(--muted); }
+  .wt-step button:hover, .wt-step .skip:hover { border-color: var(--accent); }
+  #wt-collapse {
+    position: absolute; right: 6px; top: 4px; background: none; border: 0; color: var(--muted);
+    cursor: pointer; font-size: 13px;
+  }
+  aside { border-left: 1px solid var(--border); background: var(--panel2); overflow-y: auto; padding: 8px; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
+  .panel h3 { margin: 0 0 6px; font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
+  .kv { display: flex; justify-content: space-between; font-size: 13px; margin: 2px 0; }
+  .kv .k { color: var(--muted); }
+  .kv .v { font-variant-numeric: tabular-nums; }
+  .v.accent { color: var(--accent); font-weight: 600; }
+  .v.warn { color: var(--warn); }
+  .v.danger { color: var(--danger); }
+  .row { display: flex; align-items: center; gap: 6px; margin: 5px 0; }
+  .icn { display: inline-flex; align-items: center; flex: 0 0 auto; }
+  .row label { font-size: 12.5px; color: var(--muted); flex: 1; }
+  .row .val { font-size: 13px; font-variant-numeric: tabular-nums; min-width: 74px; text-align: right; }
+  .btn {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 3px;
+    padding: 4px 10px; font: 12.5px/1 "Segoe UI", system-ui; cursor: pointer; white-space: nowrap;
+  }
+  .btn:hover { border-color: var(--accent); }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .btn.primary { background: var(--accent); color: #0b111a; border-color: var(--accent); font-weight: 600; }
+  .btn.small { padding: 2px 7px; font-size: 12px; }
+  input[type=range] { flex: 1.4; accent-color: var(--accent); transition: filter .15s, transform .15s; transform-origin: center; }
+  input[type=range]:hover { filter: brightness(1.3); }
+  input[type=range]:active { transform: scaleY(1.25); filter: brightness(1.5); }
+  #log { font: 11.5px/1.5 Consolas, monospace; }
+  #log .e { margin-bottom: 4px; white-space: pre-wrap; word-break: break-word; }
+  #log .t { color: var(--muted); }
+  #log .order { color: var(--accent); }
+  #log .event { color: var(--ok); }
+  #log .note { color: var(--warn); }
+  footer {
+    border-top: 1px solid var(--border); background: var(--panel2); padding: 7px 12px;
+    display: flex; flex-wrap: wrap; gap: 7px; align-items: center;
+  }
+  footer .sep { width: 1px; align-self: stretch; background: var(--border); margin: 0 3px; }
+  footer .hint { color: var(--muted); font-size: 11.5px; margin-left: auto; }
+  #maphint {
+    position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+    background: rgba(217, 165, 79, .12); border: 1px solid var(--warn); color: var(--warn);
+    padding: 5px 12px; border-radius: 4px; font-size: 12.5px; display: none;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="title">KosmoBoy · узел маневра — прототип <span class="badge">ПРОТОТИП, ОДНОРАЗОВЫЙ · ТИКЕТ 49</span></div>
+  <div class="question">
+    Вопрос: как выглядит и ведёт себя узел маневра (как в KSP, но 2D и межпланетный масштаб) —
+    постановка на предрасчёт · ручки Δv по/против движения и радиальная · показ «до/после» ·
+    перевод в приказы attitude/burn · поведение на ускорении времени и предельный горизонт предрасчёта.
+    Мок: Кеплер вместо интегратора, идеальный прожиг; стилистика — игра (голубая — баллистическая линия,
+    серая — плановая, тикет 58).
+  </div>
+  <div class="controls">
+    <div class="seg" id="scn-seg">
+      <button data-scn="planet">около планеты</button>
+      <button data-scn="inter">межпланетный</button>
+    </div>
+    <button class="cycle" id="set-place"  title="Как ставится узел">постановка: <b>клик по линии</b></button>
+    <button class="cycle" id="set-orders" title="Как борткомпьютер переводит узел в приказы">исполнение: <b>attitude+burn</b></button>
+  </div>
+</header>
+<main>
+  <div id="mapwrap">
+    <canvas id="map"></canvas>
+    <div id="maphint"></div>
+    <div id="walkthrough">
+      <button id="wt-collapse" title="Свернуть/развернуть">▾</button>
+      <div id="wt-tabs"></div>
+      <div id="wt-body">
+        <div id="wt-intro"></div>
+        <div id="wt-steps"></div>
+      </div>
+    </div>
+  </div>
+  <aside>
+    <div class="panel" id="p-status">
+      <h3>Статус</h3>
+      <div class="kv"><span class="k">Время</span><span class="v" id="st-time">—</span></div>
+      <div class="kv"><span class="k">Темп</span><span class="v" id="st-warp">пауза</span></div>
+      <div class="kv"><span class="k">Прогноз (горизонт)</span><span class="v" id="st-hor">—</span></div>
+      <div class="kv"><span class="k">План (горизонт)</span><span class="v" id="st-plan">—</span></div>
+      <div class="kv"><span class="k">До узла</span><span class="v" id="st-node">—</span></div>
+      <div class="kv"><span class="k">Остановка</span><span class="v" id="st-stop"></span></div>
+    </div>
+    <div class="panel" id="p-node">
+      <h3>Узел маневра <button class="btn small" id="nd-panel-close" title="Убрать узел" style="position:absolute; top:5px; right:6px; color:var(--danger)">✕</button></h3>
+      <div id="nd-empty" style="color:var(--muted); font-size:12.5px">
+        Узла нет. Кликните по голубой линии прогноза (или включите постановку кнопкой).
+      </div>
+      <div id="nd-body" style="display:none">
+        <div class="kv"><span class="k">Момент</span><span class="v" id="nd-time">—</span></div>
+        <div class="row">
+          <span class="val" id="nd-count" style="flex:1; text-align:left">—</span>
+          <button class="btn small" id="nd-tminus">−</button>
+          <button class="btn small" id="nd-tplus">+</button>
+          <button class="btn small" id="nd-orbitplus" title="Сдвинуть узел на виток вперёд">+1 виток</button>
+        </div>
+        <div class="row" style="margin-bottom:2px">
+          <label>Δv по движению</label>
+          <span class="val accent" id="nd-along">0 м/с</span>
+        </div>
+        <div class="row">
+          <span class="icn" title="против движения (retrograde)"><svg width="16" height="16"><use href="#icn-retrograde"/></svg></span>
+          <input type="range" id="sl-along" min="-10000" max="10000" step="5" value="0">
+          <span class="icn" title="по движению (prograde)"><svg width="16" height="16"><use href="#icn-prograde"/></svg></span>
+          <button class="btn small" id="nd-aminus">−</button>
+          <button class="btn small" id="nd-aplus">+</button>
+        </div>
+        <div class="row" style="margin-bottom:2px">
+          <label>Δv радиальная</label>
+          <span class="val accent" id="nd-perp">0 м/с</span>
+        </div>
+        <div class="row">
+          <span class="icn" title="радиально внутрь (radial in)"><svg width="16" height="16"><use href="#icn-radin"/></svg></span>
+          <input type="range" id="sl-perp" min="-10000" max="10000" step="5" value="0">
+          <span class="icn" title="радиально наружу (radial out)"><svg width="16" height="16"><use href="#icn-radout"/></svg></span>
+          <button class="btn small" id="nd-pminus">−</button>
+          <button class="btn small" id="nd-pplus">+</button>
+        </div>
+        <div class="kv"><span class="k">Итог Δv</span><span class="v accent" id="nd-total">0 м/с</span></div>
+        <div class="kv"><span class="k">Направление</span><span class="v" id="nd-dir">—</span></div>
+        <div class="row" style="flex-wrap:wrap">
+          <button class="btn small" id="nd-circ">круговая</button>
+          <button class="btn small" id="nd-esc">уход</button>
+          <button class="btn small" id="nd-zero">сброс</button>
+          <span style="flex:1"></span>
+          <button class="btn small primary" id="nd-commit">в план</button>
+          <button class="btn small" id="nd-remove">убрать</button>
+        </div>
+        <div id="nd-state" style="font-size:12px; margin-top:4px"></div>
+        <div id="nd-warn" style="color:var(--danger); font-size:12px; margin-top:3px"></div>
+      </div>
+    </div>
+    <div class="panel" id="p-burn">
+      <h3>Прожиг</h3>
+      <div class="kv"><span class="v" id="mn-state" style="flex:1">Маневр: нет</span></div>
+    </div>
+    <div class="panel" id="p-log">
+      <h3>Журнал (приказы и события)</h3>
+      <div id="log"></div>
+    </div>
+  </aside>
+</main>
+<footer>
+  <button class="btn" id="btn-pause">пауза</button>
+  <button class="btn" id="btn-slower">⟨</button>
+  <button class="btn" id="btn-mult" style="min-width:56px">×1</button>
+  <button class="btn" id="btn-faster">⟩</button>
+  <span class="sep"></span>
+  <button class="btn" data-mult="1">×1</button>
+  <button class="btn" data-mult="1000">×10³</button>
+  <button class="btn" data-mult="100000">×10⁵</button>
+  <button class="btn" data-mult="10000000">×10⁷</button>
+  <button class="btn primary" id="btn-until">до узла</button>
+  <span class="sep"></span>
+  <span class="hint">колесо — зум, перетаскивание пустого места — панорама · наведение на линию — призрак узла ·
+    4 ручки со значками KSP (prograde/retrograde/radial), каждая тянет только от узла, Shift — крупный шаг ·
+    ✓ — принять узел, ✕ — убрать (на карте и в панели), Backspace — отмена всех манёвров ·
+    серая пунктирная — предпросмотр, сплошная — план ·
+    у событий узла темп сам падает к ×1</span>
+</footer>
+
+<script>
+/*MATH-BEGIN*/
+// ============================================================================
+// ЧИСТЫЙ МОДУЛЬ KB: математика узла маневра, без DOM — переносим в реализацию.
+// Система: 2D, СИ (метры, секунды). Орбиты — кеплеровы; в моке один доминирующий
+// источник (как «тело рамки» предрасчёта игры). Направление обхода: ccw = против
+// часовой; «прямая аномалия» nuf — всегда вперёд по движению.
+// ============================================================================
+const KB = (() => {
+  const TAU = Math.PI * 2;
+  const PI = Math.PI;
+
+  function norm2pi(x) { const a = x % TAU; return a < 0 ? a + TAU : a; }
+  function normPi(x) { const a = norm2pi(x); return a > PI ? a - TAU : a; }
+
+  /// Элементы орбиты из вектора состояния в момент t.
+  /// Возвращает {kind, a, e, argP, ccw, p, n, tPeri}; a<0 и kind='hyperbola' у уходящей.
+  function elementsFromState(mu, px, py, vx, vy, t) {
+    const r = Math.hypot(px, py);
+    if (!(r > 0)) return null;
+    const v2 = vx * vx + vy * vy;
+    const a = 1 / (2 / r - v2 / mu);
+    const h = px * vy - py * vx;
+    const ccw = h >= 0;
+    const rv = px * vx + py * vy;
+    let ex = ((v2 - mu / r) * px - rv * vx) / mu;
+    let ey = ((v2 - mu / r) * py - rv * vy) / mu;
+    let e = Math.hypot(ex, ey);
+    let argP = e > 1e-9 ? Math.atan2(ey, ex) : Math.atan2(py, px);
+    if (e <= 1e-9) { e = 0; }
+    const th = Math.atan2(py, px);
+    const p = a * (1 - e * e);
+    if (a > 0) {
+      const nuf0 = ccw ? norm2pi(th - argP) : norm2pi(argP - th);
+      const E = 2 * Math.atan2(Math.sqrt(1 - e) * Math.sin(nuf0 / 2), Math.sqrt(1 + e) * Math.cos(nuf0 / 2));
+      const M = E - e * Math.sin(E);
+      const n = Math.sqrt(mu / (a * a * a));
+      return { kind: 'ellipse', a, e, argP, ccw, p, n, tPeri: t - M / n };
+    }
+    // Гипербола: аномалия знаковая, без нормализации в [0, 2π).
+    const nuf0 = ccw ? normPi(th - argP) : normPi(argP - th);
+    const t2 = Math.tan(nuf0 / 2);
+    const k = Math.sqrt((e - 1) / (e + 1)) * t2;
+    const H = 2 * Math.atanh(Math.max(-0.999999999, Math.min(0.999999999, k)));
+    const M = e * Math.sinh(H) - H;
+    const n = Math.sqrt(mu / Math.pow(-a, 3));
+    return { kind: 'hyperbola', a, e, argP, ccw, p, n, tPeri: t - M / n };
+  }
+
+  function nuToE(nu, e) {
+    return 2 * Math.atan2(Math.sqrt(1 - e) * Math.sin(nu / 2), Math.sqrt(1 + e) * Math.cos(nu / 2));
+  }
+  function EtoNu(E, e) {
+    return norm2pi(Math.atan2(Math.sqrt(1 - e * e) * Math.sin(E), Math.cos(E) - e));
+  }
+  function solveE(M, e) {
+    let E = e < 0.8 ? M : (M > PI ? Math.PI : M); // грубое начальное приближение
+    for (let i = 0; i < 60; i++) {
+      const f = E - e * Math.sin(E) - M;
+      const d = f / (1 - e * Math.cos(E));
+      E -= d;
+      if (Math.abs(d) < 1e-13) break;
+    }
+    return E;
+  }
+  function HtoNu(H, e) {
+    return 2 * Math.atan(Math.sqrt((e + 1) / (e - 1)) * Math.tanh(H / 2));
+  }
+  function solveH(M, e) {
+    let H = Math.asinh(M);
+    for (let i = 0; i < 80; i++) {
+      const f = e * Math.sinh(H) - H - M;
+      const d = f / (e * Math.cosh(H) - 1);
+      H -= d;
+      if (Math.abs(d) < 1e-12) break;
+    }
+    return H;
+  }
+
+  /// Состояние на орбите в момент t: {x, y, vx, vy, r, nuf}.
+  function stateAtTime(els, mu, t) {
+    let nuf, r;
+    if (els.kind === 'ellipse') {
+      const M = norm2pi(els.n * (t - els.tPeri));
+      const E = solveE(M, els.e);
+      nuf = EtoNu(E, els.e);
+      r = els.a * (1 - els.e * Math.cos(E));
+    } else {
+      const M = els.n * (t - els.tPeri);
+      const H = solveH(M, els.e);
+      nuf = HtoNu(H, els.e);
+      r = els.p / (1 + els.e * Math.cos(nuf));
+    }
+    const s = els.ccw ? 1 : -1;
+    const th = els.argP + s * nuf;
+    const hMag = Math.sqrt(mu * els.p);
+    const vpx = -mu / hMag * Math.sin(nuf);
+    const vpy = mu / hMag * (els.e + Math.cos(nuf));
+    const c = Math.cos(els.argP), sn = Math.sin(els.argP);
+    const qx = els.ccw ? -sn : sn, qy = els.ccw ? c : -c;
+    return {
+      x: r * Math.cos(th), y: r * Math.sin(th),
+      vx: vpx * c + vpy * qx, vy: vpx * sn + vpy * qy,
+      r, nuf,
+    };
+  }
+
+  /// Период замкнутой орбиты; null для гиперболы.
+  function periodSec(els) { return els.kind === 'ellipse' ? TAU / els.n : null; }
+
+  /// Аномалия, при которой радиус достигает rCeil (для дуги гиперболы).
+  function nuAtRadius(els, rCeil) {
+    const cosNu = (els.p / rCeil - 1) / els.e;
+    const nu = Math.acos(Math.max(-1 / els.e + 1e-9, Math.min(1, cosNu)));
+    return nu;
+  }
+
+  /// Средняя аномалия в момент t (эллипс — нормированная, гипербола — любая).
+  function meanAnomAt(els, t) {
+    return els.kind === 'ellipse'
+      ? norm2pi(els.n * (t - els.tPeri))
+      : els.n * (t - els.tPeri);
+  }
+  /// Время вперёд от состояния с аномалией nuf (по движению), для карты/узла.
+  function forwardSec(els, nufFrom, nufTo) {
+    if (els.kind === 'ellipse') {
+      const E1 = nuToE(nufFrom, els.e), E2 = nuToE(nufTo, els.e);
+      const dM = norm2pi((E2 - els.e * Math.sin(E2)) - (E1 - els.e * Math.sin(E1)));
+      return dM / els.n;
+    }
+    const k = Math.sqrt((els.e - 1) / (els.e + 1));
+    const H1 = 2 * Math.atanh(Math.max(-0.999999999, Math.min(0.999999999, k * Math.tan(nufFrom / 2))));
+    const H2 = 2 * Math.atanh(Math.max(-0.999999999, Math.min(0.999999999, k * Math.tan(nufTo / 2))));
+    return ((els.e * Math.sinh(H2) - H2) - (els.e * Math.sinh(H1) - H1)) / els.n;
+  }
+
+  // ---- Узел маневра ----------------------------------------------------------
+
+  /// Базис Δv в точке узла: û вдоль скорости и û радиальная (↺, +90° к скорости).
+  function dvBasis(nodeState) {
+    const vm = Math.hypot(nodeState.vx, nodeState.vy);
+    const ux = nodeState.vx / vm, uy = nodeState.vy / vm;
+    return { ux, uy, px: -uy, py: ux };
+  }
+
+  /// Вектор Δv узла в инерциальной системе.
+  function dvVector(nodeState, dvAlong, dvPerp) {
+    const b = dvBasis(nodeState);
+    return { x: b.ux * dvAlong + b.px * dvPerp, y: b.uy * dvAlong + b.py * dvPerp };
+  }
+
+  /// Приказы игры, которые строит борткомпьютер из узла.
+  /// twoOrders: attitude (доворот к моменту разворота) + burn (прожиг в момент узла).
+  /// Направление чисто по/против движения → пресет, иначе инерциальный угол.
+  function buildOrders(node, nodeState, turnStartSec) {
+    const dv = dvVector(nodeState, node.dvAlong, node.dvPerp);
+    const mag = Math.hypot(dv.x, dv.y);
+    if (!(mag > 0)) return [];
+    const dirRad = Math.atan2(dv.y, dv.x);
+    const burnArgs = {};
+    burnArgs.delta_v_m_s = Math.round(mag * 10) / 10;
+    if (Math.abs(node.dvPerp) < 0.5) {
+      burnArgs.preset = node.dvAlong >= 0 ? 'prograde' : 'retrograde';
+    } else {
+      burnArgs.direction_rad = Math.round(dirRad * 10000) / 10000;
+    }
+    const burn = { kind: 'burn', at_game_time_sec: Math.round(node.timeSec * 10) / 10, arguments: burnArgs };
+    if (!node.twoOrders) return [burn];
+    const att = {
+      kind: 'attitude', at_game_time_sec: Math.round(turnStartSec * 10) / 10,
+      arguments: { direction_rad: Math.round(dirRad * 10000) / 10000 },
+    };
+    return [att, burn];
+  }
+
+  /// Пресеты Δv (возвращают оба компонента).
+  function presetCircular(nodeState, mu) {
+    const r = nodeState.r;
+    const rx = nodeState.x / r, ry = nodeState.y / r;
+    const tx = -ry, ty = rx; // тангенциальный, ↺
+    const vr = nodeState.vx * rx + nodeState.vy * ry;
+    const vt = nodeState.vx * tx + nodeState.vy * ty;
+    const vCirc = Math.sqrt(mu / r);
+    const dvx = (vCirc - vt) * tx - vr * rx;
+    const dvy = (vCirc - vt) * ty - vr * ry;
+    return toAlongPerp(nodeState, dvx, dvy);
+  }
+  function presetEscape(nodeState, mu) {
+    const v = Math.hypot(nodeState.vx, nodeState.vy);
+    return { dvAlong: Math.sqrt(2 * mu / nodeState.r) - v, dvPerp: 0 };
+  }
+  function toAlongPerp(nodeState, dvx, dvy) {
+    const b = dvBasis(nodeState);
+    return { dvAlong: dvx * b.ux + dvy * b.uy, dvPerp: dvx * b.px + dvy * b.py };
+  }
+
+  /// Знаковая аномалия точки на своей орбите (вперёд по движению). Для гиперболы —
+  /// со знаком: до перицентра отрицательная. Нужна, чтобы дуга предпросмотра
+  /// начиналась ровно в узле, а не в аномалии с чужой орбиты.
+  function anomalyAtPoint(els, x, y) {
+    const ex = Math.cos(els.argP), ey = Math.sin(els.argP);
+    const cross = ex * y - ey * x;
+    const dot = ex * x + ey * y;
+    const dth = Math.atan2(cross, dot); // знаковый угол от перицентра к точке
+    return els.ccw ? dth : -dth;
+  }
+
+  /// Перицентр орбиты (для предупреждения о столкновении).
+  function periapsisM(els) {
+    return els.kind === 'ellipse' ? els.a * (1 - els.e) : -els.a * (els.e - 1);
+  }
+
+  /// Мок-ТТХ корабля для мока исполнения (в игре — из загрузки):
+  /// гиродин ГД-15 на корвете: α ≈ 15e3/1,92e8 ≈ 7,8e-5 рад/с²; марш: ~1,5 м/с².
+  const MOCK_SHIP = { alphaRadSec2: 7.8e-5, accelMS2: 1.5, turnMarginSec: 30 };
+
+  /// Время разворота «разгон-торможение» на угол dθ.
+  function turnDurationSec(dTheta) {
+    const d = Math.abs(normPi(dTheta));
+    return 2 * Math.sqrt(d / MOCK_SHIP.alphaRadSec2) + MOCK_SHIP.turnMarginSec;
+  }
+
+  return {
+    TAU, norm2pi, normPi, elementsFromState, stateAtTime, periodSec, nuAtRadius,
+    meanAnomAt, forwardSec, dvBasis, dvVector, buildOrders, presetCircular, presetEscape,
+    toAlongPerp, periapsisM, anomalyAtPoint, MOCK_SHIP, turnDurationSec,
+  };
+})();
+/*MATH-END*/
+
+// ============================================================================
+// ОБОЛОЧКА (одноразовая): мок-карта, время, панели, сюжеты. В реализацию не
+// переносится.
+// ============================================================================
+(() => {
+  const { TAU, norm2pi, normPi } = KB;
+
+  // ---- Сценарии-моки ---------------------------------------------------------
+  const SCENARIOS = {
+    planet: {
+      id: 'planet', label: 'около планеты',
+      mu: 3.986004418e14, bodyR: 6.371e6, bodyLabel: 'Земля', bodyColor: '#4a90d9', bodyOutline: '#31608f',
+      r0: 6.7e6, angle0: 0.35, dvPerPx: 5, hyperCeilFactor: 25,
+      bodies: [], fit: 6.7e6,
+    },
+    inter: {
+      id: 'inter', label: 'межпланетный',
+      mu: 1.32712440018e20, bodyR: 6.96e8, bodyLabel: 'Солнце', bodyColor: '#ffd93d', bodyOutline: '#a8862a',
+      r0: 1.55e11, angle0: -0.15, dvPerPx: 20, hyperCeilFactor: 25,
+      bodies: [
+        { id: 'earth', label: 'Земля', a: 1.496e11, phase: 0.3, R: 6.371e6, color: '#4a90d9' },
+        { id: 'mars', label: 'Марс', a: 2.279e11, phase: 2.1, R: 3.39e6, color: '#e2703a' },
+      ],
+      fit: 2.05e11,
+    },
+  };
+  const EPOCH_MS = Date.UTC(2030, 0, 1);
+
+  const MULT_STEPS = [0.1, 0.25, 0.5, 1, 2, 5, 10, 50, 100, 500, 1000, 5000, 10000, 50000, 100000, 1e6, 1e7];
+  const UNTIL_CHUNK_SEC = 6 * 3600; // как UntilEventChunkSec игры
+
+  // ---- Состояние -------------------------------------------------------------
+  const S = {
+    scn: null, t: 0, paused: true, multIdx: 3, untilNode: false,
+    els: null,            // текущая (баллистическая) орбита
+    mode: 'coast',        // 'coast' | 'turn' | 'hold' | 'burn'
+    burn: null,           // {pos, vel, dvx, dvy, dur, end, dirRad}
+    node: null,           // {timeSec, dvAlong, dvPerp, committed, phase, ...}
+    shipAngle: 0,
+    camX: 0, camY: 0, scale: 1e-4,
+    log: [], stopMsg: null, maneuverNote: null, maneuverNoteUntil: 0,
+    settings: { place: 'click', orders: 'two' },
+    armed: false,
+    events: [],
+  };
+  const on = (name, fn) => { (S.events[name] = S.events[name] || []).push(fn); };
+  const emit = (name) => { (S.events[name] || []).forEach((f) => f()); };
+
+  function scn() { return S.scn; }
+  function mult() { return S.multIdx >= 0 ? MULT_STEPS[S.multIdx] : 1; }
+
+  // ---- Форматирование (как в игре: 3 значащие цифры, запятая, суффиксы) -------
+  function fmtSig(x) {
+    if (!isFinite(x)) return '—';
+    if (x === 0) return '0';
+    const neg = x < 0; x = Math.abs(x);
+    let s = Number(x.toPrecision(3)).toString();
+    if (s.includes('e')) s = x.toFixed(3);
+    s = s.replace('.', ',');
+    const parts = s.split(',');
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    return (neg ? '−' : '') + parts.join(',');
+  }
+  function fmtDur(sec) {
+    if (!isFinite(sec)) return '—';
+    if (sec < 0) return '—';
+    if (sec < 60) return fmtSig(sec) + ' с';
+    if (sec < 3600) return Math.round(sec / 60) + ' мин';
+    if (sec < 2 * 86400) {
+      const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+      return m >= 60 ? (h + 1) + ' ч' : h + ' ч ' + String(m).padStart(2, '0') + ' мин';
+    }
+    return fmtSig(sec / 86400) + ' сут';
+  }
+  function fmtCal(t) {
+    const d = new Date(EPOCH_MS + t * 1000);
+    const p = (n) => String(n).padStart(2, '0');
+    return p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ' ' +
+      p(d.getUTCDate()) + '-' + p(d.getUTCMonth() + 1) + '-' + d.getUTCFullYear();
+  }
+  function fmtCalShort(t) {
+    const d = new Date(EPOCH_MS + t * 1000);
+    const p = (n) => String(n).padStart(2, '0');
+    return p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ' ' + p(d.getUTCDate()) + '-' + p(d.getUTCMonth() + 1);
+  }
+  const SUP = { 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹' };
+  function fmtMult(m) {
+    if (m < 1000) return '×' + fmtSig(m);
+    const exp = Math.floor(Math.log10(m));
+    const mant = m / Math.pow(10, exp);
+    const ms = Math.abs(mant - 1) < 1e-9 ? '' : fmtSig(mant) + '·';
+    let sup = String(exp).split('').map((c) => SUP[+c]).join('');
+    return '×' + ms + '10' + sup;
+  }
+
+  // ---- Журнал ------------------------------------------------------------------
+  function logAdd(kind, text) {
+    S.log.unshift({ t: S.t, kind, text });
+    if (S.log.length > 60) S.log.length = 60;
+  }
+
+  // ---- Корабль и орбиты ---------------------------------------------------------
+  function circularState(r0, angle0, mu) {
+    const v = Math.sqrt(mu / r0);
+    return { x: r0 * Math.cos(angle0), y: r0 * Math.sin(angle0), vx: -v * Math.sin(angle0), vy: v * Math.cos(angle0) };
+  }
+  function shipState(t) {
+    if (S.mode === 'burn' && S.burn) return { x: S.burn.pos.x, y: S.burn.pos.y, vx: S.burn.vel.x, vy: S.burn.vel.y, r: Math.hypot(S.burn.pos.x, S.burn.pos.y) };
+    const st = KB.stateAtTime(S.els, scn().mu, t);
+    st.r = Math.hypot(st.x, st.y);
+    return st;
+  }
+  function horizonSec() {
+    const P = KB.periodSec(S.els);
+    if (P) return P;
+    // гипербола: до радиуса-потолка
+    const st = shipState(S.t);
+    const rCeil = st.r * scn().hyperCeilFactor;
+    const nuC = KB.nuAtRadius(S.els, rCeil);
+    return Math.max(60, KB.forwardSec(S.els, st.nuf, nuC));
+  }
+
+  /// Нос корабля: по движению в полёте, доворот к вектору Δv во время разворота/удержания.
+  function updateShipAngle(st) {
+    const n = S.node;
+    if (S.mode === 'burn' && S.burn) { S.shipAngle = S.burn.dirRad; return; }
+    const pro = Math.atan2(st.vy, st.vx);
+    if (!n || !n.committed || S.mode === 'coast') { S.shipAngle = pro; return; }
+    if (n.phase === 'turn') {
+      const span = Math.max(1, n.turnDoneAt - n.turnStart);
+      const prog = Math.min(1, Math.max(0, (S.t - n.turnStart) / span));
+      S.shipAngle = pro + normPi(n.dirRad - pro) * prog;
+    } else {
+      S.shipAngle = n.dirRad;
+    }
+  }
+
+  // Полилиния орбиты для отрисовки и постановки узла.
+  // Точки несут nuf (аномалию), из которой время до точки считается на лету.
+  let pathCache = null; // {els, tBucket, pts:[{x,y,nuf}], kind}
+  function orbitPath(els, fromNuf) {
+    const bucket = Math.floor(S.t / 300);
+    if (pathCache && pathCache.els === els && pathCache.tBucket === bucket && pathCache.fromNuf === fromNuf) return pathCache;
+    const pts = [];
+    if (els.kind === 'ellipse') {
+      const N = 720;
+      for (let i = 0; i <= N; i++) {
+        const E = TAU * i / N;
+        // atan2 уже даёт полную аномалию (без удвоения): sin ν и cos ν из E
+        const nu = norm2pi(Math.atan2(Math.sqrt(1 - els.e * els.e) * Math.sin(E), Math.cos(E) - els.e));
+        const r = els.a * (1 - els.e * Math.cos(E));
+        const s = els.ccw ? 1 : -1;
+        const th = els.argP + s * nu;
+        pts.push({ x: r * Math.cos(th), y: r * Math.sin(th), nuf: nu });
+      }
+      pathCache = { els, tBucket: bucket, fromNuf: null, pts, kind: 'ellipse', closed: true };
+    } else {
+      const st = shipState(S.t);
+      const from = fromNuf != null ? fromNuf : st.nuf;
+      const rCeil = st.r * scn().hyperCeilFactor;
+      const nuC = KB.nuAtRadius(els, rCeil);
+      const N = 300;
+      for (let i = 0; i <= N; i++) {
+        const nu = from + (nuC - from) * i / N;
+        const r = els.p / (1 + els.e * Math.cos(nu));
+        if (r <= 0 || !isFinite(r)) continue;
+        const s = els.ccw ? 1 : -1;
+        const th = els.argP + s * nu;
+        pts.push({ x: r * Math.cos(th), y: r * Math.sin(th), nuf: nu });
+      }
+      pathCache = { els, tBucket: bucket, fromNuf: from, pts, kind: 'hyperbola', closed: false };
+    }
+    return pathCache;
+  }
+
+  // ---- Узел ----------------------------------------------------------------------
+  function nodeStateAt(node) {
+    return KB.stateAtTime(S.els, scn().mu, node.timeSec);
+  }
+  function recomputeNode() {
+    const n = S.node;
+    if (!n) return;
+    n.state = nodeStateAt(n);
+    n.dv = KB.dvVector(n.state, n.dvAlong, n.dvPerp);
+    n.total = Math.hypot(n.dv.x, n.dv.y);
+    n.dirRad = Math.atan2(n.dv.y, n.dv.x);
+    n.postEls = n.total > 0
+      ? KB.elementsFromState(scn().mu, n.state.x, n.state.y, n.state.vx + n.dv.x, n.state.vy + n.dv.y, n.timeSec)
+      : S.els;
+    const stNow = shipState(S.t);
+    n.overHorizon = n.timeSec > S.t + horizonSec() + 1e-6;
+    // разворот считаем от текущего направления носа (на паузе/в полёте)
+    const turnDur = KB.turnDurationSec(n.dirRad - S.shipAngle);
+    n.turnStart = n.timeSec - turnDur;
+    n.turnDoneAt = n.turnStart + (turnDur - KB.MOCK_SHIP.turnMarginSec);
+    n.burnStart = Math.max(n.timeSec, n.turnDoneAt);
+    n.burnDur = n.total > 0 ? n.total / KB.MOCK_SHIP.accelMS2 : 0;
+    n.burnEnd = n.burnStart + n.burnDur;
+    // предупреждение о столкновении после узла
+    n.impactWarn = KB.periapsisM(n.postEls) < scn().bodyR;
+    n.lateWarn = n.committed && n.turnStart < S.t;
+  }
+
+  function placeNodeAt(worldX, worldY) {
+    if (S.node) {
+      banner('В первой версии узел один: сначала уберите существующий.');
+      emit('secondAttempt');
+      return;
+    }
+    const path = orbitPath(S.els);
+    const stNow = shipState(S.t);
+    let best = null, bestD = Infinity;
+    for (const p of path.pts) {
+      const d = (p.x - worldX) * (p.x - worldX) + (p.y - worldY) * (p.y - worldY);
+      if (d < bestD) { bestD = d; best = p; }
+    }
+    if (!best) return;
+    const tof = KB.forwardSec(S.els, stNow.nuf, best.nuf);
+    const P = KB.periodSec(S.els);
+    const hz = horizonSec();
+    let tNode = S.t + Math.max(60, tof);
+    if (P && tof > hz) tNode = S.t + hz; // не должно случаться на эллипсе, но ограничим
+    if (!P && (tof <= 0 || tof > hz)) {
+      banner('Точка вне горизонта предрасчёта — узел туда не поставить.');
+      return;
+    }
+    S.node = {
+      timeSec: tNode, dvAlong: 0, dvPerp: 0, committed: false, phase: 'edit',
+      twoOrders: S.settings.orders === 'two', revs: 0,
+    };
+    recomputeNode();
+    // Журнал — только физика: постановка узла (план) не записывается (решение разбора).
+    emit('placed');
+  }
+
+  function moveNodeTo(worldX, worldY) {
+    const n = S.node;
+    if (!n) return;
+    const path = orbitPath(S.els);
+    const stNow = shipState(S.t);
+    let best = null, bestD = Infinity;
+    for (const p of path.pts) {
+      const d = (p.x - worldX) * (p.x - worldX) + (p.y - worldY) * (p.y - worldY);
+      if (d < bestD) { bestD = d; best = p; }
+    }
+    if (!best) return;
+    let tof = KB.forwardSec(S.els, stNow.nuf, best.nuf);
+    if (S.els.kind === 'ellipse') tof = Math.min(tof, horizonSec());
+    // перетаскивание сохраняет число витков: двигается доля внутри текущего витка
+    const P = KB.periodSec(S.els);
+    const frac = P ? Math.min(Math.max(60, tof), P - 60) : Math.max(60, tof);
+    n.timeSec = S.t + (n.revs || 0) * (P || 0) + frac;
+    recomputeNode();
+    afterNodeEdit();
+    emit('nodeDragged');
+  }
+
+  function setDV(along, perp) {
+    const n = S.node;
+    if (!n) return;
+    if (nodeLocked()) { banner('Разворот уже начался: узел закрыт для правок.'); return; }
+    n.dvAlong = Math.round(along * 10) / 10;
+    n.dvPerp = Math.round(perp * 10) / 10;
+    recomputeNode();
+    afterNodeEdit();
+  }
+
+  /// Сдвиг момента узла. За горизонт (один виток предрасчёта) узел уходит только
+  /// явной командой «+1 виток» — обычные кнопки ограничены горизонтом.
+  function setNodeTime(t, allowOver) {
+    const n = S.node;
+    if (!n) return;
+    if (nodeLocked()) { banner('Разворот уже начался: узел закрыт для правок.'); return; }
+    const P = KB.periodSec(S.els);
+    const hz = S.t + horizonSec();
+    // из-под горизонта наружу выпускает только «+1 виток» (allowOver);
+    // узел с витками двигается свободно — перенос при переходе через границу витка
+    const overNow = (n.revs || 0) > 0;
+    if (!allowOver && !overNow && t > hz) t = hz;
+    const over = t > hz + 1e-6;
+    t = Math.max(S.t + 60, t);
+    // витки пересчитываются с переносом: смещение не сбрасывает добавленные витки
+    n.revs = P ? Math.max(0, Math.floor((t - S.t - 1e-6) / P)) : 0;
+    n.timeSec = t;
+    recomputeNode();
+    if (over) banner('Узел за горизонтом предрасчёта (один виток): плановая линия туда не дотянется.');
+    afterNodeEdit();
+  }
+
+  function nodeLocked() {
+    return S.node && S.node.committed && S.node.phase !== 'wait' && S.node.phase !== 'edit';
+  }
+
+  /// Правки узла: если узел уже в плане — приказы заменяются (последний поданный побеждает).
+  // Правки приказов заменяют поданные, но в журнал не пишутся:
+  // журнал — только то, что влияет на физику (решение разбора).
+  function afterNodeEdit() {
+    const n = S.node;
+    if (!n || !n.committed) return;
+  }
+
+  function commitNode() {
+    const n = S.node;
+    if (!n || n.committed) return;
+    if (!(n.total > 0)) { banner('Δv узла нулевая: нечего исполнять.'); return; }
+    n.committed = true;
+    n.phase = 'wait';
+    recomputeNode();
+    if (n.turnStart < S.t) {
+      banner('Разворот не успевает к сроку узла: прожиг начнётся позже задуманного.');
+      logAdd('note', 'Предупреждение: разворот не успевает к моменту узла — прожиг начнётся после доворота.');
+    }
+    emit('committed');
+  }
+
+  function removeNode(reason) {
+    const n = S.node;
+    if (!n) return;
+    if (nodeLocked()) { banner('Разворот уже начался: узел закрыт.'); return; }
+    // Отмена незавершённых манёвров в журнал не пишется — она убирает планы, не физику.
+    S.node = null;
+    emit('removed');
+  }
+
+  // ---- Исполнение узла -------------------------------------------------------
+  function startTurn() {
+    const n = S.node;
+    n.phase = 'turn';
+    S.mode = 'turn';
+    logAdd('event', 'Разворот к узлу начат (нос к вектору Δv).');
+  }
+  function finishTurn() {
+    const n = S.node;
+    n.phase = 'hold';
+    S.mode = 'hold';
+    logAdd('event', 'Корпус довёрнут, ожидание прожига.');
+  }
+  function startBurn() {
+    const n = S.node;
+    n.phase = 'burn';
+    S.mode = 'burn';
+    // старт из фактического состояния корабля в момент начала прожига
+    // (при опоздании разворота это уже не точка узла)
+    const st = shipState(S.t);
+    S.burn = {
+      pos: { x: st.x, y: st.y }, vel: { x: st.vx, y: st.vy },
+      dvx: n.dv.x, dvy: n.dv.y, total: n.total, done: 0,
+      dur: n.burnDur, end: n.burnEnd, dirRad: n.dirRad,
+    };
+    S.shipAngle = n.dirRad;
+    logAdd('event', 'Прожиг начат: ' + fmtSig(n.total) + ' м/с.');
+  }
+  function finishBurn() {
+    const n = S.node;
+    // финальное состояние — из интегрированного прожига (скорость точна: a·dur = Δv)
+    const px = S.burn.pos.x, py = S.burn.pos.y, vx = S.burn.vel.x, vy = S.burn.vel.y;
+    S.els = KB.elementsFromState(scn().mu, px, py, vx, vy, S.t);
+    S.mode = 'coast';
+    S.burn = null;
+    S.untilNode = false; // «до узла» довёл до события — дальше время не гоним
+    S.maneuverNote = 'Маневр: завершён, остаток 0 м/с';
+    S.maneuverNoteUntil = S.t + 300;
+    logAdd('event', 'Узел исполнен: Δv ' + fmtSig(n.total) + ' м/с, остаток 0 м/с.');
+    logAdd('event', 'Прожиг окончен: задано ' + fmtSig(n.total) + ' м/с, получено ' + fmtSig(n.total) + ' м/с, остаток 0 м/с.');
+    S.node = null;
+    emit('nodeDone');
+  }
+
+  /// Продвижение времени с событиями узла.
+  /// «Остановка» срабатывает на моменте каждого приказа узла (attitude — разворот,
+  /// burn — прожиг), без отматывания времени назад и без повторной остановки после
+  /// возобновления: после события фаза уже сменена.
+  function advance(dtGame) {
+    let end = S.t + dtGame;
+    let guard = 0;
+    while (S.t < end - 1e-9 && guard++ < 400) {
+      let step = end;
+      const n = S.node;
+      if (n && n.committed) {
+        if (n.phase === 'wait' && n.turnStart > S.t) step = Math.min(step, n.turnStart);
+        if (n.phase === 'turn' && n.turnDoneAt > S.t) step = Math.min(step, n.turnDoneAt);
+        if ((n.phase === 'turn' || n.phase === 'hold') && n.burnStart > S.t) step = Math.min(step, n.burnStart);
+        if (n.phase === 'burn' && n.burnEnd > S.t) step = Math.min(step, n.burnEnd);
+      }
+      const dt = step - S.t;
+      if (n && !n.committed && n.timeSec < S.t + dt) {
+        // незакреплённый узел уходит в прошлое — снимаем
+        removeNode('Момент узла прошёл.');
+        continue;
+      }
+      // интеграция прожига (мок: мелкие подшаги)
+      if (S.mode === 'burn' && S.burn && dt > 0) {
+        let left = dt;
+        while (left > 1e-9) {
+          const h = Math.min(left, 5);
+          const ax = Math.cos(S.burn.dirRad) * KB.MOCK_SHIP.accelMS2;
+          const ay = Math.sin(S.burn.dirRad) * KB.MOCK_SHIP.accelMS2;
+          S.burn.pos.x += S.burn.vel.x * h + 0.5 * ax * h * h;
+          S.burn.pos.y += S.burn.vel.y * h + 0.5 * ay * h * h;
+          S.burn.vel.x += ax * h; S.burn.vel.y += ay * h;
+          S.burn.done += KB.MOCK_SHIP.accelMS2 * h;
+          left -= h;
+        }
+      }
+      S.t = step;
+      // события на границе
+      if (n && n.committed) {
+        if (n.phase === 'wait' && S.t >= n.turnStart - 1e-9) {
+          startTurn();
+          if (Math.abs(S.t - n.turnStart) < 0.5 && mult() > 1) {
+            // Решение разбора (Q5): паузы нет — время само падает к ×1 на событиях узла,
+            // остаток куска не доматываем — управление возвращается кадру на ×1.
+            // В журнал не пишется (ускорение — не физика), только баннер.
+            S.multIdx = 3; S.untilNode = false;
+            banner('Сброс к ×1: разворот к узлу.');
+            return;
+          }
+        }
+        if (n.phase === 'turn' && S.t >= n.turnDoneAt - 1e-9) finishTurn();
+        if ((n.phase === 'turn' || n.phase === 'hold') && S.t >= n.burnStart - 1e-9) {
+          startBurn();
+          if (Math.abs(S.t - n.burnStart) < 0.5 && mult() > 1) {
+            S.multIdx = 3; S.untilNode = false;
+            banner('Сброс к ×1: прожиг узла.');
+            return;
+          }
+        }
+        if (n.phase === 'burn' && S.t >= n.burnEnd - 1e-9) finishBurn();
+      }
+    }
+  }
+
+  // ---- Баннер ------------------------------------------------------------------
+  let bannerText = null, bannerUntil = 0;
+  function banner(text) {
+    bannerText = text; bannerUntil = performance.now() + 4000;
+    const el = document.getElementById('maphint');
+    el.textContent = text; el.style.display = 'block';
+  }
+  setInterval(() => {
+    if (bannerText && performance.now() > bannerUntil) {
+      bannerText = null;
+      document.getElementById('maphint').style.display = 'none';
+    }
+  }, 500);
+
+  // ---- Камера и отрисовка --------------------------------------------------------
+  const canvas = document.getElementById('map');
+  const ctx = canvas.getContext('2d');
+  function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    canvas.width = Math.max(1, Math.round(w * dpr));
+    canvas.height = Math.max(1, Math.round(h * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+
+  function fitCamera() {
+    S.camX = 0; S.camY = 0;
+    const w = canvas.clientWidth || 900, h = canvas.clientHeight || 600;
+    S.scale = 0.36 * Math.min(w, h) / scn().fit;
+  }
+  function w2s(x, y) { return { x: (x - S.camX) * S.scale + canvas.clientWidth / 2, y: canvas.clientHeight / 2 - (y - S.camY) * S.scale }; }
+  function s2w(sx, sy) { return { x: (sx - canvas.clientWidth / 2) / S.scale + S.camX, y: (canvas.clientHeight / 2 - sy) / S.scale + S.camY }; }
+
+  function drawPolyline(pts, color, width, dash) {
+    if (pts.length < 2) return;
+    ctx.strokeStyle = color; ctx.lineWidth = width;
+    ctx.setLineDash(dash || []);
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const p = w2s(pts[i].x, pts[i].y);
+      if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  function draw() {
+    const W = canvas.clientWidth, H = canvas.clientHeight;
+    ctx.clearRect(0, 0, W, H);
+    const sc = scn();
+    animStep();
+
+    // орбиты тел (межпланетный)
+    for (const b of sc.bodies) {
+      const pts = [];
+      for (let i = 0; i <= 256; i++) {
+        const a = TAU * i / 256;
+        pts.push({ x: b.a * Math.cos(a), y: b.a * Math.sin(a) });
+      }
+      drawPolyline(pts, 'rgba(138,148,166,0.19)', 1);
+    }
+
+    // текущая (баллистическая) орбита — голубая
+    const path = orbitPath(S.els);
+    drawPolyline(path.pts, '#4f9bd9', 1.4);
+
+    // орбита после узла — серая
+    const n = S.node;
+    if (n && n.postEls && n.total > 0) {
+      const post = orbitPostPath(n.postEls, n.state);
+      const committed = n.committed;
+      drawPolyline(post.pts, committed ? 'rgba(138,148,166,0.62)' : 'rgba(138,148,166,0.5)', committed ? 1.6 : 1.3, committed ? [] : [7, 6]);
+      drawApsides(n.postEls, 'rgba(201,209,222,0.75)');
+    }
+
+    // апоцентр/перицентр текущей орбиты (на прогнозе)
+    drawApsides(S.els, 'rgba(79,155,217,0.85)');
+
+    // тела
+    drawBody(0, 0, sc.bodyR, sc.bodyColor, sc.bodyOutline, sc.bodyLabel);
+    for (const b of sc.bodies) {
+      const P = TAU * Math.sqrt(b.a * b.a * b.a / sc.mu);
+      const a = b.phase + TAU * (S.t / P);
+      drawBody(b.a * Math.cos(a), b.a * Math.sin(a), b.R, b.color, null, b.label);
+    }
+
+    // узел и ручки
+    if (n) drawNode(n);
+    else drawGhost();
+
+    // корабль
+    const st = shipState(S.t);
+    updateShipAngle(st);
+    drawShip(st, S.mode === 'burn');
+
+    // масштабная линейка
+    drawScaleBar(W, H);
+  }
+
+  function drawBody(wx, wy, R, color, outline, label) {
+    const p = w2s(wx, wy);
+    const rp = Math.max(R * S.scale, 2.5);
+    ctx.beginPath(); ctx.arc(p.x, p.y, Math.min(Math.max(rp, 3), 5000), 0, TAU);
+    ctx.fillStyle = color; ctx.fill();
+    if (outline) { ctx.strokeStyle = outline; ctx.lineWidth = 1; ctx.stroke(); }
+    if (label) {
+      ctx.fillStyle = 'rgba(201,209,222,0.85)';
+      ctx.font = '11px system-ui';
+      ctx.fillText(label, p.x + rp + 5, p.y - 4);
+    }
+  }
+
+  let postPathCache = null;
+  /// Линия «после узла»: эллипс — целиком; гипербола — дуга вперёд от узла
+  /// (аномалия узла — на орбите ПОСЛЕ маневра, со знаком, а не с текущей).
+  function orbitPostPath(els, nodeState) {
+    const key = nodeState;
+    if (postPathCache && postPathCache.els === els && postPathCache.state === key) return postPathCache;
+    const pts = [];
+    if (els.kind === 'ellipse') {
+      for (let i = 0; i <= 720; i++) {
+        const E = TAU * i / 720;
+        // atan2 уже даёт полную аномалию (без удвоения)
+        const nu = norm2pi(Math.atan2(Math.sqrt(1 - els.e * els.e) * Math.sin(E), Math.cos(E) - els.e));
+        const r = els.a * (1 - els.e * Math.cos(E));
+        const s = els.ccw ? 1 : -1;
+        const th = els.argP + s * nu;
+        pts.push({ x: r * Math.cos(th), y: r * Math.sin(th) });
+      }
+    } else {
+      const from = KB.anomalyAtPoint(els, nodeState.x, nodeState.y);
+      const rc = Math.hypot(nodeState.x, nodeState.y) * scn().hyperCeilFactor;
+      const nuC = KB.nuAtRadius(els, rc);
+      for (let i = 0; i <= 300; i++) {
+        const nu = from + (nuC - from) * i / 300;
+        const r = els.p / (1 + els.e * Math.cos(nu));
+        if (!isFinite(r) || r <= 0) break;
+        const s = els.ccw ? 1 : -1;
+        const th = els.argP + s * nu;
+        pts.push({ x: r * Math.cos(th), y: r * Math.sin(th) });
+      }
+    }
+    postPathCache = { els, state: key, pts };
+    return postPathCache;
+  }
+
+  // Анимация ручек: значение 0..1 плавно тянется к цели (наведение/перетаскивание).
+  const handleAnim = { 'along+': 0, 'along-': 0, 'perp+': 0, 'perp-': 0 };
+  let hoverHandle = null; // ключ ручки или null
+  let hoverPos = null;    // призрак узла при наведении на линию: {x, y, tof}
+  function animStep() {
+    for (const key of Object.keys(handleAnim)) {
+      const target = (mouse && mouse.mode === 'handle' && mouse.h.key === key) || hoverHandle === key ? 1 : 0;
+      handleAnim[key] += (target - handleAnim[key]) * 0.25;
+      if (Math.abs(handleAnim[key] - target) < 0.01) handleAnim[key] = target;
+    }
+  }
+
+  function drawNode(n) {
+    const p = w2s(n.state.x, n.state.y);
+    if (p.x < -80 || p.y < -80 || p.x > canvas.clientWidth + 80 || p.y > canvas.clientHeight + 80) {
+      // указатель за экраном
+      const cx = canvas.clientWidth / 2, cy = canvas.clientHeight / 2;
+      const a = Math.atan2(p.y - cy, p.x - cx);
+      const rx = Math.min(cx - 20, cy - 20);
+      const px = cx + Math.cos(a) * rx, py = cy + Math.sin(a) * rx;
+      ctx.fillStyle = n.committed ? '#8a94a6' : '#4f9bd9';
+      ctx.beginPath(); ctx.arc(px, py, 5, 0, TAU); ctx.fill();
+      return;
+    }
+    // маркер узла
+    ctx.beginPath(); ctx.arc(p.x, p.y, 6, 0, TAU);
+    ctx.fillStyle = '#10161f'; ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = n.committed ? '#c9d1de' : '#4f9bd9';
+    ctx.stroke();
+    if (n.committed) { ctx.beginPath(); ctx.arc(p.x, p.y, 10, 0, TAU); ctx.strokeStyle = 'rgba(138,148,166,0.6)'; ctx.lineWidth = 1; ctx.stroke(); }
+    // подпись
+    const revTxt = n.revs > 0 ? ' · +' + n.revs + ' ' + pluralRev(n.revs) : '';
+    ctx.fillStyle = 'rgba(201,209,222,0.9)';
+    ctx.font = '11px system-ui';
+    ctx.fillText('узел · ' + fmtDur(n.timeSec - S.t) + revTxt + (n.overHorizon ? ' · за горизонтом' : ''), p.x + 12, p.y - 10);
+    // ручки Δv (только положительный ход) и кнопки принять/убрать
+    if (!nodeLocked()) { drawHandles(n, p); drawNodeButtons(n, p); }
+  }
+
+  function pluralRev(k) { return k === 1 ? 'виток' : k < 5 ? 'витка' : 'витков'; }
+
+  /// Ручки со значками направлений, как в KSP: prograde (синяя), retrograde (рыжая),
+  /// radial out (фиолетовая) и radial in (бирюзовая) — четыре ручки, у каждой ход
+  /// только наружу от узла: рычаг отвечает на тягу в свою сторону и молчит обратно.
+  function handleDefs(n) {
+    const b = KB.dvBasis(n.state);
+    return [
+      { key: 'along+', axis: 'along', sign: +1, color: '#4f9bd9', ux: b.ux, uy: b.uy, icon: 'prograde' },
+      { key: 'along-', axis: 'along', sign: -1, color: '#d96a4f', ux: -b.ux, uy: -b.uy, icon: 'retrograde' },
+      { key: 'perp+', axis: 'perp', sign: +1, color: '#b06bd9', ux: b.px, uy: b.py, icon: 'radout' },
+      { key: 'perp-', axis: 'perp', sign: -1, color: '#6bd9c4', ux: -b.px, uy: -b.py, icon: 'radin' },
+    ];
+  }
+  function handlePos(p, h) {
+    const len = 30 * (1 + 0.2 * handleAnim[h.key]);
+    return { x: p.x + h.ux * len, y: p.y - h.uy * len };
+  }
+  function drawHandles(n, p) {
+    for (const h of handleDefs(n)) {
+      const a = handleAnim[h.key];
+      const hp = handlePos(p, h);
+      ctx.beginPath(); ctx.arc(hp.x, hp.y, 7 + 2 * a, 0, TAU);
+      ctx.globalAlpha = 0.72 + 0.28 * a;
+      ctx.fillStyle = h.color; ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = a > 0.5 ? '#ffffff' : '#10161f'; ctx.lineWidth = 1.5 + a; ctx.stroke();
+      drawHandleIcon(h, hp.x, hp.y);
+      // на ручке — её собственная положительная составляющая
+      const v = n[h.axis === 'along' ? 'dvAlong' : 'dvPerp'] * h.sign;
+      if (v > 0.5) {
+        ctx.fillStyle = h.color; ctx.font = '10px system-ui';
+        ctx.fillText(fmtSig(v) + ' м/с', hp.x + h.ux * 14, hp.y - h.uy * 14);
+      }
+    }
+  }
+
+  /// Значки направлений: ЕДИНЫЙ ИСТОЧНИК геометрии (требование к ТЗ реализации —
+  /// графика значка не дублируется по местам: изменение здесь меняет его и на карте,
+  /// и в панели). Из этих фигур собираются SVG-символы ползунков панели (при старте)
+  /// и векторная отрисовка на ручках карты; цвет — параметр места применения.
+  /// Локальные координаты: −y — «наружу» от узла (вдоль ручки).
+  const HANDLE_ICONS = {
+    prograde: { color: '#4f9bd9', parts: [
+      { kind: 'circle', cx: 0, cy: 0, r: 2.3, fill: true },
+      { kind: 'line', x1: 0, y1: -3.4, x2: 0, y2: -5.8 },
+      { kind: 'line', x1: 2.94, y1: 1.7, x2: 5.02, y2: 2.9 },
+      { kind: 'line', x1: -2.94, y1: 1.7, x2: -5.02, y2: 2.9 },
+    ] },
+    retrograde: { color: '#d96a4f', parts: [
+      { kind: 'line', x1: 0, y1: -3.4, x2: 0, y2: -5.8 },
+      { kind: 'line', x1: 2.94, y1: 1.7, x2: 5.02, y2: 2.9 },
+      { kind: 'line', x1: -2.94, y1: 1.7, x2: -5.02, y2: 2.9 },
+      { kind: 'circle', cx: 0, cy: 0, r: 2.3, fill: false },
+      { kind: 'line', x1: -1.5, y1: -1.5, x2: 1.5, y2: 1.5 },
+      { kind: 'line', x1: 1.5, y1: -1.5, x2: -1.5, y2: 1.5 },
+    ] },
+    radout: { color: '#b06bd9', parts: [
+      { kind: 'line', x1: 0, y1: -2.6, x2: 0, y2: -5.6 },
+      { kind: 'line', x1: -1.7, y1: -3.9, x2: 0, y2: -5.6 },
+      { kind: 'line', x1: 1.7, y1: -3.9, x2: 0, y2: -5.6 },
+      { kind: 'line', x1: 0, y1: 2.6, x2: 0, y2: 5.6 },
+      { kind: 'line', x1: -1.7, y1: 3.9, x2: 0, y2: 5.6 },
+      { kind: 'line', x1: 1.7, y1: 3.9, x2: 0, y2: 5.6 },
+    ] },
+    radin: { color: '#6bd9c4', parts: [
+      { kind: 'line', x1: 0, y1: -5.6, x2: 0, y2: -2.6 },
+      { kind: 'line', x1: -1.7, y1: -0.9, x2: 0, y2: -2.6 },
+      { kind: 'line', x1: 1.7, y1: -0.9, x2: 0, y2: -2.6 },
+      { kind: 'line', x1: 0, y1: 5.6, x2: 0, y2: 2.6 },
+      { kind: 'line', x1: -1.7, y1: 0.9, x2: 0, y2: 2.6 },
+      { kind: 'line', x1: 1.7, y1: 0.9, x2: 0, y2: 2.6 },
+    ] },
+  };
+
+  /// Отрисовка значка на ручке карты (тёмным по цветному кругу ручки).
+  function drawHandleIcon(h, x, y) {
+    const icon = HANDLE_ICONS[h.icon];
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(Math.atan2(h.ux, h.uy));
+    ctx.strokeStyle = '#10161f'; ctx.fillStyle = '#10161f';
+    ctx.lineWidth = 1.3; ctx.lineCap = 'round';
+    for (const p of icon.parts) {
+      ctx.beginPath();
+      if (p.kind === 'circle') {
+        ctx.arc(p.cx, p.cy, p.r, 0, TAU);
+        if (p.fill) ctx.fill(); else ctx.stroke();
+      } else {
+        ctx.moveTo(p.x1, p.y1); ctx.lineTo(p.x2, p.y2);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  /// SVG-символы значков для панели — генерируются из HANDLE_ICONS при старте.
+  (function buildPanelIcons() {
+    if (!document.body) return; // DOM-стенд без body — символы не нужны
+    const NS = 'http://www.w3.org/2000/svg';
+    const host = document.createElementNS(NS, 'svg');
+    host.setAttribute('width', '0'); host.setAttribute('height', '0');
+    host.style.position = 'absolute';
+    const defs = document.createElementNS(NS, 'defs');
+    for (const name of Object.keys(HANDLE_ICONS)) {
+      const icon = HANDLE_ICONS[name];
+      const sym = document.createElementNS(NS, 'symbol');
+      sym.setAttribute('id', 'icn-' + name);
+      sym.setAttribute('viewBox', '-7.5 -7.5 15 15');
+      for (const p of icon.parts) {
+        const el = document.createElementNS(NS, p.kind === 'circle' ? 'circle' : 'line');
+        if (p.kind === 'circle') {
+          el.setAttribute('cx', p.cx); el.setAttribute('cy', p.cy); el.setAttribute('r', p.r);
+          el.setAttribute('fill', p.fill ? icon.color : 'none');
+        } else {
+          el.setAttribute('x1', p.x1); el.setAttribute('y1', p.y1);
+          el.setAttribute('x2', p.x2); el.setAttribute('y2', p.y2);
+          el.setAttribute('fill', 'none');
+        }
+        el.setAttribute('stroke', icon.color);
+        el.setAttribute('stroke-width', '1.3');
+        el.setAttribute('stroke-linecap', 'round');
+        sym.appendChild(el);
+      }
+      defs.appendChild(sym);
+    }
+    host.appendChild(defs);
+    document.body.appendChild(host);
+  })();
+
+  /// Кнопки у узла: зелёная «галочка» — принять в план, красный «крестик» — убрать.
+  /// Ставятся сверху справа от узла, на большем отдалении, чтобы не закрывать ручки.
+  function nodeButtonPos(p, which) {
+    return which === 'ok' ? { x: p.x + 52, y: p.y - 44 } : { x: p.x + 82, y: p.y - 44 };
+  }
+  function drawNodeButtons(n, p) {
+    for (const which of ['ok', 'cancel']) {
+      const c = nodeButtonPos(p, which);
+      const active = which === 'cancel' || !n.committed;
+      ctx.beginPath(); ctx.arc(c.x, c.y, 9, 0, TAU);
+      ctx.globalAlpha = active ? 1 : 0.35;
+      ctx.fillStyle = which === 'ok' ? '#6bd98a' : '#d96a4f';
+      ctx.fill();
+      ctx.strokeStyle = '#10161f'; ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.strokeStyle = '#0b111a'; ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      if (which === 'ok') {
+        ctx.moveTo(c.x - 3.6, c.y + 0.4); ctx.lineTo(c.x - 0.8, c.y + 3.2); ctx.lineTo(c.x + 3.8, c.y - 3.2);
+      } else {
+        ctx.moveTo(c.x - 3.2, c.y - 3.2); ctx.lineTo(c.x + 3.2, c.y + 3.2);
+        ctx.moveTo(c.x + 3.2, c.y - 3.2); ctx.lineTo(c.x - 3.2, c.y + 3.2);
+      }
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  /// Призрак узла при наведении на линию прогноза: полупрозрачная точка с временем
+  /// достижения; подсказывает, что узел можно поставить.
+  function drawGhost() {
+    if (!hoverPos || S.node) return;
+    const p = w2s(hoverPos.x, hoverPos.y);
+    ctx.globalAlpha = 0.45;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, TAU);
+    ctx.fillStyle = '#4f9bd9'; ctx.fill();
+    ctx.strokeStyle = 'rgba(79,155,217,0.6)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.globalAlpha = 0.75;
+    ctx.fillStyle = '#4f9bd9'; ctx.font = '11px system-ui';
+    ctx.fillText('узел · через ' + fmtDur(hoverPos.tof), p.x + 10, p.y - 8);
+    ctx.globalAlpha = 1;
+  }
+
+  /// Маркеры апоцентра и перицентра на линии орбиты (высота над телом).
+  function drawApsides(els, color) {
+    if (!els || els.kind !== 'ellipse') return;
+    const R = scn().bodyR;
+    const thP = els.argP;
+    const thA = els.argP + (els.ccw ? Math.PI : -Math.PI);
+    const marks = [
+      { th: thP, r: els.a * (1 - els.e), label: 'перицентр' },
+      { th: thA, r: els.a * (1 + els.e), label: 'апоцентр' },
+    ];
+    ctx.font = '10px system-ui';
+    for (const m of marks) {
+      const wx = m.r * Math.cos(m.th), wy = m.r * Math.sin(m.th);
+      const p = w2s(wx, wy);
+      if (p.x < 30 || p.y < 30 || p.x > canvas.clientWidth - 60 || p.y > canvas.clientHeight - 30) continue;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, TAU);
+      ctx.fillStyle = color; ctx.fill();
+      ctx.fillStyle = color;
+      ctx.fillText(m.label + ' ' + fmtSig((m.r - R) / 1000) + ' км', p.x + 6, p.y - 5);
+    }
+  }
+
+  function drawShip(st, burning) {
+    const p = w2s(st.x, st.y);
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(-S.shipAngle);
+    if (burning) {
+      ctx.beginPath();
+      ctx.moveTo(10, 0); ctx.lineTo(22, 0);
+      ctx.strokeStyle = '#d9a54f'; ctx.lineWidth = 2.5; ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(9, 0); ctx.lineTo(-6, 5.5); ctx.lineTo(-6, -5.5); ctx.closePath();
+    ctx.fillStyle = '#c9d1de'; ctx.fill();
+    ctx.strokeStyle = '#4f9bd9'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = 'rgba(201,209,222,0.9)'; ctx.font = '11px system-ui';
+    ctx.fillText('Корвет', p.x + 10, p.y + 14);
+  }
+
+  function drawScaleBar(W, H) {
+    const targetPx = 110;
+    let nice = Math.pow(10, Math.floor(Math.log10(targetPx / S.scale)));
+    for (const m of [1, 2, 5, 10]) {
+      if (m * nice * S.scale >= 60 && m * nice * S.scale <= 220) { nice = m * nice; break; }
+      if (m === 10) break;
+    }
+    const px = nice * S.scale;
+    ctx.strokeStyle = 'rgba(138,148,166,0.7)'; ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(W - 30 - px, H - 22); ctx.lineTo(W - 30, H - 22);
+    ctx.moveTo(W - 30 - px, H - 26); ctx.lineTo(W - 30 - px, H - 18);
+    ctx.moveTo(W - 30, H - 26); ctx.lineTo(W - 30, H - 18);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(138,148,166,0.9)'; ctx.font = '11px system-ui'; ctx.textAlign = 'center';
+    const lbl = nice >= 1000 ? fmtSig(nice / 1000) + ' км' : fmtSig(nice) + ' м';
+    ctx.fillText(lbl, W - 30 - px / 2, H - 30);
+    ctx.textAlign = 'left';
+  }
+
+  // ---- Мышь -----------------------------------------------------------------------
+  let mouse = null; // {mode:'pan'|'node'|'handle', ...}
+  canvas.addEventListener('mousedown', (e) => {
+    const r = canvas.getBoundingClientRect();
+    const sx = e.clientX - r.left, sy = e.clientY - r.top;
+    const w = s2w(sx, sy);
+    // кнопки у узла: принять / убрать
+    const n = S.node;
+    if (n && !nodeLocked()) {
+      const p = w2s(n.state.x, n.state.y);
+      if (Math.hypot(sx - nodeButtonPos(p, 'ok').x, sy - nodeButtonPos(p, 'ok').y) < 12) {
+        commitNode();
+        updatePanels();
+        return;
+      }
+      if (Math.hypot(sx - nodeButtonPos(p, 'cancel').x, sy - nodeButtonPos(p, 'cancel').y) < 12) {
+        removeNode();
+        updatePanels();
+        return;
+      }
+      // ручки (только положительный ход)
+      for (const h of handleDefs(n)) {
+        const hp = handlePos(p, h);
+        if (Math.hypot(sx - hp.x, sy - hp.y) < 12) {
+          mouse = { mode: 'handle', h, startAlong: n.dvAlong, startPerp: n.dvPerp, sx, sy };
+          return;
+        }
+      }
+      if (Math.hypot(sx - p.x, sy - p.y) < 14) {
+        mouse = { mode: 'node' };
+        moveNodeTo(w.x, w.y);
+        return;
+      }
+    }
+    mouse = { mode: 'pan', sx, sy, camX: S.camX, camY: S.camY, moved: 0, downX: sx, downY: sy, world: w, armed: S.armed };
+  });
+  canvas.addEventListener('mousemove', (e) => {
+    const r = canvas.getBoundingClientRect();
+    const sx = e.clientX - r.left, sy = e.clientY - r.top;
+    if (!mouse) {
+      // наведение: ручки, кнопки и призрак узла на линии прогноза
+      let over = false;
+      hoverHandle = null;
+      hoverPos = null;
+      const n = S.node;
+      if (n && !nodeLocked()) {
+        const p = w2s(n.state.x, n.state.y);
+        if (Math.hypot(sx - p.x, sy - p.y) < 14) over = true;
+        for (const h of handleDefs(n)) {
+          const hp = handlePos(p, h);
+          if (Math.hypot(sx - hp.x, sy - hp.y) < 12) { over = true; hoverHandle = h.key; }
+        }
+        for (const which of ['ok', 'cancel']) {
+          const c = nodeButtonPos(p, which);
+          if (Math.hypot(sx - c.x, sy - c.y) < 12) over = true;
+        }
+      } else if (!n) {
+        // призрак: ближайшая точка линии прогноза
+        const path = orbitPath(S.els);
+        const stNow = shipState(S.t);
+        let bestD = Infinity, best = null;
+        const probe = s2w(sx, sy);
+        for (const pt of path.pts) {
+          const d = (pt.x - probe.x) * (pt.x - probe.x) + (pt.y - probe.y) * (pt.y - probe.y);
+          if (d < bestD) { bestD = d; best = pt; }
+        }
+        if (best && Math.sqrt(bestD) * S.scale * canvas.clientWidth < 1e9) {
+          const q = w2s(best.x, best.y);
+          if (Math.hypot(sx - q.x, sy - q.y) < 14) {
+            const tof = KB.forwardSec(S.els, stNow.nuf, best.nuf);
+            const hz = horizonSec();
+            hoverPos = { x: best.x, y: best.y, tof: Math.max(60, Math.min(tof, hz)), over: tof > hz };
+            over = true;
+          }
+        }
+      }
+      canvas.style.cursor = over ? 'pointer' : 'default';
+      return;
+    }
+    if (mouse.mode === 'pan') {
+      const dx = sx - mouse.sx, dy = sy - mouse.sy;
+      mouse.moved = Math.max(mouse.moved, Math.hypot(dx, dy));
+      S.camX = mouse.camX - dx / S.scale;
+      S.camY = mouse.camY + dy / S.scale;
+      if (mouse.moved > 5) mouse.panStarted = true;
+    } else if (mouse.mode === 'handle') {
+      const n = S.node;
+      const k = (e.shiftKey ? 5 : 1) * scn().dvPerPx;
+      const dx = sx - mouse.sx, dy = sy - mouse.sy;
+      // перемещение вдоль направления ручки; ход только наружу от узла,
+      // вклад в компоненту — со знаком ручки
+      const proj = dx * mouse.h.ux + (-dy) * mouse.h.uy;
+      const own = Math.max(0, proj * k);
+      const delta = own * mouse.h.sign;
+      if (mouse.h.axis === 'along') setDV(mouse.startAlong + delta, n.dvPerp);
+      else setDV(n.dvAlong, mouse.startPerp + delta);
+      emit('handleDrag');
+    } else if (mouse.mode === 'node') {
+      const w = s2w(sx, sy);
+      moveNodeTo(w.x, w.y);
+    }
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (!mouse) return;
+    const wasPan = mouse.mode === 'pan';
+    const small = wasPan && mouse.moved < 5;
+    const world = mouse.world;
+    mouse = null;
+    if (!small || !world) return;
+    // клик без перетаскивания: постановка узла
+    if (S.armed) {
+      S.armed = false;
+      placeNodeAt(world.x, world.y);
+      if (!S.node) banner('Клик мимо линии прогноза: постановка отменена.');
+      updatePanels();
+      return;
+    }
+    if (S.settings.place !== 'click') return;
+    if (!S.node) {
+      // пробуем поставить, если клик попал близко к линии
+      if (clickNearLine(world)) placeNodeAt(world.x, world.y);
+      return;
+    }
+    // узел уже есть: клик по линии — попытка второго узла (отклоняется),
+    // клик далеко от узла с нулевой Δv — убрать узел
+    if (S.node && !S.node.committed && !(S.node.total > 0) && !clickNearNode(world) && !clickNearLine(world)) {
+      removeNode('Клик мимо узла с нулевой Δv.');
+      updatePanels();
+      return;
+    }
+    if (clickNearLine(world)) placeNodeAt(world.x, world.y);
+  });
+  function clickNearLine(world) {
+    const path = orbitPath(S.els);
+    const p = w2s(world.x, world.y);
+    let bestD = Infinity;
+    for (const pt of path.pts) {
+      const q = w2s(pt.x, pt.y);
+      const d = Math.hypot(q.x - p.x, q.y - p.y);
+      if (d < bestD) bestD = d;
+    }
+    return bestD < 14;
+  }
+  function clickNearNode(world) {
+    const n = S.node;
+    if (!n) return false;
+    const p = w2s(n.state.x, n.state.y);
+    return Math.hypot(p.x - w2s(world.x, world.y).x, p.y - w2s(world.x, world.y).y) < 60;
+  }
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const r = canvas.getBoundingClientRect();
+    const sx = e.clientX - r.left, sy = e.clientY - r.top;
+    const before = s2w(sx, sy);
+    const k = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    S.scale = Math.min(3e-2, Math.max(3e-8, S.scale * k));
+    const after = s2w(sx, sy);
+    S.camX += before.x - after.x;
+    S.camY += before.y - after.y;
+  }, { passive: false });
+  window.addEventListener('keydown', (e) => {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      // Решение разбора (Q4б): Backspace — отмена всех запланированных манёвров;
+      // в прототипе манёвр один — убираем узел (в игре — отзыв приказов узлов).
+      e.preventDefault();
+      if (S.node) {
+        removeNode();
+        banner('Backspace: узел убран (отмена всех запланированных манёвров).');
+      }
+      updatePanels();
+    }
+    if (e.key === ' ') { e.preventDefault(); togglePause(); }
+    if (e.key === ',' || e.key === '<') { slower(); }
+    if (e.key === '.' || e.key === '>') { faster(); }
+  });
+
+  // ---- Время -----------------------------------------------------------------------
+  function togglePause() {
+    S.paused = !S.paused;
+    S.untilNode = false;
+    if (!S.paused) S.stopMsg = null;
+  }
+  function slower() { S.multIdx = Math.max(0, S.multIdx - 1); S.untilNode = false; }
+  function faster() { S.multIdx = Math.min(MULT_STEPS.length - 1, S.multIdx + 1); S.untilNode = false; }
+  function setMult(m) {
+    for (let i = 0; i < MULT_STEPS.length; i++) if (Math.abs(MULT_STEPS[i] - m) < 1e-9) S.multIdx = i;
+    S.untilNode = false; S.stopMsg = null;
+  }
+  function runUntil() {
+    if (!S.node || !S.node.committed) { banner('«До узла» требует узла в плане.'); return; }
+    S.paused = false; S.untilNode = true; S.stopMsg = null;
+  }
+
+  let lastTs = null;
+  function frame(ts) {
+    if (lastTs == null) lastTs = ts;
+    let dtReal = Math.min(0.1, (ts - lastTs) / 1000);
+    lastTs = ts;
+    if (!S.paused) {
+      let dtGame;
+      if (S.untilNode) dtGame = UNTIL_CHUNK_SEC;
+      else dtGame = dtReal * mult();
+      advance(dtGame);
+    }
+    draw();
+    updatePanels();
+    requestAnimationFrame(frame);
+  }
+
+  // ---- Панели -----------------------------------------------------------------------
+  const $ = (id) => document.getElementById(id);
+  function updatePanels() {
+    // статус
+    $('st-time').textContent = fmtCal(S.t);
+    const n = S.node;
+    const pausedLbl = S.paused ? 'пауза' : (S.untilNode ? 'до узла' : fmtMult(mult()));
+    $('st-warp').textContent = pausedLbl;
+    $('st-hor').textContent = fmtDur(horizonSec());
+    if (n && n.committed && n.postEls) {
+      // Решение разбора (Q9): у узла за витком горизонт плановой линии =
+      // время до узла + один период орбиты после узла — линия продолжается
+      // за узел на длину, достаточную для оценки траектории.
+      const P = KB.periodSec(n.postEls);
+      if ((n.revs || 0) > 0 && P) $('st-plan').textContent = fmtDur(n.timeSec - S.t + P) + ' (до узла + виток)';
+      else $('st-plan').textContent = P ? fmtDur(P) : 'уход';
+    } else if (n && n.postEls && n.total > 0 && (n.revs || 0) > 0) {
+      const P = KB.periodSec(n.postEls);
+      $('st-plan').textContent = (P ? fmtDur(n.timeSec - S.t + P) : 'уход') + ' (предпросмотр)';
+    } else {
+      $('st-plan').textContent = n && n.postEls && n.total > 0
+        ? ((KB.periodSec(n.postEls) ? fmtDur(KB.periodSec(n.postEls)) : 'уход') + ' (предпросмотр)')
+        : '—';
+    }
+    $('st-node').textContent = n ? fmtDur(n.timeSec - S.t) : '—';
+    $('st-stop').textContent = S.stopMsg || '';
+    $('st-stop').className = 'v' + (S.stopMsg ? ' warn' : '');
+
+    // узел
+    const has = !!n;
+    $('nd-empty').style.display = has ? 'none' : '';
+    $('nd-body').style.display = has ? '' : 'none';
+    if (has) {
+      $('nd-time').textContent = fmtCal(n.timeSec);
+      const revs = n.revs || 0;
+      const P0 = KB.periodSec(S.els);
+      const rem = revs > 0 && P0 ? n.timeSec - S.t - revs * P0 : n.timeSec - S.t;
+      $('nd-count').textContent = 'через ' + (revs > 0 ? revs + ' ' + pluralRev(revs) + ' ' : '') + fmtDur(Math.max(0, rem));
+      $('nd-along').textContent = fmtSig(n.dvAlong) + ' м/с';
+      $('nd-perp').textContent = fmtSig(n.dvPerp) + ' м/с';
+      $('nd-total').textContent = fmtSig(n.total) + ' м/с';
+      $('nd-dir').textContent = n.total > 0
+        ? fmtSig(Math.abs(normPi(n.dirRad - Math.atan2(n.state.vy, n.state.vx))) / Math.PI * 180) + '° от движения'
+        : '—';
+      if (document.activeElement !== $('sl-along')) $('sl-along').value = String(Math.round(n.dvAlong));
+      if (document.activeElement !== $('sl-perp')) $('sl-perp').value = String(Math.round(n.dvPerp));
+      const locked = nodeLocked();
+      $('nd-state').innerHTML = !n.committed
+        ? '<span style="color:var(--warn)">предпросмотр (не в плане): правки свободны</span>'
+        : (locked
+          ? '<span style="color:var(--danger)">узел закрыт: разворот/прожиг идёт</span>'
+          : '<span style="color:var(--ok)">в плане: правки до начала разворота заменяют приказ</span>');
+      const warns = [];
+      if (n.impactWarn) warns.push('после узла орбита пересекает тело — столкновение');
+      if (n.overHorizon) warns.push('узел за горизонтом предрасчёта');
+      if (n.lateWarn) warns.push('разворот не успевает к сроку');
+      $('nd-warn').textContent = warns.join(' · ');
+      $('nd-commit').disabled = n.committed || n.total <= 0 || locked;
+      $('nd-commit').textContent = n.committed ? 'в плане' : 'в план';
+      $('nd-remove').disabled = locked;
+      ['nd-tminus', 'nd-tplus', 'nd-orbitplus', 'nd-aminus', 'nd-aplus', 'nd-pminus', 'nd-pplus',
+        'nd-circ', 'nd-esc', 'nd-zero', 'nd-panel-close'].forEach((id) => { $(id).disabled = locked; });
+    }
+
+    // прожиг
+    let mn = 'Маневр: нет';
+    if (n && n.committed) {
+      if (n.phase === 'wait') mn = 'Маневр: ожидание разворота корпуса';
+      if (n.phase === 'turn') mn = 'Маневр: автопилот разворачивает корпус';
+      if (n.phase === 'hold') mn = 'Маневр: корпус довёрнут, ожидание прожига';
+      if (n.phase === 'burn') mn = 'Маневр: прожиг, остаток ' + fmtSig(Math.max(0, n.total - (S.burn ? S.burn.done : 0))) + ' м/с';
+    } else if (S.maneuverNote && S.t < S.maneuverNoteUntil) {
+      mn = S.maneuverNote;
+    }
+    $('mn-state').textContent = mn;
+
+    // журнал
+    const logEl = $('log');
+    const html = S.log.slice(0, 40).map((e) =>
+      '<div class="e"><span class="t">' + fmtCalShort(e.t) + '</span> <span class="' + e.kind + '">' +
+      escapeHtml(e.text) + '</span></div>').join('');
+    if (logEl.innerHTML !== html) logEl.innerHTML = html;
+
+    // футер
+    $('btn-pause').textContent = S.paused ? '▶ пуск' : '⏸ пауза';
+    $('btn-mult').textContent = S.untilNode ? 'до узла' : fmtMult(mult());
+    $('btn-until').disabled = !(n && n.committed);
+    updateSettingsButtons();
+  }
+  function escapeHtml(s) {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  // ---- Кнопки панелей ------------------------------------------------------------
+  function dvStep(cur) {
+    const a = Math.abs(cur);
+    return a < 100 ? 10 : a < 1000 ? 50 : a < 10000 ? 100 : 1000;
+  }
+  function tStep() {
+    const d = S.node ? S.node.timeSec - S.t : 0;
+    return d < 3600 ? 60 : d < 86400 ? 600 : d < 30 * 86400 ? 3600 : 21600;
+  }
+  $('nd-aminus').onclick = () => S.node && setDV(S.node.dvAlong - dvStep(S.node.dvAlong), S.node.dvPerp);
+  $('nd-aplus').onclick = () => S.node && setDV(S.node.dvAlong + dvStep(S.node.dvAlong), S.node.dvPerp);
+  $('nd-pminus').onclick = () => S.node && setDV(S.node.dvAlong, S.node.dvPerp - dvStep(S.node.dvPerp));
+  $('nd-pplus').onclick = () => S.node && setDV(S.node.dvAlong, S.node.dvPerp + dvStep(S.node.dvPerp));
+  $('nd-tminus').onclick = () => S.node && setNodeTime(S.node.timeSec - tStep());
+  $('nd-tplus').onclick = () => S.node && setNodeTime(S.node.timeSec + tStep());
+  $('nd-orbitplus').onclick = () => {
+    const n = S.node; if (!n) return;
+    const P = KB.periodSec(S.els);
+    if (!P) { banner('Уходящая орбита: витка нет.'); return; }
+    n.revs = (n.revs || 0) + 1;
+    setNodeTime(n.timeSec + P, true);
+    emit('orbitPlus');
+  };
+  $('nd-circ').onclick = () => {
+    const n = S.node; if (!n) return;
+    const p = KB.presetCircular(n.state, scn().mu);
+    setDV(p.dvAlong, p.dvPerp);
+  };
+  $('nd-esc').onclick = () => {
+    const n = S.node; if (!n) return;
+    const p = KB.presetEscape(n.state, scn().mu);
+    setDV(p.dvAlong, p.dvPerp);
+  };
+  $('nd-zero').onclick = () => S.node && setDV(0, 0);
+  $('nd-commit').onclick = () => { commitNode(); updatePanels(); };
+  $('nd-remove').onclick = () => { removeNode(); updatePanels(); };
+  $('nd-panel-close').onclick = () => { removeNode(); updatePanels(); };
+  $('sl-along').oninput = (e) => S.node && setDV(+e.target.value, S.node.dvPerp);
+  $('sl-perp').oninput = (e) => S.node && setDV(S.node.dvAlong, +e.target.value);
+
+  // футер
+  $('btn-pause').onclick = () => togglePause();
+  $('btn-slower').onclick = () => slower();
+  $('btn-faster').onclick = () => faster();
+  $('btn-mult').onclick = () => setMult(1);
+  document.querySelectorAll('footer [data-mult]').forEach((b) => {
+    b.onclick = () => setMult(+b.dataset.mult);
+  });
+  $('btn-until').onclick = () => runUntil();
+
+  // сценарии: переключение сбрасывает мир, но не сюжет и не настройки
+  document.querySelectorAll('#scn-seg button').forEach((b) => {
+    b.onclick = () => resetScenario(b.dataset.scn);
+  });
+
+  // настройки-циклы
+  function cycleSetting(key, values, labels, btnId, title) {
+    $(btnId).onclick = () => {
+      const cur = S.settings[key];
+      const idx = values.indexOf(cur);
+      S.settings[key] = values[(idx + 1) % values.length];
+      if (S.node) S.node.twoOrders = S.settings.orders === 'two';
+      updateSettingsButtons();
+    };
+    $(btnId).dataset.key = key;
+    $(btnId).dataset.values = values.join('|');
+    $(btnId).dataset.labels = labels.join('|');
+    $(btnId).dataset.title = title;
+  }
+  function updateSettingsButtons() {
+    const map = [
+      ['set-place', 'place', ['клик по линии', 'кнопкой']],
+      ['set-orders', 'orders', ['attitude+burn', 'burn']],
+    ];
+    for (const [id, key, labels] of map) {
+      const el = $(id);
+      const idx = labels.indexOf(S.settings[key]);
+      const name = el.textContent.split(':')[0];
+      el.innerHTML = name + ': <b>' + labels[idx === -1 ? 0 : idx] + '</b>';
+    }
+    document.querySelectorAll('#scn-seg button').forEach((b) => {
+      b.classList.toggle('on', b.dataset.scn === scn().id);
+    });
+    const armBtn = $('set-place');
+    armBtn.style.borderColor = S.armed ? 'var(--warn)' : '';
+  }
+  cycleSetting('place', ['click', 'button'], ['клик по линии', 'кнопкой'], 'set-place', 'Как ставится узел');
+  cycleSetting('orders', ['two', 'one'], ['attitude+burn', 'burn'], 'set-orders', 'Как борткомпьютер переводит узел в приказы');
+  // постановка кнопкой: кнопка-вооружение появляется в панели узла
+  const armBtnHtml = document.createElement('button');
+  armBtnHtml.className = 'btn small';
+  armBtnHtml.id = 'nd-arm';
+  armBtnHtml.textContent = 'поставить узел';
+  armBtnHtml.style.marginRight = '6px';
+  armBtnHtml.onclick = () => { S.armed = !S.armed; banner(S.armed ? 'Кликните по линии прогноза.' : 'Постановка отменена.'); updatePanels(); };
+  $('p-node').querySelector('h3').after(armBtnHtml);
+  // перерисовка кнопки вооружения
+  setInterval(() => {
+    const b = $('nd-arm');
+    if (b) {
+      b.style.display = S.settings.place === 'button' ? '' : 'none';
+      b.textContent = S.armed ? 'отмена постановки' : 'поставить узел';
+      b.style.borderColor = S.armed ? 'var(--warn)' : '';
+    }
+  }, 200);
+
+  // ---- Сброс сценария -----------------------------------------------------------
+  function resetScenario(scnId) {
+    S.scn = SCENARIOS[scnId || S.scn.id];
+    S.t = 0; S.paused = true; S.multIdx = 3; S.untilNode = false;
+    S.stopMsg = null; S.armed = false;
+    const st = circularState(S.scn.r0, S.scn.angle0, S.scn.mu);
+    S.els = KB.elementsFromState(S.scn.mu, st.x, st.y, st.vx, st.vy, 0);
+    S.mode = 'coast'; S.burn = null; S.node = null;
+    S.maneuverNote = null;
+    S.shipAngle = Math.atan2(st.vy, st.vx);
+    S.log = [];
+    logAdd('note', 'Сценарий «' + S.scn.label + '»: сброс, время 00:00 01-01-2030.');
+    pathCache = null; postPathCache = null;
+    fitCamera();
+    updatePanels();
+  }
+
+  // ---- Сюжеты (направляемые разборы) -----------------------------------------------
+  const walk = {
+    tabId: null, idx: 0,
+    tabs: [],
+    start(tabId) {
+      this.tabId = tabId;
+      this.idx = 0;
+      resetScenario('planet'); // все сюжеты начинаются у планеты; «Ускорение» сам уходит в межпланетный
+      renderWalk();
+    },
+    advance() {
+      const tab = this.tabs.find((t) => t.id === this.tabId);
+      if (!tab) return;
+      this.idx++;
+      if (this.idx >= tab.steps.length) {
+        logAdd('note', 'Сюжет «' + tab.title + '» пройден.');
+      }
+      renderWalk();
+    },
+  };
+
+  on('placed', () => walkMaybeAdvance('placed'));
+  on('nodeDragged', () => walkMaybeAdvance('nodeDragged'));
+  on('secondAttempt', () => walkMaybeAdvance('secondAttempt'));
+  on('handleDrag', () => walkMaybeAdvance('handleDrag'));
+  on('nodeDone', () => walkMaybeAdvance('nodeDone'));
+  on('committed', () => walkMaybeAdvance('committed'));
+  on('removed', () => walkMaybeAdvance('removed'));
+  on('orbitPlus', () => walkMaybeAdvance('orbitPlus'));
+  function walkMaybeAdvance(expect) {
+    const tab = walk.tabs.find((t) => t.id === walk.tabId);
+    if (!tab) return;
+    const step = tab.steps[walk.idx];
+    if (step && step.expect === expect) walk.advance();
+  }
+
+  walk.tabs = [
+    {
+      id: 'place', title: '1 · Постановка',
+      intro: 'Как узел попадает на предрасчёт: клик по линии или отдельный режим; что с ' +
+        'вторым узлом и с точкой за горизонтом. Сценарий «около планеты», орбита круговая, ' +
+        'горизонт предрасчёта — один виток (≈1,5 ч).',
+      steps: [
+        {
+          text: 'Как узел попадает на предрасчёт: наведите курсор на голубую линию — появится ' +
+            'полупрозрачный призрак узла с временем достижения; клик ставит узел.',
+          action: { label: 'сбросить', fn: () => {} },
+        },
+        {
+          text: 'Кликните по голубой линии прогноза — узел встанет в точку клика. Серая пунктирная ' +
+            'дуга «после узла» при нулевой Δv совпадает с текущей орбитой.',
+          expect: 'placed',
+          action: { label: 'или поставить за меня', fn: () => { const st = shipState(S.t); placeNodeAt(st.x, st.y); } },
+        },
+        {
+          text: 'Подвигайте узел вдоль линии (зажать и тянуть): момент узла меняется, серая ' +
+            'орбита пересчитывается на лету. Ручку времени и «±» смотрите в панели «Узел».',
+          expect: 'nodeDragged',
+        },
+        {
+          text: 'Попробуйте поставить второй узел (клик по линии при существующем) — в первой ' +
+            'версии узел один.',
+          expect: 'secondAttempt',
+          action: { label: 'или попытаться за меня', fn: () => { const st = shipState(S.t); placeNodeAt(st.x, st.y); } },
+        },
+        {
+          text: 'Попробуйте «постановку кнопкой»: переключатель вверху, затем кнопка «поставить ' +
+            'узел» и клик по линии. Ощутите разницу со случайным кликом при панораме.',
+          action: {
+            label: 'включить режим кнопкой',
+            fn: () => {
+              if (S.node) removeNode();
+              S.settings.place = 'button'; S.armed = true;
+              banner('Режим постановки: кликните по линии прогноза.');
+              updateSettingsButtons();
+            },
+          },
+          expect: 'placed',
+        },
+        {
+          text: 'Убрать узел и вернуть постановку кликом.',
+          action: {
+            label: 'убрать узел',
+            fn: () => { removeNode(); S.settings.place = 'click'; S.armed = false; updateSettingsButtons(); },
+          },
+        },
+      ],
+    },
+    {
+      id: 'dv', title: '2 · Ручки Δv',
+      intro: 'Четыре ручки со значками направлений, как в KSP: prograde (синяя), retrograde ' +
+        '(рыжая), radial out (фиолетовая) и radial in (бирюзовая); у каждой ход только наружу ' +
+        'от узла. В панели — ползунки, шаги ±, пресеты. Апоцентр и перицентр обеих линий подписаны на карте.',
+      steps: [
+        {
+          text: 'Сброс и узел через 40 минут.',
+          action: {
+            label: 'сбросить и поставить',
+            fn: () => { const P = KB.periodSec(S.els); setMult(1); placeAtTof(0.44 * P); },
+          },
+        },
+        {
+          text: 'Потяните синюю ручку (по движению) — орбита после узла растёт, узел становится перицентром.',
+          expect: 'handleDrag',
+          action: { label: 'или +100 м/с по движению', fn: () => { setDV(100, 0); emit('handleDrag'); } },
+        },
+        {
+          text: 'Рыжая ручка (против движения): −200 м/с сожмёт орбиту — заметьте предупреждение: ' +
+            'новый перицентр уходит под поверхность.',
+          expect: 'handleDrag',
+          action: { label: '−200 м/с по движению', fn: () => { setDV(-200, 0); emit('handleDrag'); } },
+        },
+        {
+          text: 'Фиолетовая ручка (radial out, радиально наружу): +600 м/с повернёт эллипс против часовой. ' +
+            'Направление Δv отсчитывается от вектора скорости в момент узла.',
+          expect: 'handleDrag',
+          action: { label: '+600 м/с радиально', fn: () => { setDV(0, 600); emit('handleDrag'); } },
+        },
+        {
+          text: 'Пресет «круговая»: оба компонента подбираются так, что орбита после узла — круг. ' +
+            'Пресет считает по состоянию в узле, это не ползунок.',
+          action: { label: 'круговая', fn: () => { const n = S.node; const p = KB.presetCircular(n.state, scn().mu); setDV(p.dvAlong, p.dvPerp); } },
+        },
+        {
+          text: 'Пресет «уход»: разгон до местной скорости убегания — после узла гипербола, серая ' +
+            'дуга рисуется от узла до потолка. Заметьте маркеры апоцентра/перицентра: у гиперболы их нет.',
+          action: { label: 'уход', fn: () => { const n = S.node; const p = KB.presetEscape(n.state, scn().mu); setDV(p.dvAlong, p.dvPerp); } },
+        },
+        {
+          text: 'Сброс Δv — предпросмотр совпадает с текущей орбитой. Клик на карте мимо узла с ' +
+            'нулевой Δv убирает узел.',
+          action: { label: 'сброс Δv', fn: () => setDV(0, 0) },
+        },
+      ],
+    },
+    {
+      id: 'beforeafter', title: '3 · До/после',
+      intro: 'Показ «до/после» ложится на две линии игры (тикет 58): голубая баллистическая — «до», ' +
+        'серая плановая — «после». Пока узел не в плане — пунктирный предпросмотр; «в план» — сплошная плановая.',
+      steps: [
+        {
+          text: 'Сброс, узел через 40 минут, +100 м/с по движению: голубая — без узла, серая пунктирная — после узла.',
+          action: {
+            label: 'сбросить и поставить',
+            fn: () => { const P = KB.periodSec(S.els); placeAtTof(0.44 * P); setDV(100, 0); },
+          },
+        },
+        {
+          text: '«В план»: пунктир становится сплошной плановой линией. Журнал — только физика: ' +
+            'поданные приказы в нём не пишутся, появятся события исполнения.',
+          action: { label: 'в план', fn: () => commitNode() },
+        },
+        {
+          text: 'Правка до начала разворота: подвигайте ползунок — приказы заменяются (последняя подача побеждает).',
+          expect: 'handleDrag',
+          action: { label: 'или +50 м/с', fn: () => { setDV(S.node ? S.node.dvAlong + 50 : 150, 0); emit('handleDrag'); } },
+        },
+        {
+          text: '«Убрать узел» до разворота отзывает приказ — серая линия исчезает. Решение разбора: ' +
+            'в игре добавляется минимальный приказ отмены манёвра; Backspace — отмена всех запланированных манёвров.',
+          action: { label: 'убрать узел', fn: () => removeNode() },
+        },
+        {
+          text: 'Снова: узел +100 м/с и «в план» — остаёмся готовыми к сюжету «Исполнение».',
+          action: {
+            label: 'поставить и в план',
+            fn: () => { const P = KB.periodSec(S.els); placeAtTof(0.44 * P); setDV(100, 0); commitNode(); },
+          },
+        },
+      ],
+    },
+    {
+      id: 'exec', title: '4 · Исполнение',
+      intro: 'Узел исполняется существующими приказами без новой физики: attitude (доворот к моменту ' +
+        'разворота) и burn (прожиг с отсечкой по Δv). Мок-корвет: гиродин ~7,8·10⁻⁵ рад/с², марш ~1,5 м/с². ' +
+        'Разворот на 90° ≈ 5 минут, прожиг 600 м/с ≈ 7 минут — ускоряйте ×10.',
+      steps: [
+        {
+          text: 'Сброс, узел через 25 минут, +600 м/с радиально (нос развернётся на 90°), «в план».',
+          action: {
+            label: 'сбросить, поставить, в план',
+            fn: () => { placeAtTof(25 * 60); setDV(0, 600); commitNode(); },
+          },
+        },
+        {
+          text: '«До узла»: время проматывается, а у начала разворота темп САМ падает к ×1 ' +
+            '(баннер на карте) — пауз нет.',
+          action: { label: 'до узла', fn: () => runUntil() },
+        },
+        {
+          text: 'Пустите ×1 (или поднимите ×10 — при событиях узла темп снова сбросится): панель ' +
+            '«Прожиг» ведёт фазы — ожидание → разворот (нос доворачивается к вектору Δv) → удержание. ' +
+            'На начале прожига темп сбросится к ×1 ещё раз: узел проводится без остановок.',
+          action: { label: '×1 пуск', fn: () => { setMult(1); S.paused = false; } },
+        },
+        {
+          text: 'Дождитесь конца (кнопка ×10³ в футере ускорит). После отсечки: узел исчез, голубая ' +
+            'линия стала новой орбитой, журнал — «Узел исполнен» и «Прожиг окончен: задано …, получено …, остаток 0 м/с». ' +
+            'Что из этого увидит игрок в реализации — вопрос разбора.',
+          expect: 'nodeDone',
+        },
+      ],
+    },
+    {
+      id: 'warp', title: '5 · Ускорение и горизонт',
+      intro: 'Узлы на ускорении: правки на ходу, предельный горизонт (один виток) и «+1 виток» за ним — ' +
+        'плановая линия дотягивается до узла (расчётный горизонт расширяется на время до узла). ' +
+        'У событий узла темп сам падает к ×1. И межпланетный масштаб: виток 385 суток, ×10⁷.',
+      steps: [
+        {
+          text: 'Сброс, узел +100 м/с, «в план», темп ×10⁵: якорь скользит по орбите. Подвигайте ' +
+            'ручки на ходу — правки разрешены, приказы заменяются.',
+          action: {
+            label: 'сбросить, ×10⁵',
+            fn: () => { const P = KB.periodSec(S.els); placeAtTof(0.5 * P); setDV(100, 0); commitNode(); setMult(100000); S.paused = false; },
+          },
+          expect: 'handleDrag',
+        },
+        {
+          text: '«+1 виток»: узел уходит за обычный горизонт (один виток), но плановая линия ' +
+            'дотягивается до него — расчёт ведётся дальше горизонта отрисовки. Решение разбора: ' +
+            'узлы за витком разрешены, это планирование перелётов (следующий тикет — точки сближения).',
+          action: { label: '+1 виток', fn: () => { const n = S.node; const P = KB.periodSec(S.els); if (!P) { banner('Уходящая орбита: витка нет.'); return; } n.revs = (n.revs || 0) + 1; setNodeTime(n.timeSec + P, true); } },
+        },
+        {
+          text: 'Межпланетный сценарий: узел +2 900 м/с по движению (апоцентр за орбитой Марса), «в план». ' +
+            'Заметьте горизонт — 385 суток, один виток.',
+          action: {
+            label: 'межпланетный + узел',
+            fn: () => {
+              resetScenario('inter');
+              placeAtTof(20 * 86400);
+              setDV(2900, 0);
+              commitNode();
+            },
+          },
+        },
+        {
+          text: '«До узла»: время перематывает 20 суток и у разворота темп сам падает к ×1 — ' +
+            'без пауз. У прожига по движению разворот почти нулевой, сброс придёт близко к прожигу.',
+          action: {
+            label: 'до узла',
+            fn: () => {
+              ensureInterNode();
+              runUntil();
+            },
+          },
+        },
+        {
+          text: 'Поднимите темп обратно (×10⁵) — на старте прожига он снова сбросится к ×1, ' +
+            'затем поднимите ещё раз: узел дойдёт до конца без остановок.',
+          action: { label: '×10⁵ пуск', fn: () => { setMult(100000); S.paused = false; } },
+          expect: 'nodeDone',
+        },
+      ],
+    },
+  ];
+
+  function placeAtTof(tof) {
+    if (S.node) removeNode();
+    const st = shipState(S.t);
+    // точка на орбите вперёд по движению
+    const P = KB.periodSec(S.els);
+    const target = P ? Math.min(tof, P - 60) : Math.min(tof, horizonSec() - 60);
+    const nufNow = st.nuf;
+    const path = orbitPath(S.els);
+    let best = path.pts[0], bestD = Infinity;
+    for (const p of path.pts) {
+      let tf = KB.forwardSec(S.els, nufNow, p.nuf);
+      if (S.els.kind === 'ellipse') tf = Math.min(tf, P);
+      const d = Math.abs(tf - target);
+      if (d < bestD) { bestD = d; best = p; }
+    }
+    S.node = {
+      timeSec: S.t + Math.max(60, KB.forwardSec(S.els, nufNow, best.nuf)),
+      dvAlong: 0, dvPerp: 0, committed: false, phase: 'edit',
+      twoOrders: S.settings.orders === 'two', revs: 0,
+    };
+    recomputeNode();
+    emit('placed');
+  }
+
+  /// Подстраховка сюжета «Ускорение»: межпланетный узел +2 900 м/с через 20 суток, в плане.
+  function ensureInterNode() {
+    if (scn().id !== 'inter') resetScenario('inter');
+    if (!S.node || !S.node.committed) {
+      placeAtTof(20 * 86400);
+      setDV(2900, 0);
+      commitNode();
+    }
+  }
+
+  function renderWalk() {
+    const tabsEl = $('wt-tabs');
+    tabsEl.innerHTML = '';
+    for (const t of walk.tabs) {
+      const b = document.createElement('button');
+      b.textContent = t.title;
+      b.className = t.id === walk.tabId ? 'on' : '';
+      b.onclick = () => walk.start(t.id);
+      tabsEl.appendChild(b);
+    }
+    const tab = walk.tabs.find((t) => t.id === walk.tabId);
+    if (!tab) { $('wt-intro').textContent = ''; $('wt-steps').innerHTML = ''; return; }
+    $('wt-intro').textContent = tab.intro;
+    const stepsEl = $('wt-steps');
+    stepsEl.innerHTML = '';
+    tab.steps.forEach((s, i) => {
+      const div = document.createElement('div');
+      div.className = 'wt-step' + (i < walk.idx ? ' done' : i === walk.idx ? ' active' : '');
+      const num = document.createElement('div');
+      num.className = 'num';
+      num.textContent = (i < walk.idx ? '✓ ' : '') + 'Шаг ' + (i + 1) + ' из ' + tab.steps.length;
+      div.appendChild(num);
+      const txt = document.createElement('div');
+      txt.className = 'txt';
+      txt.innerHTML = escapeHtml(s.text) + (s.expect && i === walk.idx ? ' <span class="wait">— ждём вас на карте</span>' : '');
+      div.appendChild(txt);
+      if (i === walk.idx) {
+        if (s.action) {
+          const b = document.createElement('button');
+          b.textContent = s.action.label;
+          b.onclick = () => { s.action.fn(); if (!s.expect) walk.advance(); updatePanels(); };
+          div.appendChild(b);
+        }
+        if (s.expect) {
+          const skip = document.createElement('button');
+          skip.className = 'skip';
+          skip.textContent = 'дальше →';
+          skip.onclick = () => walk.advance();
+          div.appendChild(skip);
+        }
+      }
+      stepsEl.appendChild(div);
+    });
+  }
+
+  $('wt-collapse').onclick = () => {
+    const w = $('walkthrough');
+    w.classList.toggle('collapsed');
+    $('wt-body').style.display = w.classList.contains('collapsed') ? 'none' : '';
+  };
+
+  // ---- Старт ------------------------------------------------------------------------
+  resize();
+  resetScenario('planet');
+  walk.start('place');
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
