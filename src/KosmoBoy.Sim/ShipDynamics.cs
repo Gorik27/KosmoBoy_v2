@@ -462,39 +462,137 @@ internal static class ShipDynamics
             // (|error + ω·h/2| ≤ дзоны) и скорость погасится за подшаг (|ω| ≤ α·h), тормозим
             // ровно до ω = 0: на границе зоны останавливаемся без предельного цикла.
             var stopErrorRad = errorRad + (angularVelocity * chunkSec * 0.5);
-            if (Math.Abs(stopErrorRad) <= AttitudeDeadZoneRad
-                && Math.Abs(angularVelocity) <= alphaMaxRadPerS2 * chunkSec)
+            var landsInDeadZone = Math.Abs(stopErrorRad) <= AttitudeDeadZoneRad
+                && Math.Abs(angularVelocity) <= alphaMaxRadPerS2 * chunkSec;
+            if (landsInDeadZone)
             {
                 torqueNm = -inertiaKgM2 * angularVelocity / chunkSec;
             }
 
-            var torqueDurationSec = chunkSec;
-
-            if (torqueNm != 0)
+            // Применить участок момента длительностью durationSec с расходом RCS (гиродин
+            // бесплатен). Вернуть false — топливо кончилось посреди участка: хвост чанка
+            // доезжается выбегом, разворот не завершён.
+            bool ApplyTorqueSegment(double startOffsetSec, double durationSec, double segmentTorqueNm)
             {
-                // Расход только с RCS-части суммы: гиродин топлива не тратит (тикет 69).
-                var rcsShareNm = Math.Sign(torqueNm) * Math.Min(Math.Abs(torqueNm), rcsAvailableNm);
-                var requestedKg = model.RcsMassFlowKgPerSec(rcsShareNm) * chunkSec;
+                var rcsShareNm = Math.Sign(segmentTorqueNm) * Math.Min(Math.Abs(segmentTorqueNm), rcsAvailableNm);
+                var requestedKg = model.RcsMassFlowKgPerSec(rcsShareNm) * durationSec;
                 var consumedKg = model.ConsumeRcsPropellant(current, requestedKg, tanks);
+                var appliedSec = durationSec;
                 if (requestedKg > 0 && consumedKg < requestedKg)
                 {
-                    torqueDurationSec = chunkSec * (consumedKg / requestedKg);
+                    appliedSec = durationSec * (consumedKg / requestedKg);
                 }
 
-                var alpha = torqueNm / inertiaKgM2;
-                angle += (angularVelocity * torqueDurationSec)
-                         + (0.5 * alpha * torqueDurationSec * torqueDurationSec);
-                angularVelocity += alpha * torqueDurationSec;
+                var alpha = segmentTorqueNm / inertiaKgM2;
+                angle += (angularVelocity * appliedSec)
+                         + (0.5 * alpha * appliedSec * appliedSec);
+                angularVelocity += alpha * appliedSec;
 
-                if (torqueDurationSec < chunkSec)
+                if (appliedSec < durationSec)
                 {
-                    angle += angularVelocity * (chunkSec - torqueDurationSec);
-                    return (angle, angularVelocity, Completed: false, Exhausted: true, startTimeSec + elapsedSec + chunkSec);
+                    angle += angularVelocity * (chunkSec - startOffsetSec - appliedSec);
+                    return false;
+                }
+
+                return true;
+            }
+
+            // Точное прибытие (тикет 79): реле с квантом пересекает кривую торможения
+            // |e| = ω²/2α внутри чанка, прожимает полный чанк с перелётом и ходит дискретным
+            // предельным циклом вокруг цели, не попадая в мёртвые зоны (диагноз — тикет 78).
+            // Чанк режется моментом начала торможения и моментом остановки в цели (ω/α),
+            // хвост чанка доезжается выбегом: торможение от кривой сохраняет равенство
+            // |e| = ω²/2α и сажает корпус ровно в цель за конечное число чанков. План
+            // строится из фактического состояния, поэтому прогон и прогноз сходятся одинаково.
+            var exhaustedNow = false;
+            var chunkIntegrated = false;
+
+            if (!landsInDeadZone && torqueNm != 0)
+            {
+                var stoppingAngleRad = (angularVelocity * angularVelocity) / (2 * alphaMaxRadPerS2);
+
+                if (Math.Abs(errorRad) > stoppingAngleRad)
+                {
+                    // Реле ещё разгоняет к цели: если кривая торможения достигается внутри
+                    // чанка, разгон обрывается на ней, дальше — торможение до нулевой скорости.
+                    var approachSide = errorRad > 0 ? 1.0 : -1.0;
+                    var velocityToTargetRadPerSec = approachSide * angularVelocity;
+                    var velocityAtBrakeRadPerSec = Math.Sqrt(
+                        velocityToTargetRadPerSec * velocityToTargetRadPerSec / 2
+                        + alphaMaxRadPerS2 * Math.Abs(errorRad));
+                    var brakeStartSec =
+                        (velocityAtBrakeRadPerSec - velocityToTargetRadPerSec) / alphaMaxRadPerS2;
+                    if (brakeStartSec >= 0 && brakeStartSec <= chunkSec)
+                    {
+                        exhaustedNow = !ApplyTorqueSegment(0, brakeStartSec, approachSide * availableNm);
+                        if (!exhaustedNow)
+                        {
+                            var restSec = chunkSec - brakeStartSec;
+                            var stopSec = Math.Abs(angularVelocity) / alphaMaxRadPerS2;
+                            exhaustedNow = !ApplyTorqueSegment(
+                                brakeStartSec, Math.Min(stopSec, restSec), -approachSide * availableNm);
+                            if (!exhaustedNow)
+                            {
+                                angle += angularVelocity * (restSec - Math.Min(stopSec, restSec));
+                            }
+                        }
+
+                        chunkIntegrated = true;
+                    }
+                }
+                else if (angularVelocity != 0)
+                {
+                    // Реле тормозит: если скорость гасится внутри чанка — резать чанк по
+                    // моменту остановки, хвост — выбегом (посадка ровно в ω = 0).
+                    var stopSec = Math.Abs(angularVelocity) / alphaMaxRadPerS2;
+                    if (stopSec <= chunkSec)
+                    {
+                        exhaustedNow = !ApplyTorqueSegment(0, stopSec, torqueNm);
+                        if (!exhaustedNow)
+                        {
+                            angle += angularVelocity * (chunkSec - stopSec);
+                        }
+
+                        chunkIntegrated = true;
+                    }
                 }
             }
-            else
+
+            if (exhaustedNow)
             {
-                angle += angularVelocity * chunkSec;
+                return (angle, angularVelocity, Completed: false, Exhausted: true, startTimeSec + elapsedSec + chunkSec);
+            }
+
+            if (!chunkIntegrated)
+            {
+                var torqueDurationSec = chunkSec;
+
+                if (torqueNm != 0)
+                {
+                    // Расход только с RCS-части суммы: гиродин топлива не тратит (тикет 69).
+                    var rcsShareNm = Math.Sign(torqueNm) * Math.Min(Math.Abs(torqueNm), rcsAvailableNm);
+                    var requestedKg = model.RcsMassFlowKgPerSec(rcsShareNm) * chunkSec;
+                    var consumedKg = model.ConsumeRcsPropellant(current, requestedKg, tanks);
+                    if (requestedKg > 0 && consumedKg < requestedKg)
+                    {
+                        torqueDurationSec = chunkSec * (consumedKg / requestedKg);
+                    }
+
+                    var alpha = torqueNm / inertiaKgM2;
+                    angle += (angularVelocity * torqueDurationSec)
+                             + (0.5 * alpha * torqueDurationSec * torqueDurationSec);
+                    angularVelocity += alpha * torqueDurationSec;
+
+                    if (torqueDurationSec < chunkSec)
+                    {
+                        angle += angularVelocity * (chunkSec - torqueDurationSec);
+                        return (angle, angularVelocity, Completed: false, Exhausted: true, startTimeSec + elapsedSec + chunkSec);
+                    }
+                }
+                else
+                {
+                    angle += angularVelocity * chunkSec;
+                }
             }
 
             elapsedSec += chunkSec;

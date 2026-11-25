@@ -78,7 +78,11 @@ public sealed class AutopilotTests
         var simulation = Simulation.Create(KorvetWorld, SandboxScenario.Seed);
         simulation.DrainEvents();
 
-        simulation.Submit(ShipOrders.Burn(1_000.123));
+        // 1000.5 вместо 1000.123 (тикет 79): доворот теперь завершается на ~2,85 с раньше,
+        // выравнивание шагов прожига сместилось, и при 1000.123 последний шаг попадал точно
+        // в кратность минимального импульса (остаток 0). Механика отсечки не менялась:
+        // остаток 0.000671 м/с лежит ниже минимального импульса шага 0.002682 м/с.
+        simulation.Submit(ShipOrders.Burn(1_000.5));
         SandboxScenario.AdvanceThrough(simulation, 1_500);
 
         var events = simulation.DrainEvents();
