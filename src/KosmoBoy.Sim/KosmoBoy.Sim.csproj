@@ -8,4 +8,10 @@
     <InternalsVisibleTo Include="KosmoBoy.Sim.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Хост скриптов (тикет 31): интерпретатор подключается через pythonnet; без него
+         подсистема скриптов отключается с сообщением, остальное ядро не зависит от пакета. -->
+    <PackageReference Include="pythonnet" />
+  </ItemGroup>
+
 </Project>

@@ -1,11 +1,14 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 using System.Text.Json.Nodes;
 using KosmoBoy.Content;
 using KosmoBoy.Diagnostics;
 using KosmoBoy.Sim;
+using KosmoBoy.Scripts;
 
 namespace KosmoBoy.Cli;
+
 
 /// <summary>
 /// Разбор аргументов, прогон сценария через фасад и печать отчёта.
@@ -29,6 +32,7 @@ public static class CliRunner
                                      [--jettison-at <секунды>] [--tank-order <i,j,...>]
                                      [--radar <active|silent>]
                                      [--ecm <noise|deceive|off>] [--decoys]
+                                     [--script <файл.py>] [--python <python3xx.dll>]
                                      [--nologs]
 
           <сценарий.json>  файл сценария (формат 2)
@@ -54,6 +58,12 @@ public static class CliRunner
           --ecm            помеха первого корабля: noise (шумовая, глушит и свой приём),
                            deceive (поддельные отметки) или off (выключить)
           --decoys         отстрелить тепловую ловушку из отстрельщика первого корабля
+          --script         программа борткомпьютера первого корабля (тикет 31): модуль
+                           Python с хуками on_start и on_event; файл читает консоль,
+                           журнал программ — отдельные файлы script-*.log в каталоге логов
+          --python         путь к DLL интерпретатора (например python311.dll); без ключа
+                           берётся из переменной KOSMOBOY_PYTHON_DLL, затем ищется среди
+                           установленных интерпретаторов
           --nologs         отключить диагностический лог (по умолчанию пишется в
                            %LocalAppData%\KosmoBoy\logs)
           --help           показать эту справку
@@ -93,6 +103,8 @@ public static class CliRunner
         string? radarMode = null;
         string? ecmMode = null;
         var launchDecoy = false;
+        string? scriptPath = null;
+        string? pythonDllPath = null;
         var logsEnabled = true;
 
         for (var index = 1; index < args.Count; index++)
@@ -261,6 +273,35 @@ public static class CliRunner
                     launchDecoy = true;
                     break;
 
+                case "--script":
+                    if (index + 1 >= args.Count || string.IsNullOrWhiteSpace(args[++index]))
+                    {
+                        error.WriteLine("После --script ожидается путь к файлу программы (модуль Python).");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    if (scriptPath is not null)
+                    {
+                        error.WriteLine("Ключ --script задаётся один раз: одна программа на первый корабль сценария.");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    scriptPath = args[index];
+                    break;
+
+                case "--python":
+                    if (index + 1 >= args.Count || string.IsNullOrWhiteSpace(args[++index]))
+                    {
+                        error.WriteLine("После --python ожидается путь к DLL интерпретатора (например python311.dll).");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    pythonDllPath = args[index];
+                    break;
+
                 case "--nologs":
                     logsEnabled = false;
                     break;
@@ -351,6 +392,12 @@ public static class CliRunner
             error.WriteLine(
                 "В сценарии нет ни одного корабля: приказы --burn, --jettison, --tank-order, --radar, " +
                 "--ecm и --decoys некуда отдать.");
+            return ExitUsage;
+        }
+
+        if (scriptPath is not null && commandedSide is null)
+        {
+            error.WriteLine("В сценарии нет ни одного корабля: программе скриптов некуда загрузиться.");
             return ExitUsage;
         }
 
@@ -487,6 +534,73 @@ public static class CliRunner
             }
         }
 
+        // Программа борткомпьютера (тикет 31): файл читает консоль, ядро получает текст.
+        // Загрузка после проверки явных приказов: отклонение приказа из on_start — не ошибка
+        // запуска, а запись в журнале скриптов.
+        if (scriptPath is not null)
+        {
+            var located = PythonLocator.Locate(pythonDllPath);
+            if (!located.Ok)
+            {
+                error.WriteLine(located.Error);
+                return ExitUsage;
+            }
+            if (located.DllPath is { } dllPath)
+            {
+                // pythonnet ищет зависимостей интерпретатора по PATH процесса: каталог DLL
+                // ставится в начало PATH до инициализации движка (тикет 09, разведка).
+                PythonLocator.EnsureInterpreterDirectoryOnPath(dllPath);
+            }
+
+            if (!ScriptRuntime.Initialize(located.DllPath))
+            {
+                error.WriteLine(ScriptRuntime.UnavailableReason);
+                return ExitUsage;
+            }
+            string scriptCode;
+            try
+            {
+                scriptCode = File.ReadAllText(scriptPath);
+            }
+            catch (Exception exception) when (
+                exception is FileNotFoundException
+                    or DirectoryNotFoundException
+                    or IOException
+                    or UnauthorizedAccessException
+                    or NotSupportedException
+                    or System.Security.SecurityException)
+            {
+                error.WriteLine($"Не удалось прочитать программу «{scriptPath}»: {exception.Message}");
+                return ExitUsage;
+            }
+
+            var programName = Path.GetFileNameWithoutExtension(scriptPath);
+            var attachment = simulation.AttachScript(
+                new SideId(commandedSide!.Id),
+                new ScriptSource
+                {
+                    Name = programName,
+                    FileName = Path.GetFileName(scriptPath),
+                    Code = scriptCode,
+                });
+            foreach (var warning in attachment.Warnings)
+            {
+                error.WriteLine($"Предупреждение скрипта: {warning}");
+            }
+
+            if (attachment.Error is { } scriptError)
+            {
+                error.WriteLine($"Программа скриптов не загружена: {scriptError}");
+                return ExitUsage;
+            }
+
+            // Ошибка в on_start видна сразу: программа остановлена при запуске, прогон идёт без неё.
+            foreach (var info in simulation.ScriptPrograms.Where(info => info.Stopped))
+            {
+                error.WriteLine($"Программа скриптов остановлена при запуске: {info.Name} (подробности в журнале скриптов).");
+            }
+        }
+
         foreach (var checkpoint in checkpoints)
         {
             AdvanceToEnd(simulation, checkpoint);
@@ -521,6 +635,12 @@ public static class CliRunner
         if (prediction is not null)
         {
             output.Write(ReportText.FormatPrediction(prediction));
+        }
+
+        // Отдельные логи скриптов (тикет 31): по файлу на программу в каталоге логов.
+        foreach (var scriptLogPath in ScriptLogWriter.Write(simulation.DrainScriptLog(), DiagnosticsLog.DefaultDirectory()))
+        {
+            output.WriteLine($"Журнал скриптов: {scriptLogPath}");
         }
 
         output.Write(ReportText.Format(simulation.Report()));

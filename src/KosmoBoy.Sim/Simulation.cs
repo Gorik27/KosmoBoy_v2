@@ -260,6 +260,54 @@ public sealed class Simulation
 
     public double GameTimeSec => _gameTimeSec;
 
+    // Хост программ борткомпьютера (тикет 31). Ленивый: мир без программ не платит за скрипты
+    // и не требует установленного интерпретатора. Сам хост в снимке мира не хранится —
+    // программы перезагружает клиент, состояние мира меняется только приказами.
+    private ScriptHost? _scriptHost;
+
+    /// <summary>
+    /// Загрузить программу борткомпьютера (тикет 31): модуль Python с хуками on_start и on_event.
+    /// Вызывать на границе шага (мир фиксируется к текущему моменту); после загрузки вызывается
+    /// on_start. Программы равноправны с другими клиентами: мир читают только через Observe,
+    /// меняют только через Submit. Требует инициализированного <see cref="ScriptRuntime"/>.
+    /// </summary>
+    public ScriptAttachment AttachScript(SideId side, ScriptSource source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+
+        EnsureAtBoundary();
+        if (!ScriptRuntime.Available)
+        {
+            // Без интерпретатора подсистема скриптов отключается с сообщением,
+            // остальная игра работает (тикет 31, T16).
+            return new ScriptAttachment
+            {
+                Error = ScriptRuntime.UnavailableReason
+                        ?? "Подсистема скриптов отключена: интерпретатор не инициализирован.",
+            };
+        }
+
+        _scriptHost ??= new ScriptHost(this, _config);
+        return _scriptHost.Attach(side, source);
+    }
+
+    /// <summary>Хост программ для тестов и отладочных клиентов; null — программ нет.</summary>
+    internal ScriptHost? ScriptHostInstance => _scriptHost;
+
+    /// <summary>Программы борткомпьютеров этого мира и их состояние.</summary>
+    public IReadOnlyList<ScriptProgramInfo> ScriptPrograms =>
+        _scriptHost?.Programs ?? [];
+
+    /// <summary>Журнал программ, накопившийся после прошлого вызова; сам журнал не стирается.</summary>
+    public IReadOnlyList<ScriptLogEntry> DrainScriptLog() =>
+        _scriptHost?.DrainLog() ?? [];
+
+    /// <summary>
+    /// Вызвать хуки программ на границе шага: события мира с прошлой границы превращаются
+    /// в вызовы on_event, ответы (приказы) применяются на этой же границе.
+    /// </summary>
+    private void RunScriptHooks() => _scriptHost?.DeliverEvents(_timeline);
+
     /// <summary>
     /// Проиграть мир до указанного игрового времени. Шаг выбирает движок, клиент задаёт цель.
     /// Досрочный возврат означает остановку: пришло время приказа, кончился ресурс или окончился бой.
@@ -1394,6 +1442,9 @@ public sealed class Simulation
     private AdvanceStop? AdvanceToTarget(double goalSec)
     {
         SyncDisplayToBoundary();
+        // Программы борткомпьютеров (тикет 31): события с прошлой границы — на вход в хуки,
+        // их приказы применяются на текущей границе, до первого шага этого вызова.
+        RunScriptHooks();
         var advanced = false;
         var stateChanged = false;
         StallCommitCount = 0;
@@ -1479,6 +1530,10 @@ public sealed class Simulation
                     OnStateChanged();
                     return AdvanceStop.Detection;
                 }
+
+                // Граница шага — граница хуков программ (тикет 31): программы не дробят шаг,
+                // они отвечают на события и подают приказы между шагами мира.
+                RunScriptHooks();
 
                 if (_stepBoundaryTimeSec >= stopSec - TimeEpsilon)
                 {

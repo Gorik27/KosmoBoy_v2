@@ -124,6 +124,12 @@ dotnet run --project src/KosmoBoy.Cli -- content/scenarios/detection-approach.js
 
 `--burn <м/с>` отдаёт первому кораблю сценария приказ на прожиг заданной Δv. `--burn-at <секунды>` задаёт абсолютное время начала, без него приказ применяется на ближайшей границе шага. Направление — `--burn-preset prograde|retrograde` (по умолчанию prograde, относительно доминирующего тела) или `--burn-direction <рад>` (инерциальный угол). `--jettison <индекс>` сбрасывает бак, можно повторять; `--jettison-at` задаёт время. `--tank-order 1,0,2` меняет порядок расхода баков. `--radar active|silent` включает и выключает радар, `--ecm noise|deceive|off` ставит помеху, `--decoys` отстреливает тепловую ловушку. Время приказа не может быть позже конца прогона.
 
+`--script <файл.py>` (тикет 31) загружает программу Python в борткомпьютер первого корабля: хуки `on_start` и `on_event` вызываются на границах шага, `ctx.orders` отдаёт приказы (burn, attitude, sensors, ecm, decoys, jettison, tank_order), `ctx.state` — единственное сохраняемое состояние. Бюджет инструкций — 1 000 000 на вызов хука. Записи `ctx.log` и сообщения хоста пишутся в отдельные файлы `script-<имя>.log` в каталоге диагностических логов; пути печатаются в конце прогона. Без интерпретатора подсистема отключается с сообщением, остальная игра работает: путь к DLL задаётся ключом `--python` или переменной `KOSMOBOY_PYTHON_DLL`, иначе консоль ищет установленный CPython по PATH и стандартным корням (Anaconda, Miniconda, python.org). Пример:
+
+```powershell
+dotnet run --project src/KosmoBoy.Cli -- content/scenarios/ship-korvet.json --until 400 --script path/to/probe.py
+```
+
 Опубликованная консоль ищет сценарии в папке `scenarios/` рядом с исполняемым файлом, карты — в `systems/`, корабли — в `ships/`, модули — в `modules/`:
 
 ```powershell

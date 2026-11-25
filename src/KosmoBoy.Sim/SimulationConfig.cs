@@ -153,6 +153,13 @@ public sealed record SimulationConfig
     public double WarpCeilingContact { get; init; } = 1e3;
 
     /// <summary>
+    /// Бюджет инструкций на один вызов хука программы скриптов (тикет 31): порядок 10⁶ по спеке.
+    /// Счёт детерминированный — через <c>sys.monitoring</c> (Python 3.12+) либо трассировку
+    /// опкодов и C-вызовов (3.11); C-вызов стоит фиксированные 1000 инструкций.
+    /// </summary>
+    public long ScriptHookBudgetInstructions { get; init; } = 1_000_000;
+
+    /// <summary>
     /// Потолок ускорения времени в перелёте, когда контакта нет. Числа потолков — игровое
     /// ограничение, а не физическое; по спеке перелёт даёт ×10⁵, для перелётов настраивается
     /// до ×10⁷ (тикет 70).
@@ -361,6 +368,14 @@ public sealed record SimulationConfig
                 nameof(WarpCeilingContact),
                 WarpCeilingContact,
                 "Потолок ускорения при контакте (WarpCeilingContact) должен быть конечным числом не меньше 1.");
+        }
+
+        if (ScriptHookBudgetInstructions <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(ScriptHookBudgetInstructions),
+                ScriptHookBudgetInstructions,
+                "Бюджет инструкций хука (ScriptHookBudgetInstructions) должен быть положительным целым числом.");
         }
     }
 }
