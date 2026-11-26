@@ -73,6 +73,13 @@ internal static class ScreenshotMode
             return 2;
         }
 
+        // Узел манёвра на кадре (тикет 90): до HeadlessAdvanceTo — как игрок до прогона времени.
+        if (options.Node is { } node && !view.TrySetupHeadlessNode(node, out var nodeError))
+        {
+            Console.Error.WriteLine($"screenshot: {nodeError}");
+            return 2;
+        }
+
         view.HeadlessSetView(options.View, options.MetersPerPixel);
         view.HeadlessAdvanceTo(options.TimeSec);
 

@@ -10,6 +10,7 @@ internal sealed record ScreenshotOptions(
     string OutputPath,
     double TimeSec,
     JsonObject? Order,
+    JsonObject? Node,
     int Width,
     int Height,
     ViewLevel View,
@@ -19,7 +20,7 @@ internal sealed record ScreenshotOptions(
 /// <summary>
 /// Разбор командной строки headless-скриншота:
 /// <c>KosmoBoy --screenshot &lt;scenario.json&gt; --out &lt;shot.png&gt; [--time сек] [--order json]
-/// [--size WxH] [--view ship|planet|helio] [--mpp м/пкс] [--settle-prediction]</c>.
+/// [--node json] [--size WxH] [--view ship|planet|helio] [--mpp м/пкс] [--settle-prediction]</c>.
 /// </summary>
 internal static class ScreenshotArgs
 {
@@ -37,6 +38,7 @@ internal static class ScreenshotArgs
         string? output = null;
         var timeSec = 0.0;
         JsonObject? order = null;
+        JsonObject? node = null;
         var width = DefaultWidth;
         var height = DefaultHeight;
         var view = ViewLevel.Ship;
@@ -90,6 +92,19 @@ internal static class ScreenshotArgs
                     }
 
                     if (!TryParseOrder(orderValue, out order, out error))
+                    {
+                        return false;
+                    }
+
+                    break;
+
+                case "--node":
+                    if (!TryValue(args, ref index, argument, out var nodeValue, ref error))
+                    {
+                        return false;
+                    }
+
+                    if (!TryParseJson(nodeValue, "--node", out node, out error))
                     {
                         return false;
                     }
@@ -192,14 +207,14 @@ internal static class ScreenshotArgs
         }
 
         options = new ScreenshotOptions(
-            scenario, output, timeSec, order, width, height, view, metersPerPixel, settle);
+            scenario, output, timeSec, order, node, width, height, view, metersPerPixel, settle);
         return true;
     }
 
-    /// <summary>Приказ — либо литерал JSON, либо путь к JSON-файлу с ним.</summary>
-    private static bool TryParseOrder(string value, out JsonObject? order, out string error)
+    /// <summary>JSON-значение опции — либо литерал JSON, либо путь к JSON-файлу с ним.</summary>
+    private static bool TryParseJson(string value, string option, out JsonObject? node, out string error)
     {
-        order = null;
+        node = null;
         error = string.Empty;
         string json;
         var trimmed = value.TrimStart();
@@ -211,7 +226,7 @@ internal static class ScreenshotArgs
         {
             if (!File.Exists(value))
             {
-                error = $"--order expects inline JSON or a path to an existing JSON file, got '{value}'.";
+                error = $"{option} expects inline JSON or a path to an existing JSON file, got '{value}'.";
                 return false;
             }
 
@@ -220,21 +235,25 @@ internal static class ScreenshotArgs
 
         try
         {
-            if (JsonNode.Parse(json) is not JsonObject node)
+            if (JsonNode.Parse(json) is not JsonObject parsed)
             {
-                error = "--order JSON must be an object.";
+                error = $"{option} JSON must be an object.";
                 return false;
             }
 
-            order = node;
+            node = parsed;
             return true;
         }
         catch (Exception exception) when (exception is JsonException or FormatException)
         {
-            error = $"--order is not valid JSON: {exception.Message}";
+            error = $"{option} is not valid JSON: {exception.Message}";
             return false;
         }
     }
+
+    /// <summary>Приказ — либо литерал JSON, либо путь к JSON-файлу с ним.</summary>
+    private static bool TryParseOrder(string value, out JsonObject? order, out string error) =>
+        TryParseJson(value, "--order", out order, out error) && order is not null;
 
     private static bool TryValue(
         IReadOnlyList<string> args,

@@ -123,7 +123,12 @@ internal sealed partial class GameView
         RadIn,
     }
 
-    /// <summary>Производные величины узла на кадр: точка на линии, система отсчёта, орбита после узла.</summary>
+    /// <summary>
+    /// Производные величины узла на кадр: точка на линии, система отсчёта, орбита после узла.
+    /// PostPeriodSec — период, которым живут горизонт и расстановка апсид: на фазах
+    /// исполнения поданного плана он от финала численного планового прогноза (тикет 90),
+    /// иначе — импульсный период PostElements.
+    /// </summary>
     private sealed record NodeContext(
         NodePlan Node,
         double NowSec,
@@ -134,6 +139,7 @@ internal sealed partial class GameView
         Point NodeScreen,
         NodeFrameInfo Frame,
         NodeOrbitElements PostElements,
+        double? PostPeriodSec,
         NodeBurnPlan? Plan,
         double TurnDurationSec,
         double AnchorPeriodSec);
@@ -179,18 +185,43 @@ internal sealed partial class GameView
         // Направление Δv в точке узла — от скорости относительно доминирующего тела;
         // время разворота корпуса — по формуле прототипа 49 (2·sqrt(|Δθ|/α) + запас 30 с).
         var dvWorld = ManeuverNodeMath.DvVector(frame.RelativeVelocityMS, node.DvAlongMS, node.DvPerpMS);
-        // Орбита ПОСЛЕ узла: элементы считаются от скорости с уже прибавленным импульсом —
-        // от них зависят горизонт «до узла + период после» и апсис-маркеры плановой линии.
+        // Орбита ПОСЛЕ узла: до подачи плана — импульс от скорости с прибавленной Δv
+        // (пунктир предпросмотра). После «в план» на фазах исполнения (тикет 90, Д2/Д3/Д5)
+        // импульс врёт дважды: гравитационные и управленческие потери уводят реальный
+        // апоцентр от импульсного, а полная Δv, прибавленная к уже частично пожатому
+        // состоянию, раздувает период двойным учётом. Поэтому орбиту и период берём от
+        // финального участка численного планового прогноза — той же линии, что на карте;
+        // период — тем же вызовом, что у плановой линии (ClosedOrbitPeriodSecForState,
+        // тикет 64), без независимых оценок.
         if (ManeuverNodeMath.ElementsFromState(
                 frame.GravitationalParameterM3PerS2,
                 frame.RelativePositionM,
                 frame.RelativeVelocityMS + dvWorld,
-                node.TimeSec) is not { } postElements)
+                node.TimeSec) is not { } impulseElements)
         {
             return null;
         }
 
+        var postElements = impulseElements;
+        double? postPeriodSec = impulseElements.PeriodSec;
         var maneuver = OwnShip?.State.Maneuver;
+        var executing = _nodeInPlan
+            && maneuver is { Phase: ManeuverPhase.Turning or ManeuverPhase.Holding or ManeuverPhase.Burning };
+        // Пока плановый прогноз не посчитан (первый кадр после подачи), у него другое тело
+        // рамки или его финал — не эллипс, орбита остаётся импульсной: это окно одного кадра
+        // пересчёта, а не противоречие нарисованной линии (тикет 90, приёмка).
+        if (executing
+            && _shipPrediction is { } planned
+            && string.Equals(planned.FrameBodyId, ballistic.FrameBodyId, StringComparison.Ordinal)
+            && NodePostOrbit.FromPlannedFinalSegment(
+                planned, frame.GravitationalParameterM3PerS2, node.TimeSec) is { Kind: NodeOrbitKind.Ellipse } plannedElements)
+        {
+            var finalNode = planned.Nodes[^1];
+            postElements = plannedElements;
+            postPeriodSec = _simulation.ClosedOrbitPeriodSecForState(finalNode.State, finalNode.GameTimeSec)
+                ?? plannedElements.PeriodSec;
+        }
+
         var editable = !_snapshot.Ended && (!_nodeInPlan || maneuver is { Phase: ManeuverPhase.Waiting });
 
         var turnDurationSec = 0.0;
@@ -226,6 +257,7 @@ internal sealed partial class GameView
             _camera.WorldToScreen(frameBody.PositionM + relPos),
             frame,
             postElements,
+            postPeriodSec,
             plan,
             turnDurationSec,
             anchorPeriodSec);
@@ -983,6 +1015,62 @@ internal sealed partial class GameView
 
     // ==== Исполнение ====
 
+    /// <summary>
+    /// Headless-узел скриншота (--node, тикет 90): тот же <see cref="NodePlan"/>, что ставит
+    /// игрок, с опциональной подачей «в план». Поля: time_sec (абсолютное игровое время),
+    /// dv_along_m_s, dv_perp_m_s, in_plan (bool). Нужен приёмочным кадрам сценариев с узлом:
+    /// маркеры апсид и горизонт узла живут только в состоянии вида.
+    /// </summary>
+    internal bool TrySetupHeadlessNode(JsonObject nodeObject, out string error)
+    {
+        error = string.Empty;
+        if (_simulation is null || _snapshot is null)
+        {
+            error = "Simulation is not loaded.";
+            return false;
+        }
+
+        if (nodeObject["time_sec"] is not JsonValue timeValue
+            || !timeValue.TryGetValue<double>(out var timeSec)
+            || !double.IsFinite(timeSec)
+            || timeSec < 0)
+        {
+            error = "Node field 'time_sec' must be a non-negative finite number.";
+            return false;
+        }
+
+        // Компоненты Δv необязательны: отсутствующее или нечисловое поле — ноль.
+        double ReadComponent(string name)
+        {
+            if (nodeObject[name] is not JsonValue value || !value.TryGetValue<double>(out var component))
+            {
+                return 0;
+            }
+
+            return double.IsFinite(component) ? component : 0;
+        }
+
+        var inPlan = nodeObject["in_plan"] is JsonValue planValue && planValue.TryGetValue<bool>(out var flag) && flag;
+        // Прогрев прогноза: подача «в план» строит контекст узла от баллистической линии,
+        // которой до первого кадра ещё нет (headless-приёмка тикета 90).
+        UpdateShipPrediction();
+        _node = new NodePlan(
+            timeSec,
+            ReadComponent("dv_along_m_s"),
+            ReadComponent("dv_perp_m_s"),
+            0);
+        _nodeInPlan = false;
+        _nodeEditingOpen = false;
+        _nodeOwnOrderApplied.Clear();
+
+        if (inPlan)
+        {
+            CommitNodeToPlan();
+        }
+
+        return true;
+    }
+
     /// <summary>Сопровождение исполнения узла: чистка завершённого, автосброс темпа к ×1.</summary>
     private void HandleNodeExecution()
     {
@@ -1055,9 +1143,11 @@ internal sealed partial class GameView
             return null;
         }
 
-        var postPeriodSec = BuildNodeContext()?.PostElements.PeriodSec;
+        var postPeriodSec = BuildNodeContext()?.PostPeriodSec;
         postPeriodSec ??= OwnShip?.Orbit is { IsClosed: true, PeriodSec: { } period } ? period : null;
-        return (node.TimeSec - ballistic.AnchorGameTimeSec) + (postPeriodSec ?? 0);
+        // Узел позади якоря (прожиг начался): время до узла отсечено снизу — иначе
+        // отрицательное слагаемое схлопывало горизонт плановой линии (тикет 90, Д4).
+        return NodePostOrbit.HorizonSec(node.TimeSec, ballistic.AnchorGameTimeSec, postPeriodSec);
     }
 
     /// <summary>Маневр предпросмотра для пунктирной линии; null — предпросмотр не нужен.</summary>
@@ -1085,7 +1175,7 @@ internal sealed partial class GameView
     private double ComputeNodeDisplayHorizonSec(NodeContext ctx)
     {
         var leadSec = Math.Max(0, ctx.Node.TimeSec - ctx.NowSec);
-        return Math.Max(60, leadSec + (ctx.PostElements.PeriodSec ?? NodeEscapeHorizonSec));
+        return Math.Max(60, leadSec + (ctx.PostPeriodSec ?? NodeEscapeHorizonSec));
     }
 
     /// <summary>Голова расчёта (headless): предпросмотр узла синхронно, горизонт уже продлён.</summary>
@@ -1436,6 +1526,7 @@ internal sealed partial class GameView
                 context,
                 dominant.PositionM
                     + (orbit.PeriapsisRadiusM * new Vec2(Math.Cos(periapsisAngle), Math.Sin(periapsisAngle))),
+                dominant.PositionM,
                 anchor + timeToPeriapsis,
                 drawnEndSec,
                 "перицентр",
@@ -1445,6 +1536,7 @@ internal sealed partial class GameView
                 context,
                 dominant.PositionM
                     + (orbit.ApoapsisRadiusM!.Value * new Vec2(Math.Cos(apoapsisAngle), Math.Sin(apoapsisAngle))),
+                dominant.PositionM,
                 anchor + timeToApoapsis,
                 drawnEndSec,
                 "апоцентр",
@@ -1452,15 +1544,17 @@ internal sealed partial class GameView
                 NodeApsisBallisticBrush);
         }
 
-        // После узла: маркеры орбиты с Δv; позиция задаётся телом узла, вид не важен
-        // (гелиоцентрический вид показывает те же маркеры у тела узла).
+        // После узла: маркеры орбиты с Δv; на фазах исполнения плана — орбита финального
+        // участка численного планового прогноза (тикет 90), поэтому маркеры лежат на
+        // плановой линии. Позиция задаётся телом узла, вид не важен (гелиоцентрический вид
+        // показывает те же маркеры у тела узла).
         var post = ctx.PostElements;
         if (post.Kind != NodeOrbitKind.Ellipse || !EccentricityVisible(post.Eccentricity))
         {
             return;
         }
 
-        var postPeriod = post.PeriodSec!.Value;
+        var postPeriod = ctx.PostPeriodSec ?? post.PeriodSec!.Value;
         var markerStart = Math.Max(ctx.Node.TimeSec, ctx.NowSec) + 1;
         var postEndSec = ballistic.AnchorGameTimeSec
             + Math.Max(_nodeDisplayHorizonSec, _plannedForecastDisplayHorizonSec ?? 0);
@@ -1468,6 +1562,7 @@ internal sealed partial class GameView
         DrawApsisMarker(
             context,
             ctx.FramePositionM + (post.PeriapsisRadiusM * periapsisDirection),
+            ctx.FramePositionM,
             PassTime(post.PeriapsisTimeSec, postPeriod, markerStart),
             postEndSec,
             "перицентр",
@@ -1476,6 +1571,7 @@ internal sealed partial class GameView
         DrawApsisMarker(
             context,
             ctx.FramePositionM + (post.ApoapsisRadiusM!.Value * (periapsisDirection * -1)),
+            ctx.FramePositionM,
             PassTime(post.PeriapsisTimeSec + (postPeriod / 2), postPeriod, markerStart),
             postEndSec,
             "апоцентр",
@@ -1500,6 +1596,7 @@ internal sealed partial class GameView
     private void DrawApsisMarker(
         DrawingContext context,
         Vec2 drawPositionM,
+        Vec2 bodyCenterM,
         double passTimeSec,
         double horizonEndSec,
         string label,
@@ -1518,7 +1615,9 @@ internal sealed partial class GameView
         }
 
         context.DrawEllipse(color, NodeOutlinePen, point, 3.5, 3.5);
-        var altitudeKm = Math.Max(0, drawPositionM.Length - bodyRadiusM) / 1000;
+        // Высота в подписи — от центра тела, не от длины мировой позиции: последняя на
+        // гелиоцентрическом виде даёт расстояние от Солнца (тикет 90, Д1).
+        var altitudeKm = NodePostOrbit.ApsisAltitudeAboveBodyM(drawPositionM, bodyCenterM, bodyRadiusM) / 1000;
         Text(
             context,
             $"{label} {altitudeKm.ToString("0", CultureInfo.CurrentCulture)} км",
