@@ -205,11 +205,17 @@ internal sealed partial class GameView
         var postElements = impulseElements;
         double? postPeriodSec = impulseElements.PeriodSec;
         var maneuver = OwnShip?.State.Maneuver;
+        // Источник орбиты «после узла» — численный плановый прогноз (тикет 90), на всех фазах
+        // поданного плана, включая Waiting (тикет 91: до подачи плана линия пунктирная и
+        // импульсная математика верна; после «в план» нарисованная линия — всегда численный
+        // прогноз, и маркеры обязаны браться из него же, иначе апоцентр от импульсной оценки
+        // отрывается от линии ещё до старта разворота — «170 819 км» живого кадра).
         var executing = _nodeInPlan
-            && maneuver is { Phase: ManeuverPhase.Turning or ManeuverPhase.Holding or ManeuverPhase.Burning };
+            && maneuver is { Phase: not ManeuverPhase.Completed };
         // Пока плановый прогноз не посчитан (первый кадр после подачи), у него другое тело
-        // рамки или его финал — не эллипс, орбита остаётся импульсной: это окно одного кадра
-        // пересчёта, а не противоречие нарисованной линии (тикет 90, приёмка).
+        // рамки, его финал — не эллипс или горизонт ещё не дотянул до узла, орбита остаётся
+        // импульсной: это окно одного кадра пересчёта, а не противоречие нарисованной линии
+        // (тикет 90, приёмка; покрытие горизонтом гарантирует цикл продления в GameView.cs).
         if (executing
             && _shipPrediction is { } planned
             && string.Equals(planned.FrameBodyId, ballistic.FrameBodyId, StringComparison.Ordinal)
