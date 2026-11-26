@@ -1068,9 +1068,10 @@ internal sealed partial class GameView : Control
                     ? (double?)null
                     : SimulationConfig.Default.ShipPredictionWallClockBudgetSec;
                 Func<double> wallClockSec = _realTimeSec;
-                // Тело рамки обеих линий — по уровню вида (тикет 59): корабельный и планетный
-                // уровни дают доминирующее тело корабля, гелиоцентрический — звезду.
-                var frameBodyId = ForecastFrameBodyId();
+                // Правило рамки обеих линий — по уровню вида (тикеты 59, 82): корабельный и
+                // планетный уровни дают рамку по узлу, гелиоцентрический — звезду до входа
+                // в доминирование планеты.
+                var frameMode = ForecastFrameMode();
                 void ComputeForecasts(double horizonGoalSec)
                 {
                     _shipPrediction = approachBodyId is null
@@ -1080,7 +1081,7 @@ internal sealed partial class GameView : Control
                             stepBudget: null,
                             wallClockBudgetSec,
                             wallClockSec,
-                            frameBodyId)
+                            frameMode: frameMode)
                         : _simulation.PredictShip(
                             _playerSide,
                             horizonGoalSec,
@@ -1088,15 +1089,15 @@ internal sealed partial class GameView : Control
                             stepBudget: null,
                             wallClockBudgetSec,
                             wallClockSec,
-                            frameBodyId);
-                    // Баллистическая линия (тикет 58): без тела сближения; рамка та же, по уровню вида.
+                            frameMode: frameMode);
+                    // Баллистическая линия (тикет 58): без тела сближения; правило рамки то же.
                     _shipBallisticPrediction = _simulation.PredictShipBallistic(
                         _playerSide,
                         horizonGoalSec,
                         stepBudget: null,
                         wallClockBudgetSec,
                         wallClockSec,
-                        frameBodyId);
+                        frameMode: frameMode);
                 }
 
                 ComputeForecasts(goal);
@@ -1173,8 +1174,8 @@ internal sealed partial class GameView : Control
                         // Часы интерфейса: фоновое продление идёт в бюджете секунд реального
                         // времени (тикет 56), первый кадр получает префикс линии сразу.
                         _realTimeSec,
-                        // Тело рамки — по уровню вида (тикет 59).
-                        ForecastFrameBodyId()),
+                        // Правило рамки — по уровню вида (тикеты 59, 82).
+                        frameMode: ForecastFrameMode()),
                     _forecastWorker);
                 CaptureAndSubmit(
                     "ballistic",
@@ -1183,11 +1184,11 @@ internal sealed partial class GameView : Control
                         goal,
                         _snapshot?.StateHash ?? string.Empty,
                         _realTimeSec,
-                        ForecastFrameBodyId()),
+                        frameMode: ForecastFrameMode()),
                     _ballisticForecastWorker);
 
                 // Предпросмотр узла (тикет 81): фоновый работник пунктирной линии до «в план».
-                UpdateNodePreviewLive(goal, _snapshot?.StateHash ?? string.Empty, ForecastFrameBodyId());
+                UpdateNodePreviewLive(goal, _snapshot?.StateHash ?? string.Empty, ForecastFrameMode());
             }
 
             _predictionError = null;
@@ -1370,19 +1371,34 @@ internal sealed partial class GameView : Control
     }
 
     /// <summary>
-    /// Тело рамки обеих линий прогноза по уровню вида (тикет 59): на корабельном и планетном
-    /// уровне — доминирующее тело корабля (не ближайшая планета — якорь камеры), на
-    /// гелиоцентрическом — звезда. null — ядро выбирает тело прежним якорным правилом.
+    /// Правило тела рамки обеих линий прогноза по уровню вида (тикеты 59, 82): на корабельном
+    /// и планетном уровнях — рамка по узлу (доминирующее тело по <c>μ/r²</c> на время узла,
+    /// стыки на границе доминирования), на гелиоцентрическом — звезда до первого входа
+    /// в доминирование планеты вдоль линии.
     /// </summary>
-    private string? ForecastFrameBodyId()
-    {
-        if (_level == ViewLevel.Heliocentric)
-        {
-            return Bodies.FirstOrDefault(body => body.IsStar)?.Id;
-        }
+    private ShipForecastFrameMode ForecastFrameMode() =>
+        _level == ViewLevel.Heliocentric            ? ShipForecastFrameMode.Helio
+            : ShipForecastFrameMode.PerNode;
 
-        return OwnShip?.DominantBodyId;
-    }
+    /// <summary>
+    /// Конвенция рисования прогноза (тикет 82, п. 15 решений тикета 80): на гелиоцентрическом
+    /// уровне узлы рисуются в абсолютных координатах — планетные дуги следуют за планетой по её
+    /// эфемеридным позициям в моменты узлов («дуга следует за планетой»), и стыки с солнечной
+    /// дугой непрерывны. На корабельном и планетном уровнях дуга в рамке планеты, как и до
+    /// тикета 82, стоит вокруг текущей позиции тела рамки («тело сейчас» + относительное
+    /// положение узла) — без манёвров кадры побитово прежние.
+    /// </summary>
+    private bool ForecastFollowsEphemeris => _level == ViewLevel.Heliocentric;
+
+    /// <summary>
+    /// Экранная (мировая) позиция узла прогноза по конвенции уровня вида
+    /// (<see cref="ForecastFollowsEphemeris"/>): гелиовид — абсолютная позиция узла,
+    /// планетный и корабельный — тело рамки «сейчас» + относительное положение.
+    /// </summary>
+    private Vec2 ForecastNodeWorld(ShipPredictionNode node, BodySnapshot? frameBody) =>
+        ForecastFollowsEphemeris || frameBody is null
+            ? node.State.Motion.PositionM
+            : frameBody.PositionM + node.RelativePositionM;
 
     /// <summary>
     /// Уровень вида — это система отсчёта, а не подпись: камера следует за своим якорем
@@ -2416,13 +2432,13 @@ internal sealed partial class GameView : Control
                 ? PlannedPredictionPen
                 : PredictionPen;
 
-        var frameBody = Bodies.FirstOrDefault(body =>
-            string.Equals(body.Id, prediction.FrameBodyId, StringComparison.Ordinal));
-
-        Vec2 WorldPosition(ShipPredictionNode node) =>
-            frameBody is null
-                ? node.State.Motion.PositionM
-                : frameBody.PositionM + node.RelativePositionM;
+        // Рамка по узлу (тикет 82): каждый сегмент линии рисуется в рамке своего тела
+        // (PredictionSegment.FrameBodyId); стыковые узлы на границе доминирования — общие
+        // точки соседних сегментов, излом не сглаживается. Конвенция уровня вида —
+        // ForecastFollowsEphemeris (гелиовид: абсолютные позиции, дуга следует за планетой).
+        BodySnapshot? FrameBodyOf(string? frameBodyId) => frameBodyId is null
+            ? null
+            : Bodies.FirstOrDefault(body => string.Equals(body.Id, frameBodyId, StringComparison.Ordinal));
 
         // Прореживание накопленным экранным расстоянием (тикет 52): узел рисуется, когда
         // отошёл от последнего нарисованного не меньше чем на ~1,5 px экрана. Шаг по номерам
@@ -2437,9 +2453,9 @@ internal sealed partial class GameView : Control
         // Отсечение по сегментам (тикет 56): публикация делит узлы на блоки с габаритами,
         // кадр за O(1) отбрасывает блоки вне видимой области — при многолетнем горизонте
         // кадр проецирует только видимый кусок линии, а не весь массив узлов. Габарит
-        // в относительных координатах тела рамки, поэтому позиция тела просто прибавляется.
-        // Невидимый блок не обновляет lastScreen: стык видимых кусков рисуется хордой,
-        // как и прежде делала проверка IsFarOutside для крайних узлов.
+        // в относительных координатах тела рамки сегмента, поэтому позиция его тела
+        // просто прибавляется. Невидимый блок не обновляет lastScreen: стык видимых кусков
+        // рисуется хордой, как и прежде делала проверка IsFarOutside для крайних узлов.
         const double thinningPx = 1.5;
         var nodes = prediction.Nodes;
         // Отображаемый горизонт (тикеты 60, 63, 64): на замкнутой орбите рисуется ровно
@@ -2451,7 +2467,6 @@ internal sealed partial class GameView : Control
             nodes,
             prediction.AnchorGameTimeSec,
             planned ? _plannedForecastDisplayHorizonSec : _forecastDisplayHorizonSec);
-        var frameOffset = frameBody?.PositionM ?? new Vec2(0, 0);
         var halfWidthM = Bounds.Width * 0.5 * _camera.MetersPerPixel;
         var halfHeightM = Bounds.Height * 0.5 * _camera.MetersPerPixel;
         var marginM = Math.Max(halfWidthM, halfHeightM) * 0.1;
@@ -2460,14 +2475,25 @@ internal sealed partial class GameView : Control
         var visibleMinY = _camera.CenterM.Y - halfHeightM - marginM;
         var visibleMaxY = _camera.CenterM.Y + halfHeightM + marginM;
 
-        var lastScreen = _camera.WorldToScreen(WorldPosition(nodes[0]));
+        var firstFrameBody = FrameBodyOf(nodes[0].FrameBodyId ?? prediction.FrameBodyId);
+        var lastScreen = _camera.WorldToScreen(ForecastNodeWorld(nodes[0], firstFrameBody));
         foreach (var segment in prediction.Segments)
         {
-            var minX = segment.MinRelativeM.X + frameOffset.X;
-            var maxX = segment.MaxRelativeM.X + frameOffset.X;
-            var minY = segment.MinRelativeM.Y + frameOffset.Y;
-            var maxY = segment.MaxRelativeM.Y + frameOffset.Y;
-            if (maxX < visibleMinX || minX > visibleMaxX || maxY < visibleMinY || minY > visibleMaxY)
+            var segmentFrameBody = FrameBodyOf(segment.FrameBodyId);
+            Vec2 min, max;
+            if (ForecastFollowsEphemeris)
+            {
+                min = segment.MinAbsoluteM;
+                max = segment.MaxAbsoluteM;
+            }
+            else
+            {
+                var frameOffset = segmentFrameBody?.PositionM ?? new Vec2(0, 0);
+                min = segment.MinRelativeM + frameOffset;
+                max = segment.MaxRelativeM + frameOffset;
+            }
+
+            if (max.X < visibleMinX || min.X > visibleMaxX || max.Y < visibleMinY || min.Y > visibleMaxY)
             {
                 continue;
             }
@@ -2476,7 +2502,7 @@ internal sealed partial class GameView : Control
             var end = Math.Min(segment.StartIndex + segment.NodeCount, lastIndex + 1);
             for (var index = start; index < end; index++)
             {
-                var currentScreen = _camera.WorldToScreen(WorldPosition(nodes[index]));
+                var currentScreen = _camera.WorldToScreen(ForecastNodeWorld(nodes[index], segmentFrameBody));
                 var dxPx = currentScreen.X - lastScreen.X;
                 var dyPx = currentScreen.Y - lastScreen.Y;
                 if (dxPx * dxPx + dyPx * dyPx < thinningPx * thinningPx)
@@ -2493,7 +2519,8 @@ internal sealed partial class GameView : Control
             }
         }
 
-        var finalScreen = _camera.WorldToScreen(WorldPosition(nodes[lastIndex]));
+        var lastNodeFrameBody = FrameBodyOf(nodes[lastIndex].FrameBodyId ?? prediction.FrameBodyId);
+        var finalScreen = _camera.WorldToScreen(ForecastNodeWorld(nodes[lastIndex], lastNodeFrameBody));
         if (!IsFarOutside(lastScreen) || !IsFarOutside(finalScreen))
         {
             context.DrawLine(pen, lastScreen, finalScreen);
@@ -2507,6 +2534,23 @@ internal sealed partial class GameView : Control
                 ? "прогноз обрезан"
                 : stale ? "прогноз устарел" : "прогноз";
             Text(context, label, lastPoint.X + 8, lastPoint.Y - 16, stale ? MutedBrush : AccentBrush, 10);
+        }
+
+        // Стыковые узлы смены рамки (тикет 82): маленький маркер без подписи, клику по линии
+        // и призраку постановки узла не мешает (попаданий в _hitAreas не добавляет).
+        for (var index = 0; index <= Math.Min(nodes.Count - 1, lastIndex); index++)
+        {
+            if (!nodes[index].IsFrameJunction)
+            {
+                continue;
+            }
+
+            var junctionFrameBody = FrameBodyOf(nodes[index].FrameBodyId ?? prediction.FrameBodyId);
+            var junctionPoint = _camera.WorldToScreen(ForecastNodeWorld(nodes[index], junctionFrameBody));
+            if (IsInside(junctionPoint, 8))
+            {
+                context.DrawEllipse(MutedBrush, null, junctionPoint, 2, 2);
+            }
         }
 
         // Точка предсказанного столкновения (тикет 67): жёлтый круг; контур — по цвету линии.
@@ -2524,7 +2568,8 @@ internal sealed partial class GameView : Control
             }
             if (impactIndex >= 0 && impactIndex <= lastIndex)
             {
-                var impactPoint = _camera.WorldToScreen(WorldPosition(nodes[impactIndex]));
+                var impactFrameBody = FrameBodyOf(nodes[impactIndex].FrameBodyId ?? prediction.FrameBodyId);
+                var impactPoint = _camera.WorldToScreen(ForecastNodeWorld(nodes[impactIndex], impactFrameBody));
                 if (IsInside(impactPoint, 20))
                 {
                     var outlinePen = planned ? ImpactPlannedPen : ImpactBallisticPen;

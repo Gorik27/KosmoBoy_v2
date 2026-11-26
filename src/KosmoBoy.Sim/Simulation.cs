@@ -669,7 +669,8 @@ public sealed class Simulation
         int? stepBudget = null,
         double? wallClockBudgetSec = null,
         Func<double>? wallClockSec = null,
-        string? frameBodyId = null) =>
+        string? frameBodyId = null,
+        ShipForecastFrameMode frameMode = ShipForecastFrameMode.Anchor) =>
         PredictShipCore(
             side,
             horizonSec,
@@ -677,7 +678,8 @@ public sealed class Simulation
             stepBudget,
             wallClockBudgetSec,
             wallClockSec,
-            frameBodyId: frameBodyId);
+            frameBodyId: frameBodyId,
+            frameMode: frameMode);
 
     /// <summary>
     /// То же с поиском минимальных сближений с телом карты: панели «Навигация» и «События» берут
@@ -692,7 +694,8 @@ public sealed class Simulation
         int? stepBudget = null,
         double? wallClockBudgetSec = null,
         Func<double>? wallClockSec = null,
-        string? frameBodyId = null)
+        string? frameBodyId = null,
+        ShipForecastFrameMode frameMode = ShipForecastFrameMode.Anchor)
     {
         ArgumentNullException.ThrowIfNull(approachBodyId);
         return PredictShipCore(
@@ -702,7 +705,8 @@ public sealed class Simulation
             stepBudget,
             wallClockBudgetSec,
             wallClockSec,
-            frameBodyId: frameBodyId);
+            frameBodyId: frameBodyId,
+            frameMode: frameMode);
     }
 
     /// <summary>
@@ -719,7 +723,8 @@ public sealed class Simulation
         int? stepBudget = null,
         double? wallClockBudgetSec = null,
         Func<double>? wallClockSec = null,
-        string? frameBodyId = null)
+        string? frameBodyId = null,
+        ShipForecastFrameMode frameMode = ShipForecastFrameMode.Anchor)
     {
         return PredictShipCore(
             side,
@@ -729,7 +734,8 @@ public sealed class Simulation
             wallClockBudgetSec,
             wallClockSec,
             ballistic: true,
-            frameBodyId: frameBodyId);
+            frameBodyId: frameBodyId,
+            frameMode: frameMode);
     }
 
     /// <summary>
@@ -745,7 +751,8 @@ public sealed class Simulation
         ShipManeuver previewManeuver,
         string rebuildKey,
         int? stepBudget = null,
-        string? frameBodyId = null)
+        string? frameBodyId = null,
+        ShipForecastFrameMode frameMode = ShipForecastFrameMode.Anchor)
     {
         return PredictShipCore(
             side,
@@ -757,7 +764,8 @@ public sealed class Simulation
             ballistic: false,
             frameBodyId: frameBodyId,
             previewManeuver: previewManeuver,
-            rebuildKey: rebuildKey);
+            rebuildKey: rebuildKey,
+            frameMode: frameMode);
     }
 
     /// <summary>
@@ -787,13 +795,15 @@ public sealed class Simulation
     /// <param name="anchorStateHash">Хеш состояния мира на момент снимка: у фонового расчёта нет доступа к миру, якорный хеш ему даёт вызывающий.</param>
     /// <param name="wallClockSec">Источник монотонных секунд реального времени для бюджета продления (тикет 56); null — продление без бюджета.</param>
     /// <param name="frameBodyId">Тело рамки прогноза по уровню вида (тикет 59); null — прежнее якорное правило.</param>
+    /// <param name="frameMode">Правило рамки (тикет 82); не Anchor — <paramref name="frameBodyId"/> игнорируется.</param>
     public ShipForecastJob CaptureShipForecastJob(
         SideId side,
         string? approachBodyId,
         double horizonSec,
         string anchorStateHash,
         Func<double>? wallClockSec = null,
-        string? frameBodyId = null)
+        string? frameBodyId = null,
+        ShipForecastFrameMode frameMode = ShipForecastFrameMode.Anchor)
     {
         ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
 
@@ -826,7 +836,8 @@ public sealed class Simulation
             // сразу, а не после полного прогона на секунды.
             wallClockBudgetSec: _config.ShipPredictionWallClockBudgetSec,
             wallClockSec: wallClockSec,
-            frameBody: frameBodyId is null ? null : ResolveBody(frameBodyId));
+            frameBody: frameBodyId is null ? null : ResolveBody(frameBodyId),
+            frameMode: frameMode);
     }
 
     /// <summary>
@@ -840,7 +851,8 @@ public sealed class Simulation
         double horizonSec,
         string anchorStateHash,
         Func<double>? wallClockSec = null,
-        string? frameBodyId = null)
+        string? frameBodyId = null,
+        ShipForecastFrameMode frameMode = ShipForecastFrameMode.Anchor)
     {
         ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
 
@@ -871,7 +883,8 @@ public sealed class Simulation
             anchorStateHash,
             wallClockBudgetSec: _config.ShipPredictionWallClockBudgetSec,
             wallClockSec: wallClockSec,
-            frameBody: frameBodyId is null ? null : ResolveBody(frameBodyId));
+            frameBody: frameBodyId is null ? null : ResolveBody(frameBodyId),
+            frameMode: frameMode);
     }
 
     /// <summary>
@@ -889,7 +902,8 @@ public sealed class Simulation
         string anchorStateHash,
         Func<double>? wallClockSec = null,
         string? frameBodyId = null,
-        int? generation = null)
+        int? generation = null,
+        ShipForecastFrameMode frameMode = ShipForecastFrameMode.Anchor)
     {
         ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
 
@@ -928,7 +942,8 @@ public sealed class Simulation
             wallClockBudgetSec: _config.ShipPredictionWallClockBudgetSec,
             wallClockSec: wallClockSec,
             frameBody: frameBodyId is null ? null : ResolveBody(frameBodyId),
-            rebuildKey: rebuildKey);
+            rebuildKey: rebuildKey,
+            frameMode: frameMode);
     }
 
     /// <summary>
@@ -998,60 +1013,16 @@ public sealed class Simulation
     }
 
     /// <summary>
-    /// Потолок горизонта прогноза на гиперболическом участке (тикет 52): оценка времени выхода
-    /// корабля из сферы доминирования его тела — радиус, внутри которого тело перетягивает
-    /// звезду по μ/r², — с запасом-множителем, но не больше глобального потолка. У звезды сферы
-    /// доминирования нет: возвращается только потолок. Интерфейс берёт эту оценку как горизонт
-    /// (подрезая её снизу часом) — экранная ветка на гиперболе диктовала бы горизонты
-    /// в десятки лет.
+    /// Потолок горизонта прогноза на гиперболическом участке (тикеты 52, 53, 82): глобальный
+    /// потолок <c>ShipPredictionHyperbolicHorizonMaxSec</c> с нижним полом интерфейса. Подрезка
+    /// по выходу из сферы доминирования планеты (тикет 52) убрана (тикет 82): пролётная дуга
+    /// продолжается за границей доминирования — рамка меняется стыковым узлом, а линия
+    /// не обрывается; потолок остался только для гиперболы относительно звезды.
     /// </summary>
     public double HyperbolicForecastCeilingSec(SideId side)
     {
         ValidateForecastArguments(side);
-
-        var ceilingSec = _config.ShipPredictionHyperbolicHorizonMaxSec;
-        var shipIndex = ShipIndexOf(side);
-        var shipState = _shipStates[shipIndex];
-        var found = DominantBodySearch.Find(
-            _system,
-            _ephemeris,
-            _ephemerisOffsetSec,
-            shipState.Motion.PositionM,
-            _gameTimeSec);
-        if (found.EphemerisIndex is null)
-        {
-            // Доминирует звезда: сферы выхода нет, действует только глобальный потолок.
-            return ceilingSec;
-        }
-
-        // Радиус доминирования: r_дом = D·√μ_тела /(√μ_зв + √μ_тела), D — расстояние тела от
-        // звезды (звезда покоится в начале координат). Грубая, но честная оценка: до этой
-        // границы тело точно сильнее звезды.
-        var starMu = PhysicsConstants.GravitationalConstant * _system.Star.MassKg;
-        var bodyDistanceM = found.State.PositionM.Length;
-        if (!(bodyDistanceM > 0))
-        {
-            return ceilingSec;
-        }
-
-        var dominanceRadiusM = bodyDistanceM * Math.Sqrt(found.GravitationalParameter)
-            / (Math.Sqrt(starMu) + Math.Sqrt(found.GravitationalParameter));
-        var remainingM = dominanceRadiusM - (shipState.Motion.PositionM - found.State.PositionM).Length;
-        if (!(remainingM > 0))
-        {
-            // Уже у границы сферы: линия должна показать сам уход, а не обрезаться в нуле.
-            return 0;
-        }
-
-        var relativeSpeedMS = (shipState.Motion.VelocityMS - found.State.VelocityMS).Length;
-        if (!(relativeSpeedMS > 0))
-        {
-            return ceilingSec;
-        }
-
-        // Множитель-запас покрывает и не-радиальное движение, и замедление о притяжение тела.
-        var exitSec = (remainingM / relativeSpeedMS) * _config.ShipPredictionEscapeMarginMultiplier;
-        return Math.Min(exitSec, ceilingSec);
+        return _config.ShipPredictionHyperbolicHorizonMaxSec;
     }
 
     private ShipPrediction PredictShipCore(
@@ -1064,7 +1035,8 @@ public sealed class Simulation
         bool ballistic = false,
         string? frameBodyId = null,
         ShipManeuver? previewManeuver = null,
-        string? rebuildKey = null)
+        string? rebuildKey = null,
+        ShipForecastFrameMode frameMode = ShipForecastFrameMode.Anchor)
     {
         ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
 
@@ -1113,6 +1085,9 @@ public sealed class Simulation
                 ? ShipForecastBuilder.StripPlannedOrders(_shipStates[shipIndex])
                 : _shipStates[shipIndex];
         var forecastApproachBody = ballistic || previewManeuver is not null ? null : approachBody;
+        // Правило рамки (тикет 82): явное тело рамки заставляет режим Anchor; иначе действует
+        // переданное правило (по умолчанию — прежнее якорное).
+        var mode = frameBodyId is null ? frameMode : ShipForecastFrameMode.Anchor;
         var cacheKey = (side, forecastApproachBody?.Id, ballistic, previewManeuver is not null);
         if (!_shipForecastCaches.TryGetValue(cacheKey, out var cache)
             || !string.Equals(cache.RebuildKey, rebuildKey, StringComparison.Ordinal))
@@ -1122,25 +1097,34 @@ public sealed class Simulation
                 _gameTimeSec,
                 side,
                 forecastApproachBody?.Id,
-                _trajectoryGenerations[sideIndex]);
+                _trajectoryGenerations[sideIndex],
+                mode);
             cache.RebuildKey = rebuildKey;
             _shipForecastCaches[cacheKey] = cache;
         }
 
         _shipForecastBuilder.Slide(cache, shipState, _gameTimeSec);
 
-        // Тело рамки: явное от вызывающего (уровень вида, тикет 59) или прежнее якорное правило
-        // для headless-вызовов без вида. При смене тела относительные положения узлов
-        // пересчитываются по эфемеридам (RebaseFrameBody), без переинтегрирования траектории:
+        // Тело рамки (тикеты 59, 82): смена правила (уровня вида) пересчитывает рамки всех
+        // узлов поузлово (ReassignFrames); в режиме Anchor явное тело рамки или прежнее якорное
+        // правило. И то и другое — только по эфемеридам, без переинтегрирования траектории:
         // покрытие и поколение кэша сохраняются.
-        var frameBody = frameBodyId is null
-            ? _shipForecastBuilder.ChooseFrameBody(shipState, _gameTimeSec)
-            // Явное тело рамки: ResolveBody разворачивает идентификатор (неизвестный —
-            // ArgumentException) и по сигнатуре не может вернуть null здесь, но компилятор
-            // требует обработки nullable.
-            : ResolveBody(frameBodyId)
-              ?? throw new InvalidOperationException($"Тело рамки прогноза не найдено: {frameBodyId}.");
-        _shipForecastBuilder.RebaseFrameBody(cache, frameBody);
+        if (cache.FrameMode != mode)
+        {
+            _shipForecastBuilder.ReassignFrames(cache, mode);
+        }
+
+        if (mode == ShipForecastFrameMode.Anchor)
+        {
+            var frameBody = frameBodyId is null
+                ? _shipForecastBuilder.ChooseFrameBody(shipState, _gameTimeSec)
+                // Явное тело рамки: ResolveBody разворачивает идентификатор (неизвестный —
+                // ArgumentException) и по сигнатуре не может вернуть null здесь, но компилятор
+                // требует обработки nullable.
+                : ResolveBody(frameBodyId)
+                  ?? throw new InvalidOperationException($"Forecast frame body not found: {frameBodyId}.");
+            _shipForecastBuilder.RebaseFrameBody(cache, frameBody);
+        }
 
         cache.LastHorizonEndGameTimeSec = horizonEndSec;
         var extended = false;
@@ -1192,8 +1176,9 @@ public sealed class Simulation
             // и сборки Gen2 (тикет 42). Снимок живёт один кадр, кэш мутирует только в момент
             // следующего вызова PredictShip.
             Nodes = new ShipForecastNodeView(cache.Nodes, nodeCount),
-            // Сегменты с габаритами — для отсечения невидимых блоков в кадре (тикет 56).
-            Segments = PredictionSegment.Build(cache.Nodes, nodeCount),
+            // Сегменты с габаритами — для отсечения невидимых блоков в кадре (тикеты 56, 82):
+            // блок рвётся и на смене рамки узлов.
+            Segments = PredictionSegment.Build(cache.Nodes, nodeCount, cache.FrameBody.Id),
             Events = cache.Events.Take(eventCount).ToArray(),
             ApproachBodyId = forecastApproachBody?.Id,
             FrameBodyId = cache.FrameBody.Id,
@@ -2848,12 +2833,9 @@ public sealed class Simulation
 
             if (restartState is { } restart)
             {
-                // Хвост начинается заново с узла в точке изменения; относительное положение
-                // считается по текущему телу рамки кэша.
-                cache.Nodes.Add(new ShipPredictionNode(
-                    changePointGameTimeSec,
-                    restart,
-                    restart.Motion.PositionM - BodyStateAt(cache.FrameBody, changePointGameTimeSec).PositionM));
+                // Хвост начинается заново с узла в точке изменения; рамка узла — по правилу
+                // кэша (тикет 82).
+                cache.Nodes.Add(_shipForecastBuilder.BuildNode(cache, restart, changePointGameTimeSec));
                 cache.CoveredUntilGameTimeSec = changePointGameTimeSec;
             }
             else if (tailManeuver is { } maneuver && cache.Nodes.Count > 0)

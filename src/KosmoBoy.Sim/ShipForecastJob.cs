@@ -22,7 +22,8 @@ public sealed class ShipForecastJob
         double? wallClockBudgetSec = null,
         Func<double>? wallClockSec = null,
         EventBody? frameBody = null,
-        string? rebuildKey = null)
+        string? rebuildKey = null,
+        ShipForecastFrameMode frameMode = ShipForecastFrameMode.Anchor)
     {
         Builder = builder;
         Model = model;
@@ -37,6 +38,7 @@ public sealed class ShipForecastJob
         WallClockSec = wallClockSec;
         FrameBody = frameBody;
         RebuildKey = rebuildKey;
+        FrameMode = frameMode;
     }
 
     internal ShipForecastBuilder Builder { get; }
@@ -77,9 +79,17 @@ public sealed class ShipForecastJob
 
     /// <summary>
     /// Тело рамки прогноза (тикет 59): обе линии рисуются в его системе отсчёта; null — прежнее
-    /// якорное правило (<c>ChooseFrameBody</c>) для headless-вызовов без вида.
+    /// якорное правило (<c>ChooseFrameBody</c>) для headless-вызовов без вида. Действует только
+    /// в режиме рамки <see cref="ShipForecastFrameMode.Anchor"/>.
     /// </summary>
     internal EventBody? FrameBody { get; }
+
+    /// <summary>
+    /// Правило тела рамки линий прогноза (тикет 82): Anchor — якорная рамка (и
+    /// <see cref="FrameBody"/>, если задана), PerNode/Helio — поузловые рамки со стыковыми
+    /// узлами на границе доминирования.
+    /// </summary>
+    internal ShipForecastFrameMode FrameMode { get; }
 
     /// <summary>
     /// Ключ пересборки (тикет 81): подпись входов задания, меняющих траекторию без смены
@@ -181,7 +191,8 @@ public sealed class ShipForecastProducer
                 job.AnchorGameTimeSec,
                 job.Side,
                 job.ApproachBodyId,
-                job.Generation);
+                job.Generation,
+                job.FrameMode);
             _side = job.Side;
             _approachBodyId = job.ApproachBodyId;
             _generation = job.Generation;
@@ -201,18 +212,28 @@ public sealed class ShipForecastProducer
             LastProduceRebuiltCache = false;
         }
 
-        // Тело рамки: явное из задания (уровень вида, тикет 59) или прежнее якорное правило для
-        // headless-вызовов. При смене тела относительные положения узлов пересчитываются по
-        // эфемеридам (RebaseFrameBody), без переинтегрирования траектории.
-        var frameBody = job.FrameBody ?? job.Builder.ChooseFrameBody(job.ShipState, job.AnchorGameTimeSec);
-        job.Builder.RebaseFrameBody(_cache!, frameBody);
+        // Тело рамки (тикеты 59, 82): в режиме Anchor — явное тело из задания или прежнее
+        // якорное правило; смена тела пересчитывает относительные положения по эфемеридам
+        // (RebaseFrameBody). В режимах PerNode/Helio смена правила (уровня вида) пересчитывает
+        // рамки всех узлов поузлово (ReassignFrames), тоже без переинтегрирования.
+        var producerCache = _cache!;
+        if (job.FrameMode != producerCache.FrameMode)
+        {
+            job.Builder.ReassignFrames(producerCache, job.FrameMode);
+        }
 
-        _cache!.LastHorizonEndGameTimeSec = job.HorizonEndGameTimeSec;
+        if (job.FrameMode == ShipForecastFrameMode.Anchor)
+        {
+            var frameBody = job.FrameBody ?? job.Builder.ChooseFrameBody(job.ShipState, job.AnchorGameTimeSec);
+            job.Builder.RebaseFrameBody(producerCache, frameBody);
+        }
+
+        producerCache.LastHorizonEndGameTimeSec = job.HorizonEndGameTimeSec;
         var extended = false;
-        if (_cache.CoveredUntilGameTimeSec < job.HorizonEndGameTimeSec - Simulation.TimeEpsilonValue)
+        if (producerCache.CoveredUntilGameTimeSec < job.HorizonEndGameTimeSec - Simulation.TimeEpsilonValue)
         {
             job.Builder.Extend(
-                _cache,
+                producerCache,
                 job.Model,
                 job.HorizonEndGameTimeSec,
                 job.ApproachBody,
@@ -224,22 +245,22 @@ public sealed class ShipForecastProducer
 
         // Полное покрытие отвечает текущему поколению: хвост после изменения достроен и линия
         // снова свежая. Неполное — отвечает поколению последнего полного покрытия.
-        var complete = _cache.CoveredUntilGameTimeSec >= job.HorizonEndGameTimeSec - Simulation.TimeEpsilonValue;
+        var complete = producerCache.CoveredUntilGameTimeSec >= job.HorizonEndGameTimeSec - Simulation.TimeEpsilonValue;
         if (complete)
         {
-            _cache.CompleteGeneration = job.Generation;
+            producerCache.CompleteGeneration = job.Generation;
         }
 
         // Срез кэша по горизонту: укорачивание горизонта (зум) не переинтегрирует линию,
         // наружные узлы остаются в кэше для возврата к дальнему обзору.
-        var nodeCount = _cache.Nodes.Count;
-        while (nodeCount > 1 && _cache.Nodes[nodeCount - 1].GameTimeSec > job.HorizonEndGameTimeSec + Simulation.TimeEpsilonValue)
+        var nodeCount = producerCache.Nodes.Count;
+        while (nodeCount > 1 && producerCache.Nodes[nodeCount - 1].GameTimeSec > job.HorizonEndGameTimeSec + Simulation.TimeEpsilonValue)
         {
             nodeCount--;
         }
 
-        var eventCount = _cache.Events.Count;
-        while (eventCount > 0 && _cache.Events[eventCount - 1].GameTimeSec > job.HorizonEndGameTimeSec + Simulation.TimeEpsilonValue)
+        var eventCount = producerCache.Events.Count;
+        while (eventCount > 0 && producerCache.Events[eventCount - 1].GameTimeSec > job.HorizonEndGameTimeSec + Simulation.TimeEpsilonValue)
         {
             eventCount--;
         }
@@ -247,14 +268,14 @@ public sealed class ShipForecastProducer
         // Публикация без копирования (тикет 56): продления не было и срез совпал с прошлым
         // (пауза, полный кэш, тот же якорь и тело рамки) — значения прогноза идентичны прошлым,
         // возвращаем прежний экземпляр, не собирая заново массив десятков тысяч узлов.
-        var computedUntilGameTimeSec = Math.Min(_cache.CoveredUntilGameTimeSec, job.HorizonEndGameTimeSec);
+        var computedUntilGameTimeSec = Math.Min(producerCache.CoveredUntilGameTimeSec, job.HorizonEndGameTimeSec);
         if (!extended
             && _published is { } published
             && nodeCount == _publishedNodeCount
             && eventCount == _publishedEventCount
             && _publishedAnchorGameTimeSec.Equals(job.AnchorGameTimeSec)
             && _publishedComputedUntilGameTimeSec.Equals(computedUntilGameTimeSec)
-            && string.Equals(_publishedFrameBodyId, _cache.FrameBody.Id, StringComparison.Ordinal))
+            && string.Equals(_publishedFrameBodyId, producerCache.FrameBody.Id, StringComparison.Ordinal))
         {
             return published;
         }
@@ -264,7 +285,7 @@ public sealed class ShipForecastProducer
         var nodes = new ShipPredictionNode[nodeCount];
         for (var index = 0; index < nodeCount; index++)
         {
-            nodes[index] = _cache.Nodes[index];
+            nodes[index] = producerCache.Nodes[index];
         }
 
         var prediction = new ShipPrediction
@@ -273,24 +294,24 @@ public sealed class ShipForecastProducer
             AnchorStateHash = job.AnchorStateHash,
             HorizonEndGameTimeSec = job.HorizonEndGameTimeSec,
             ComputedUntilGameTimeSec = computedUntilGameTimeSec,
-            Stop = complete ? PredictionStop.ReachedHorizon : _cache.LastStop,
-            StepCount = extended ? _cache.LastStepCount : 0,
+            Stop = complete ? PredictionStop.ReachedHorizon : producerCache.LastStop,
+            StepCount = extended ? producerCache.LastStepCount : 0,
             Nodes = nodes,
-            // Сегменты с габаритами считаются один раз здесь, а не в кадре (тикет 56):
-            // кадр отсекает невидимые блоки за O(1), не проецируя их узлы на экран.
-            Segments = PredictionSegment.Build(nodes, nodeCount),
-            Events = _cache.Events.Take(eventCount).ToArray(),
+            // Сегменты с габаритами считаются один раз здесь, а не в кадре (тикеты 56, 82):
+            // кадр отсекает невидимые блоки за O(1); блок рвётся и на смене рамки узлов.
+            Segments = PredictionSegment.Build(nodes, nodeCount, producerCache.FrameBody.Id),
+            Events = producerCache.Events.Take(eventCount).ToArray(),
             ApproachBodyId = job.ApproachBodyId,
-            FrameBodyId = _cache.FrameBody.Id,
+            FrameBodyId = producerCache.FrameBody.Id,
             Side = job.Side,
-            Generation = complete ? job.Generation : _cache.CompleteGeneration,
+            Generation = complete ? job.Generation : producerCache.CompleteGeneration,
         };
         _published = prediction;
         _publishedNodeCount = nodeCount;
         _publishedEventCount = eventCount;
         _publishedAnchorGameTimeSec = job.AnchorGameTimeSec;
         _publishedComputedUntilGameTimeSec = computedUntilGameTimeSec;
-        _publishedFrameBodyId = _cache.FrameBody.Id;
+        _publishedFrameBodyId = producerCache.FrameBody.Id;
         return prediction;
     }
 

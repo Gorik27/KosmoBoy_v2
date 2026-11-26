@@ -18,8 +18,23 @@ internal sealed class ShipForecastCache
     /// <summary>Тело сближения, для которого искались события; null — события не ищутся; часть ключа кэша.</summary>
     public required string? ApproachBodyId { get; init; }
 
-    /// <summary>Тело рамки, на которое выровнены относительные положения узлов.</summary>
+    /// <summary>Тело рамки, на которое выровнены относительные положения узлов (режим Anchor).</summary>
     public required EventBody FrameBody { get; set; }
+
+    /// <summary>
+    /// Правило тела рамки, по которому построены узлы кэша (тикет 82). Смена правила
+    /// (переключение уровня вида) пересчитывает рамки и относительные положения всех узлов
+    /// по эфемеридам — <c>ShipForecastBuilder.ReassignFrames</c>, без переинтегрирования.
+    /// </summary>
+    public ShipForecastFrameMode FrameMode { get; set; } = ShipForecastFrameMode.Anchor;
+
+    /// <summary>
+    /// Случился ли вдоль линии первый вход в доминирование планеты (правило Helio, тикет 80):
+    /// до этого события все узлы рисуются в рамке звезды, после — по узлу. Флаг «прилипший»:
+    /// скольжение кэша выбрасывает прошедшие узлы вместе с точкой входа, но само событие
+    /// состоялось. На режимах Anchor/PerNode не используется.
+    /// </summary>
+    public bool HelioFrameEntered { get; set; }
 
     /// <summary>Узлы по возрастанию времени; первый — состояние на якоре, последний — край покрытия.</summary>
     public List<ShipPredictionNode> Nodes { get; } = [];

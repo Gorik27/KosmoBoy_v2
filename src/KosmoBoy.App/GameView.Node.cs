@@ -158,8 +158,8 @@ internal sealed partial class GameView
             return null;
         }
 
-        var frameBody = FindFrameBody(ballistic.FrameBodyId);
-        if (frameBody is null)
+        var anchorFrameBody = FindFrameBody(ballistic.FrameBodyId);
+        if (anchorFrameBody is null)
         {
             return null;
         }
@@ -167,10 +167,14 @@ internal sealed partial class GameView
         // Момент узла позади якоря линии (прожиг уже начался): маркер остаётся на карте,
         // привязанный к текущей точке узла, до самой отсечки (тикет 81).
         var projectedTimeSec = Math.Max(node.TimeSec, ballistic.Nodes[0].GameTimeSec);
-        if (!TryProjectTimeOnForecast(ballistic, projectedTimeSec, out var relPos, out var worldPos, out var worldVel))
+        if (!TryProjectTimeOnForecast(
+                ballistic, projectedTimeSec, out var relPos, out var worldPos, out var worldVel, out var drawFrameId))
         {
             return null;
         }
+
+        // Точка рисуется в рамке своего сегмента (тикет 82); вне сегментов — в якорной рамке.
+        var frameBody = FindFrameBody(drawFrameId) ?? anchorFrameBody;
 
         NodeFrameInfo frame;
         try
@@ -272,9 +276,9 @@ internal sealed partial class GameView
             _snapshot.GameTimeSec,
             _nodeInPlan,
             editable,
-            frameBody.PositionM,
-            frameBody.PositionM + relPos,
-            _camera.WorldToScreen(frameBody.PositionM + relPos),
+            ForecastFollowsEphemeris ? Vec2.Zero : frameBody.PositionM,
+            ForecastFollowsEphemeris ? relPos : frameBody.PositionM + relPos,
+            _camera.WorldToScreen(ForecastFollowsEphemeris ? relPos : frameBody.PositionM + relPos),
             frame,
             postElements,
             postPeriodSec,
@@ -283,8 +287,13 @@ internal sealed partial class GameView
             anchorPeriodSec);
     }
 
-    private BodySnapshot? FindFrameBody(string frameBodyId)
+    private BodySnapshot? FindFrameBody(string? frameBodyId)
     {
+        if (frameBodyId is null)
+        {
+            return null;
+        }
+
         foreach (var body in Bodies)
         {
             if (string.Equals(body.Id, frameBodyId, StringComparison.Ordinal))
@@ -300,18 +309,21 @@ internal sealed partial class GameView
 
     /// <summary>
     /// Точка прогноза в момент <paramref name="timeSec"/>: относительная позиция для отрисовки
-    /// (полилиния), мировые позиция и скорость для математики узла. Бинарный поиск по узлам.
+    /// (рамка берётся из сегмента, содержащего момент, — тикет 82), мировые позиция и скорость
+    /// для математики узла. Интерполяция внутри одного сегмента не пересекает смену рамки.
     /// </summary>
-    private static bool TryProjectTimeOnForecast(
+    private bool TryProjectTimeOnForecast(
         ShipPrediction prediction,
         double timeSec,
         out Vec2 relativePosition,
         out Vec2 worldPosition,
-        out Vec2 worldVelocity)
+        out Vec2 worldVelocity,
+        out string? frameBodyId)
     {
         relativePosition = Vec2.Zero;
         worldPosition = Vec2.Zero;
         worldVelocity = Vec2.Zero;
+        frameBodyId = null;
         var nodes = prediction.Nodes;
         var first = nodes[0];
         var last = nodes[^1];
@@ -320,30 +332,79 @@ internal sealed partial class GameView
             return false;
         }
 
-        var low = 0;
-        var high = nodes.Count - 1;
-        while (high - low > 1)
+        // Сегмент с моментом: граница смены рамки — общая точка соседних сегментов, поэтому
+        // момент на стыке попадает в любой из них; интерполяция внутри одного сегмента.
+        foreach (var segment in prediction.Segments)
         {
-            var middle = (low + high) / 2;
+            var segmentEnd = segment.StartIndex + segment.NodeCount - 1;
+            if (timeSec < nodes[segment.StartIndex].GameTimeSec
+                || timeSec > nodes[segmentEnd].GameTimeSec)
+            {
+                continue;
+            }
+
+            var low = segment.StartIndex;
+            var high = segmentEnd;
+            while (high - low > 1)
+            {
+                var middle = (low + high) / 2;
+                if (nodes[middle].GameTimeSec <= timeSec)
+                {
+                    low = middle;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+
+            var a = nodes[low];
+            var b = nodes[high];
+            var span = b.GameTimeSec - a.GameTimeSec;
+            var t = span > 1e-9 ? (timeSec - a.GameTimeSec) / span : 0;
+            // Позиция для отрисовки по конвенции уровня вида (тикет 82): гелиовид — абсолютная,
+            // планетный/корабельный — относительно тела рамки «сейчас».
+            relativePosition = ForecastFollowsEphemeris
+                ? a.State.Motion.PositionM + ((b.State.Motion.PositionM - a.State.Motion.PositionM) * t)
+                : a.RelativePositionM + ((b.RelativePositionM - a.RelativePositionM) * t);
+            var aState = a.State.Motion;
+            var bState = b.State.Motion;
+            worldPosition = aState.PositionM + ((bState.PositionM - aState.PositionM) * t);
+            worldVelocity = aState.VelocityMS + ((bState.VelocityMS - aState.VelocityMS) * t);
+            frameBodyId = a.FrameBodyId ?? prediction.FrameBodyId;
+            return true;
+        }
+
+        // Сегментов нет (предпросмотр до публикации): прежний бинарный поиск по узлам.
+        var fallbackLow = 0;
+        var fallbackHigh = nodes.Count - 1;
+        while (fallbackHigh - fallbackLow > 1)
+        {
+            var middle = (fallbackLow + fallbackHigh) / 2;
             if (nodes[middle].GameTimeSec <= timeSec)
             {
-                low = middle;
+                fallbackLow = middle;
             }
             else
             {
-                high = middle;
+                fallbackHigh = middle;
             }
         }
 
-        var a = nodes[low];
-        var b = nodes[high];
-        var span = b.GameTimeSec - a.GameTimeSec;
-        var t = span > 1e-9 ? (timeSec - a.GameTimeSec) / span : 0;
-        relativePosition = a.RelativePositionM + ((b.RelativePositionM - a.RelativePositionM) * t);
-        var aState = a.State.Motion;
-        var bState = b.State.Motion;
-        worldPosition = aState.PositionM + ((bState.PositionM - aState.PositionM) * t);
-        worldVelocity = aState.VelocityMS + ((bState.VelocityMS - aState.VelocityMS) * t);
+        var aNode = nodes[fallbackLow];
+        var bNode = nodes[fallbackHigh];
+        var fallbackSpan = bNode.GameTimeSec - aNode.GameTimeSec;
+        var fraction = fallbackSpan > 1e-9 ? (timeSec - aNode.GameTimeSec) / fallbackSpan : 0;
+        // Та же конвенция отрисовки, что и в ветке по сегментам (тикет 82).
+        relativePosition = ForecastFollowsEphemeris
+            ? aNode.State.Motion.PositionM
+                + ((bNode.State.Motion.PositionM - aNode.State.Motion.PositionM) * fraction)
+            : aNode.RelativePositionM + ((bNode.RelativePositionM - aNode.RelativePositionM) * fraction);
+        var aMotion = aNode.State.Motion;
+        var bMotion = bNode.State.Motion;
+        worldPosition = aMotion.PositionM + ((bMotion.PositionM - aMotion.PositionM) * fraction);
+        worldVelocity = aMotion.VelocityMS + ((bMotion.VelocityMS - aMotion.VelocityMS) * fraction);
+        frameBodyId = aNode.FrameBodyId ?? prediction.FrameBodyId;
         return true;
     }
 
@@ -353,22 +414,24 @@ internal sealed partial class GameView
     private double NodeDeltaVPerPx(NodeContext ctx) =>
         Math.Max(0.5, Math.Sqrt(ctx.Frame.GravitationalParameterM3PerS2 / Math.Max(1, ctx.Frame.RelativePositionM.Length)) / 600);
 
-    /// <summary>Проекция указателя на нарисованную баллистическую линию; false — дальше допуска.</summary>
+    /// <summary>
+    /// Проекция указателя на нарисованную баллистическую линию; false — дальше допуска.
+    /// Линия рисуется по сегментам со своими рамками (тикет 82): сегмент проецируется
+    /// в системе отсчёта своего тела.
+    /// </summary>
     private bool TryProjectPointerOnForecastLine(
         ShipPrediction prediction,
         Point pointer,
         double tolerancePx,
         out double timeSec,
         out Vec2 relativePosition,
+        out string? frameBodyId,
         double? minTimeSec = null,
         double? maxTimeSec = null)
     {
         timeSec = 0;
         relativePosition = Vec2.Zero;
-        if (FindFrameBody(prediction.FrameBodyId) is not { } frameBody)
-        {
-            return false;
-        }
+        frameBodyId = null;
 
         var lastIndex = ForecastHorizon.LastDrawableNodeIndex(
             prediction.Nodes,
@@ -381,41 +444,52 @@ internal sealed partial class GameView
 
         var nodes = prediction.Nodes;
         var stride = Math.Max(1, lastIndex / 800);
-        var frameOffset = frameBody.PositionM;
         var bestDistance = tolerancePx;
         var bestTime = 0.0;
         var bestRelative = Vec2.Zero;
+        var bestFrameBodyId = prediction.FrameBodyId;
         var found = false;
 
-        for (var index = 1; index <= lastIndex; index += stride)
+        foreach (var segment in prediction.Segments)
         {
-            var a = nodes[index - 1];
-            var b = nodes[Math.Min(index, lastIndex)];
-            // Окно времени (тикет 81): при перетаскивании узла смотрим только сегменты
-            // около текущего момента — иначе проекция прыгает на чужой виток линии.
-            if (b.GameTimeSec < minTimeSec || a.GameTimeSec > maxTimeSec)
+            var frameBody = FindFrameBody(segment.FrameBodyId);
+            var start = segment.StartIndex == 0 ? 1 : segment.StartIndex;
+            var end = Math.Min(segment.StartIndex + segment.NodeCount, lastIndex + 1);
+            for (var index = start; index < end; index += stride)
             {
-                continue;
-            }
+                var a = nodes[index - 1];
+                var b = nodes[Math.Min(index, end - 1)];
+                // Окно времени (тикет 81): при перетаскивании узла смотрим только сегменты
+                // около текущего момента — иначе проекция прыгает на чужой виток линии.
+                if (b.GameTimeSec < minTimeSec || a.GameTimeSec > maxTimeSec)
+                {
+                    continue;
+                }
 
-            var aScreen = _camera.WorldToScreen(frameOffset + a.RelativePositionM);
-            var bScreen = _camera.WorldToScreen(frameOffset + b.RelativePositionM);
-            var segment = bScreen - aScreen;
-            var lengthSquared = (segment.X * segment.X) + (segment.Y * segment.Y);
-            var t = lengthSquared > 1e-9
-                ? Math.Clamp(((pointer.X - aScreen.X) * segment.X) + ((pointer.Y - aScreen.Y) * segment.Y) / lengthSquared, 0, 1)
-                : 0;
-            var q = aScreen + (segment * t);
-            var distance = Math.Sqrt(Math.Pow(pointer.X - q.X, 2) + Math.Pow(pointer.Y - q.Y, 2));
-            if (distance < bestDistance)
-            {
-                bestDistance = distance;
-                var span = b.GameTimeSec - a.GameTimeSec;
-                var timeFraction = span > 1e-9 ? t : 0;
-                bestTime = a.GameTimeSec + (span * timeFraction);
-                bestRelative = a.RelativePositionM
-                    + ((b.RelativePositionM - a.RelativePositionM) * timeFraction);
-                found = true;
+                var aScreen = _camera.WorldToScreen(ForecastNodeWorld(a, frameBody));
+                var bScreen = _camera.WorldToScreen(ForecastNodeWorld(b, frameBody));
+                var segmentVector = bScreen - aScreen;
+                var lengthSquared = (segmentVector.X * segmentVector.X) + (segmentVector.Y * segmentVector.Y);
+                var t = lengthSquared > 1e-9
+                    ? Math.Clamp(((pointer.X - aScreen.X) * segmentVector.X) + ((pointer.Y - aScreen.Y) * segmentVector.Y) / lengthSquared, 0, 1)
+                    : 0;
+                var q = aScreen + (segmentVector * t);
+                var distance = Math.Sqrt(Math.Pow(pointer.X - q.X, 2) + Math.Pow(pointer.Y - q.Y, 2));
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    var span = b.GameTimeSec - a.GameTimeSec;
+                    var timeFraction = span > 1e-9 ? t : 0;
+                    bestTime = a.GameTimeSec + (span * timeFraction);
+                    // Позиция для отрисовки — по конвенции уровня вида (тикет 82).
+                    bestRelative = ForecastFollowsEphemeris
+                        ? a.State.Motion.PositionM
+                            + ((b.State.Motion.PositionM - a.State.Motion.PositionM) * timeFraction)
+                        : a.RelativePositionM
+                            + ((b.RelativePositionM - a.RelativePositionM) * timeFraction);
+                    bestFrameBodyId = a.FrameBodyId ?? segment.FrameBodyId;
+                    found = true;
+                }
             }
         }
 
@@ -426,6 +500,7 @@ internal sealed partial class GameView
 
         timeSec = bestTime;
         relativePosition = bestRelative;
+        frameBodyId = bestFrameBodyId;
         return true;
     }
 
@@ -447,7 +522,7 @@ internal sealed partial class GameView
         {
             // Постановка: клик рядом с баллистической линией ставит узел (тикет 81).
             if (_shipBallisticPrediction is { } ballistic
-                && TryProjectPointerOnForecastLine(ballistic, point, NodeLineHitPx, out var timeSec, out _))
+                && TryProjectPointerOnForecastLine(ballistic, point, NodeLineHitPx, out var timeSec, out _, out _))
             {
                 CreateNodeAt(timeSec);
                 return true;
@@ -488,7 +563,7 @@ internal sealed partial class GameView
 
         // Узел один на корабль: попытка поставить второй отклоняется баннером (тикет 81).
         if (_shipBallisticPrediction is { } existingPrediction
-            && TryProjectPointerOnForecastLine(existingPrediction, point, NodeLineHitPx, out _, out _))
+            && TryProjectPointerOnForecastLine(existingPrediction, point, NodeLineHitPx, out _, out _, out _))
         {
             ShowNodeBanner("У корабля уже есть узел: правьте текущий — второй не ставится.");
             return true;
@@ -618,6 +693,7 @@ internal sealed partial class GameView
                         3 * NodeLineHitPx,
                         out var windowTimeSec,
                         out _,
+                        out _,
                         minTimeSec: draggedNode.TimeSec - halfWindow,
                         maxTimeSec: draggedNode.TimeSec + halfWindow))
                 {
@@ -625,7 +701,7 @@ internal sealed partial class GameView
                 }
             }
             else if (_shipBallisticPrediction is { } fallbackPrediction
-                && TryProjectPointerOnForecastLine(fallbackPrediction, point, 3 * NodeLineHitPx, out var timeSec, out _))
+                && TryProjectPointerOnForecastLine(fallbackPrediction, point, 3 * NodeLineHitPx, out var timeSec, out _, out _))
             {
                 SetNodeTimeFromDrag(ctx, timeSec);
             }
@@ -1225,11 +1301,11 @@ internal sealed partial class GameView
             previewGoalSec,
             previewManeuver,
             NodeRebuildKey,
-            frameBodyId: _shipBallisticPrediction?.FrameBodyId);
+            frameMode: ForecastFrameMode());
     }
 
     /// <summary>Живая ветка: предпросмотр узла считается в отдельном фоновом работнике.</summary>
-    private void UpdateNodePreviewLive(double goalSec, string anchorStateHash, string? frameBodyId)
+    private void UpdateNodePreviewLive(double goalSec, string anchorStateHash, ShipForecastFrameMode frameMode)
     {
         if (BuildNodeContext() is not { } ctx)
         {
@@ -1269,7 +1345,7 @@ internal sealed partial class GameView
             previewManeuver,
             NodeRebuildKey,
             anchorStateHash,
-            frameBodyId: frameBodyId,
+            frameMode: frameMode,
             generation: _nodeRevision));
     }
 
@@ -1308,17 +1384,21 @@ internal sealed partial class GameView
         if (!_nodePointerOverMap
             || _showHelp
             || _shipBallisticPrediction is not { } ballistic
-            || !TryProjectPointerOnForecastLine(ballistic, _nodePointer, NodeLineHitPx, out var timeSec, out var relPos))
+            || !TryProjectPointerOnForecastLine(ballistic, _nodePointer, NodeLineHitPx, out var timeSec, out var relPos, out var ghostFrameId))
         {
             return;
         }
 
-        if (FindFrameBody(ballistic.FrameBodyId) is not { } frameBody)
+        // Призрак рисуется в конвенции уровня вида (тикет 82): на гелиовиде relPos уже
+        // абсолютная позиция, на планетном/корабельном — относительно тела рамки «сейчас».
+        var ghostFrameBody = FindFrameBody(ghostFrameId) ?? FindFrameBody(ballistic.FrameBodyId);
+        if (ghostFrameBody is null)
         {
             return;
         }
 
-        var ghostPoint = _camera.WorldToScreen(frameBody.PositionM + relPos);
+        var ghostPoint = _camera.WorldToScreen(
+            ForecastFollowsEphemeris ? relPos : ghostFrameBody.PositionM + relPos);
         context.DrawEllipse(NodeGhostBrush, NodeGhostPen, ghostPoint, 5, 5);
         var now = _snapshot?.GameTimeSec ?? 0;
         Text(
@@ -1481,7 +1561,7 @@ internal sealed partial class GameView
     /// <summary>Пунктирная линия предпросмотра после узла — тот же численный предрасчёт.</summary>
     private void DrawNodePreviewLine(DrawingContext context, ShipPrediction preview)
     {
-        if (preview.Nodes.Count < 2 || FindFrameBody(preview.FrameBodyId) is not { } frameBody)
+        if (preview.Nodes.Count < 2)
         {
             return;
         }
@@ -1495,17 +1575,29 @@ internal sealed partial class GameView
             return;
         }
 
-        var frameOffset = frameBody.PositionM;
-        var previous = _camera.WorldToScreen(frameOffset + preview.Nodes[0].RelativePositionM);
-        for (var index = 1; index <= lastIndex; index++)
+        // Сегменты со своими рамками (тикет 82): позиция узла — по конвенции уровня вида
+        // (ForecastNodeWorld); стык — общая точка соседних сегментов, излом не сглаживается.
+        foreach (var segment in preview.Segments)
         {
-            var point = _camera.WorldToScreen(frameOffset + preview.Nodes[index].RelativePositionM);
-            var dx = point.X - previous.X;
-            var dy = point.Y - previous.Y;
-            if ((dx * dx) + (dy * dy) >= 2.25)
+            var frameBody = FindFrameBody(segment.FrameBodyId);
+            var start = segment.StartIndex == 0 ? 0 : segment.StartIndex;
+            var end = Math.Min(segment.StartIndex + segment.NodeCount, lastIndex + 1);
+            if (end - start < 1)
             {
-                context.DrawLine(NodePreviewPen, previous, point);
-                previous = point;
+                continue;
+            }
+
+            var previous = _camera.WorldToScreen(ForecastNodeWorld(preview.Nodes[start], frameBody));
+            for (var index = start + 1; index < end; index++)
+            {
+                var point = _camera.WorldToScreen(ForecastNodeWorld(preview.Nodes[index], frameBody));
+                var dx = point.X - previous.X;
+                var dy = point.Y - previous.Y;
+                if ((dx * dx) + (dy * dy) >= 2.25)
+                {
+                    context.DrawLine(NodePreviewPen, previous, point);
+                    previous = point;
+                }
             }
         }
     }
