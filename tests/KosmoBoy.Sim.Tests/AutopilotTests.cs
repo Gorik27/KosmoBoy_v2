@@ -25,8 +25,9 @@ public sealed class AutopilotTests
         Assert.Equal(AdvanceStop.Order, result.Reason);
         Assert.Equal(600, result.ReachedGameTimeSec, 6);
 
-        // Прожиг начинается сразу после доворота (около 600 с): доводим мир до конца доворота.
-        SandboxScenario.AdvanceThrough(simulation, 700);
+        // Прожиг начинается сразу после доворота (около 600 с): доводим мир почти до отсечки
+        // (100 м/с — около 37 с прожига), затем доходим до Completed порциями.
+        SandboxScenario.AdvanceThrough(simulation, 630);
 
         var events = simulation.DrainEvents();
         var turnStarted = Assert.Single(events, item => item.Kind == SimEventKind.AttitudeTurnStarted);
@@ -38,13 +39,25 @@ public sealed class AutopilotTests
             $"Разворот начался в {turnStarted.GameTimeSec:0.###} с — без упреждения к прожигу в 600 с.");
         Assert.InRange(burnStarted.GameTimeSec, 600, 601);
 
-        var ship = simulation.Snapshot().Ships[0];
-        Assert.Equal(ManeuverPhase.Completed, ship.State.Maneuver!.Phase);
+        var shipAtCutoff = simulation.Snapshot().Ships[0];
+        for (var t = 640.0; t <= 700.0 && shipAtCutoff.State.Maneuver!.Phase != ManeuverPhase.Completed; t += 2.0)
+        {
+            SandboxScenario.AdvanceThrough(simulation, t);
+            shipAtCutoff = simulation.Snapshot().Ships[0];
+        }
+
+        Assert.Equal(ManeuverPhase.Completed, shipAtCutoff.State.Maneuver!.Phase);
+        // Тикет 89: прожиг prograde — это сопровождение ТЕКУЩЕГО направления планетоцентрической
+        // скорости, а не застывшего DirectionRad из плана. Сравниваем на границе отсечки:
+        // после Completed контур молчит и корпус свободно дрейфует.
+        var velocityAngleRad = Math.Atan2(
+            shipAtCutoff.RelativeState.VelocityMS.Y,
+            shipAtCutoff.RelativeState.VelocityMS.X);
         Assert.True(
-            Math.Abs(NormalizeAngle(ship.State.AngleRad - ship.State.Maneuver.DirectionRad)) <= 0.01,
-            "Корпус должен быть довёрнут к направлению прожига.");
+            Math.Abs(NormalizeAngle(shipAtCutoff.State.AngleRad - velocityAngleRad)) <= 0.01,
+            "Корпус должен быть довёрнут к текущему направлению скорости.");
         Assert.True(
-            ship.Performance.RcsPropellantKg < rcsBeforeKg,
+            shipAtCutoff.Performance.RcsPropellantKg < rcsBeforeKg,
             "Автопилот должен израсходовать RCS-топливо.");
     }
 

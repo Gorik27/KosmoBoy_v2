@@ -26,8 +26,12 @@ internal readonly record struct ShipStepResult(
 /// разворот ускоряется.
 ///
 /// Автопилот — разгон, торможение и мёртвая зона: корпус доворачивается к цели, пока не войдёт
-/// в неё с малой угловой скоростью. Последний прожиг не дробится меньше <c>MinimumStepSec</c>:
-/// остаток Δv ниже минимального импульса шага не дожигается, а показывается как ошибка отсечки.
+/// в неё с малой угловой скоростью. Контур ориентации не выключается на время горения (тикет 89):
+/// он активен в развороте, удержании и прожиге; цель у скоростных пресетов живая — угол и
+/// угловая скорость планетоцентрического направления тяги (<see cref="BurnGuidance"/>), у
+/// <c>Fixed</c> — заданный мировой угол. Последний прожиг не дробится меньше
+/// <c>MinimumStepSec</c>: остаток Δv ниже минимального импульса шага не дожигается, а
+/// показывается как ошибка отсечки.
 /// </summary>
 internal static class ShipDynamics
 {
@@ -46,7 +50,8 @@ internal static class ShipDynamics
         GravityField field,
         double attitudeQuantumSec,
         double minimumStepSec,
-        double manualThrottleRatePerSec)
+        double manualThrottleRatePerSec,
+        BurnGuidance burnGuidance)
     {
         if (!(stepSec > 0))
         {
@@ -54,6 +59,11 @@ internal static class ShipDynamics
         }
 
         var tanks = state.Tanks.ToArray();
+        // Ориентация на начало шага — она же старт интерполяции сегмента тяги (тикет 89):
+        // контур доворачивает корпус в течение шага, а тяга за это время ведёт себя по углу
+        // и скорости начала шага. Без контура в прожиге значения совпадают с прежними до бита.
+        var thrustAngleRad = state.AngleRad;
+        var thrustAngularVelocityRadPerSec = state.AngularVelocityRadPerSec;
         var angle = state.AngleRad;
         var angularVelocity = state.AngularVelocityRadPerSec;
         var events = new List<ShipStepEvent>();
@@ -71,6 +81,8 @@ internal static class ShipDynamics
                 state,
                 model,
                 maneuver,
+                AttitudeTarget(maneuver, burnGuidance),
+                stopOnAligned: true,
                 startTimeSec,
                 stepSec,
                 angle,
@@ -97,6 +109,31 @@ internal static class ShipDynamics
                     ShipStepEventKind.ResourceExhausted,
                     "RCS-топливо кончилось: разворот корпуса не завершён, прожиг не начнётся."));
             }
+        }
+        else if (state.Maneuver is { Kind: ManeuverKind.Burn, Phase: ManeuverPhase.Holding or ManeuverPhase.Burning } burnHull
+                 && !manualAttitudeActive)
+        {
+            // Контур ориентации в удержании и на горении (тикет 89): у скоростных пресетов
+            // корпус сопровождает поворачивающееся направление тяги, у Fixed — держит заданный
+            // угол (в мёртвой зоне реле молчит, поэтому траектории Fixed без ручного
+            // вмешательства побитово прежние). Событий контур здесь не плодит: разворот уже
+            // завершён; исчерпание актуаторов прожиг не останавливает — корпус перестаёт
+            // доворачивать, тяга продолжает идти по текущей оси.
+            var (newAngle, newAngularVelocity, _, _, _) = IntegrateAttitude(
+                state,
+                model,
+                burnHull,
+                AttitudeTarget(burnHull, burnGuidance),
+                stopOnAligned: false,
+                startTimeSec,
+                stepSec,
+                angle,
+                angularVelocity,
+                tanks,
+                attitudeQuantumSec);
+
+            angle = newAngle;
+            angularVelocity = newAngularVelocity;
         }
 
         if (manualAttitudeActive && manual is { } manualAttitude)
@@ -160,7 +197,9 @@ internal static class ShipDynamics
                 field,
                 minimumStepSec,
                 eventList,
-                resourceExhausted);
+                resourceExhausted,
+                thrustAngleRad,
+                thrustAngularVelocityRadPerSec);
         }
 
         if (current.Manual is { EngineOn: true, Throttle: > 0 } manualBurn)
@@ -403,12 +442,31 @@ internal static class ShipDynamics
             exhausted);
     }
 
-    /// <summary>Доворот корпуса с разгоном, торможением и мёртвой зоной; расход RCS-топлива.</summary>
+    /// <summary>
+    /// Цель контура для маневра (тикет 89): у скоростного прожига — живая цель от вызывающего
+    /// (угол и скорость планетоцентрического направления тяги), у Fixed и доворотов — застывший
+    /// угол из плана маневра.
+    /// </summary>
+    private static BurnGuidance AttitudeTarget(ShipManeuver maneuver, BurnGuidance liveTarget) =>
+        BurnGuidance.NeedsLiveTarget(maneuver) ? liveTarget : BurnGuidance.Frozen(maneuver);
+
+    /// <summary>
+    /// Доворот корпуса к цели с разгоном, торможением и мёртвой зоной; расход RCS-топлива.
+    /// Цель — пара «угол, угловая скорость» (<see cref="BurnGuidance"/>): реле работает в
+    /// относительных координатах (ошибка угла и разность угловых скоростей), поэтому одна и та
+    /// же математика доводит корпус и до покоящегося угла (Fixed, довороты — прежнее поведение
+    /// до бита), и до вращающегося направления тяги (тикет 89). Подвижная цель внутри шага
+    /// движется линейно с угловой скоростью направления; коррекция расхождения — на границах
+    /// шага. <paramref name="stopOnAligned"/> выключает выход по выравниванию: на горении контур
+    /// сопровождает цель до конца шага, а не останавливается в ней.
+    /// </summary>
     private static (double Angle, double AngularVelocity, bool Completed, bool Exhausted, double CompletedAtSec)
         IntegrateAttitude(
             ShipState state,
             ShipModel model,
             ShipManeuver maneuver,
+            BurnGuidance target,
+            bool stopOnAligned,
             double startTimeSec,
             double stepSec,
             double angle,
@@ -455,18 +513,25 @@ internal static class ShipDynamics
             var arrivalCapSec = Math.Sqrt(2 * AttitudeDeadZoneRad / alphaMaxRadPerS2);
             chunkSec = Math.Min(chunkSec, arrivalCapSec);
 
-            var errorRad = NormalizeAngle(maneuver.DirectionRad - angle);
-            var torqueNm = TorqueCommand(errorRad, angularVelocity, alphaMaxRadPerS2, availableNm);
+            // Цель на конец подшага: живая цель движется с угловой скоростью направления,
+            // у застывшей скорость нулевая и формула вырождается в прежний постоянный угол
+            // (тикет 89). Реле сравнивает корпус с целью в относительных координатах: ошибка
+            // угла и разность угловых скоростей — до нуля, как раньше угол и скорость до нуля.
+            var targetAngleRad = target.TargetAngleRad
+                + (target.TargetAngularVelocityRadPerSec * (elapsedSec + chunkSec));
+            var relativeAngularVelocityRadPerSec = angularVelocity - target.TargetAngularVelocityRadPerSec;
+            var errorRad = NormalizeAngle(targetAngleRad - angle);
+            var torqueNm = TorqueCommand(errorRad, relativeAngularVelocityRadPerSec, alphaMaxRadPerS2, availableNm);
 
             // Точная посадка (тикет 69): когда торможение в этом подшаге выводит в мёртвую зону
             // (|error + ω·h/2| ≤ дзоны) и скорость погасится за подшаг (|ω| ≤ α·h), тормозим
             // ровно до ω = 0: на границе зоны останавливаемся без предельного цикла.
-            var stopErrorRad = errorRad + (angularVelocity * chunkSec * 0.5);
+            var stopErrorRad = errorRad + (relativeAngularVelocityRadPerSec * chunkSec * 0.5);
             var landsInDeadZone = Math.Abs(stopErrorRad) <= AttitudeDeadZoneRad
-                && Math.Abs(angularVelocity) <= alphaMaxRadPerS2 * chunkSec;
+                && Math.Abs(relativeAngularVelocityRadPerSec) <= alphaMaxRadPerS2 * chunkSec;
             if (landsInDeadZone)
             {
-                torqueNm = -inertiaKgM2 * angularVelocity / chunkSec;
+                torqueNm = -inertiaKgM2 * relativeAngularVelocityRadPerSec / chunkSec;
             }
 
             // Применить участок момента длительностью durationSec с расходом RCS (гиродин
@@ -509,14 +574,15 @@ internal static class ShipDynamics
 
             if (!landsInDeadZone && torqueNm != 0)
             {
-                var stoppingAngleRad = (angularVelocity * angularVelocity) / (2 * alphaMaxRadPerS2);
+                var stoppingAngleRad = (relativeAngularVelocityRadPerSec * relativeAngularVelocityRadPerSec)
+                    / (2 * alphaMaxRadPerS2);
 
                 if (Math.Abs(errorRad) > stoppingAngleRad)
                 {
                     // Реле ещё разгоняет к цели: если кривая торможения достигается внутри
                     // чанка, разгон обрывается на ней, дальше — торможение до нулевой скорости.
                     var approachSide = errorRad > 0 ? 1.0 : -1.0;
-                    var velocityToTargetRadPerSec = approachSide * angularVelocity;
+                    var velocityToTargetRadPerSec = approachSide * relativeAngularVelocityRadPerSec;
                     var velocityAtBrakeRadPerSec = Math.Sqrt(
                         velocityToTargetRadPerSec * velocityToTargetRadPerSec / 2
                         + alphaMaxRadPerS2 * Math.Abs(errorRad));
@@ -528,7 +594,7 @@ internal static class ShipDynamics
                         if (!exhaustedNow)
                         {
                             var restSec = chunkSec - brakeStartSec;
-                            var stopSec = Math.Abs(angularVelocity) / alphaMaxRadPerS2;
+                            var stopSec = Math.Abs(relativeAngularVelocityRadPerSec) / alphaMaxRadPerS2;
                             exhaustedNow = !ApplyTorqueSegment(
                                 brakeStartSec, Math.Min(stopSec, restSec), -approachSide * availableNm);
                             if (!exhaustedNow)
@@ -540,11 +606,11 @@ internal static class ShipDynamics
                         chunkIntegrated = true;
                     }
                 }
-                else if (angularVelocity != 0)
+                else if (relativeAngularVelocityRadPerSec != 0)
                 {
                     // Реле тормозит: если скорость гасится внутри чанка — резать чанк по
-                    // моменту остановки, хвост — выбегом (посадка ровно в ω = 0).
-                    var stopSec = Math.Abs(angularVelocity) / alphaMaxRadPerS2;
+                    // моменту остановки, хвост — выбегом (посадка ровно в ω цели).
+                    var stopSec = Math.Abs(relativeAngularVelocityRadPerSec) / alphaMaxRadPerS2;
                     if (stopSec <= chunkSec)
                     {
                         exhaustedNow = !ApplyTorqueSegment(0, stopSec, torqueNm);
@@ -598,7 +664,14 @@ internal static class ShipDynamics
             elapsedSec += chunkSec;
             remainingSec -= chunkSec;
 
-            if (IsAligned(maneuver.DirectionRad, angle, angularVelocity))
+            // Выход по выравниванию — только там, где контур передаёт корпус дальше (разворот
+            // закончен): на горении и в удержании сопровождение идёт до конца шага (тикет 89).
+            // Относительная скорость берётся ПОСЛЕ интегрирования чанка: точная посадка гасит
+            // ω внутри чанка, и устаревшее до-чанковое значение ломало завершение разворота.
+            if (stopOnAligned && IsAligned(
+                    targetAngleRad,
+                    angle,
+                    angularVelocity - target.TargetAngularVelocityRadPerSec))
             {
                 angle += angularVelocity * remainingSec;
                 return (angle, angularVelocity, Completed: true, Exhausted: false, startTimeSec + elapsedSec);
@@ -608,7 +681,11 @@ internal static class ShipDynamics
         return (angle, angularVelocity, Completed: false, Exhausted: false, startTimeSec + elapsedSec);
     }
 
-    /// <summary>Прожиг: тяга по оси корпуса, расход по Циолковскому и отсечка по накопленной Δv.</summary>
+    /// <summary>
+    /// Прожиг: тяга по оси корпуса, расход по Циолковскому и отсечка по накопленной Δv.
+    /// Ось тяги — ориентация на начало шага и её угловая скорость (тикет 89): контур
+    /// доворачивает корпус в течение того же шага, сегмент тяги интерполирует угол+ω от старта.
+    /// </summary>
     private static ShipStepResult StepBurn(
         ShipState state,
         ShipManeuver maneuver,
@@ -618,7 +695,9 @@ internal static class ShipDynamics
         GravityField field,
         double minimumStepSec,
         IReadOnlyList<ShipStepEvent> attitudeEvents,
-        bool resourceExhausted)
+        bool resourceExhausted,
+        double thrustAngleRad,
+        double thrustAngularVelocityRadPerSec)
     {
         var tanks = state.Tanks.ToArray();
         var throttle = Math.Clamp(maneuver.Throttle, 0, 1);
@@ -646,8 +725,8 @@ internal static class ShipDynamics
         }
 
         var segment = new ThrustSegment(
-            state.AngleRad,
-            state.AngularVelocityRadPerSec,
+            thrustAngleRad,
+            thrustAngularVelocityRadPerSec,
             thrustN,
             massBeforeKg,
             massFlowKgPerSec,

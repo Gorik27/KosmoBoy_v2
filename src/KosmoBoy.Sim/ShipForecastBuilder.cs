@@ -155,7 +155,7 @@ internal sealed class ShipForecastBuilder
                 break;
             }
 
-            state = AdvanceManeuverBoundary(state, model, timeSec);
+            state = AdvanceManeuverBoundary(state, model, timeSec, LiveGuidance(state, timeSec));
 
             var stepSec = Math.Min(_stepRule.Choose(state.Motion.PositionM, timeSec), horizonEndGameTimeSec - timeSec);
             stepSec = Math.Min(stepSec, NextManeuverEventSec(state, model, timeSec) - timeSec);
@@ -185,7 +185,8 @@ internal sealed class ShipForecastBuilder
                 _field,
                 _config.AttitudeQuantumSec,
                 _config.MinimumStepSec,
-                _config.ManualThrottleRatePerSec).State;
+                _config.ManualThrottleRatePerSec,
+                LiveGuidance(state, timeSec)).State;
 
             stepCount++;
 
@@ -211,7 +212,8 @@ internal sealed class ShipForecastBuilder
                         _field,
                         _config.AttitudeQuantumSec,
                         _config.MinimumStepSec,
-                        _config.ManualThrottleRatePerSec).State;
+                        _config.ManualThrottleRatePerSec,
+                        LiveGuidance(state, timeSec)).State;
                     if (ImpactAt(midState.Motion.PositionM, midSec) is not null)
                     {
                         hi = midSec;
@@ -260,7 +262,8 @@ internal sealed class ShipForecastBuilder
                         _field,
                         _config.AttitudeQuantumSec,
                         _config.MinimumStepSec,
-                        _config.ManualThrottleRatePerSec).State.Motion,
+                        _config.ManualThrottleRatePerSec,
+                        LiveGuidance(state, timeSec)).State.Motion,
                     _config.EventToleranceSec);
 
             // Событие, уже найденное на прошлом шаге, не записывается второй раз: правая граница
@@ -284,7 +287,8 @@ internal sealed class ShipForecastBuilder
                     _field,
                     _config.AttitudeQuantumSec,
                     _config.MinimumStepSec,
-                    _config.ManualThrottleRatePerSec).State;
+                    _config.ManualThrottleRatePerSec,
+                    LiveGuidance(state, timeSec)).State;
                 timeSec = closest.GameTimeSec;
                 cache.Nodes.Add(new ShipPredictionNode(
                     timeSec,
@@ -489,8 +493,10 @@ internal sealed class ShipForecastBuilder
     /// <summary>
     /// Перевести маневр на фазу, которая наступает на границе шага. Мир делает то же самое
     /// в <c>Simulation.HandleManeuverBoundaries</c>; события и предупреждения прогнозу не нужны.
+    /// Выравнивание спрашивается только у общего предиката <see cref="BurnGuidance.IsAlignedToManeuver"/>
+    /// — расхождение копий машин недопустимо (тикет 89, п. 5).
     /// </summary>
-    private static ShipState AdvanceManeuverBoundary(ShipState state, ShipModel model, double timeSec)
+    private static ShipState AdvanceManeuverBoundary(ShipState state, ShipModel model, double timeSec, BurnGuidance liveGuidance)
     {
         if (state.Maneuver is not { } maneuver)
         {
@@ -508,7 +514,7 @@ internal sealed class ShipForecastBuilder
         }
 
         if (phase == ManeuverPhase.Turning
-            && ShipDynamics.IsAligned(maneuver.DirectionRad, state.AngleRad, state.AngularVelocityRadPerSec))
+            && BurnGuidance.IsAlignedToManeuver(maneuver, state, liveGuidance))
         {
             phase = ManeuverPhase.Holding;
             startTimeSec = Math.Max(maneuver.OrderTimeSec, timeSec);
@@ -518,7 +524,7 @@ internal sealed class ShipForecastBuilder
         if (maneuver.Kind == ManeuverKind.Burn
             && phase is ManeuverPhase.Turning or ManeuverPhase.Holding
             && startTimeSec <= timeSec + 1e-9
-            && ShipDynamics.IsAligned(maneuver.DirectionRad, state.AngleRad, state.AngularVelocityRadPerSec))
+            && BurnGuidance.IsAlignedToManeuver(maneuver, state, liveGuidance))
         {
             phase = ManeuverPhase.Burning;
             changed = true;
@@ -533,6 +539,20 @@ internal sealed class ShipForecastBuilder
         {
             Maneuver = maneuver with { Phase = phase, StartTimeSec = startTimeSec },
         };
+    }
+
+    /// <summary>
+    /// Живая цель наведения для шага прогноза (тикет 89): угол планетоцентрической скорости
+    /// относительно доминирующего тела — по общему с миром правилу <see cref="DominantBodySearch"/>,
+    /// без правила ухода на звезду (<c>ChooseFrameBody</c> — рамка рисования, а не наведения:
+    /// смена тела рамки на отлётном прожиге иначе ломала бы согласованность с исполнением).
+    /// Само решение «живая или застывшая» — общий шов <see cref="BurnGuidance.Resolve"/>.
+    /// </summary>
+    private BurnGuidance LiveGuidance(ShipState state, double timeSec)
+    {
+        var bodyState = DominantBodySearch.Find(
+            _system, _ephemeris, _ephemerisOffsetSec, state.Motion.PositionM, timeSec).State;
+        return BurnGuidance.Resolve(state.Maneuver, state.Motion, bodyState);
     }
 
     /// <summary>Ближайшая смена фазы маневра; дальше шаг дробить незачем. +∞ — событий нет.</summary>
