@@ -227,6 +227,20 @@ internal sealed partial class GameView
             postPeriodSec = _simulation.ClosedOrbitPeriodSecForState(finalNode.State, finalNode.GameTimeSec)
                 ?? plannedElements.PeriodSec;
         }
+        else if (!_nodeInPlan
+            && _nodePreviewPrediction is { } preview
+            && string.Equals(preview.FrameBodyId, ballistic.FrameBodyId, StringComparison.Ordinal)
+            && NodePostOrbit.FromPlannedFinalSegment(
+                preview, frame.GravitationalParameterM3PerS2, node.TimeSec) is { Kind: NodeOrbitKind.Ellipse } previewElements)
+        {
+            // До «в план» пунктир — тоже численный предпросчёт с виртуальным маневром
+            // (тикет 81), поэтому маркеры обязаны браться из его финала: импульсная оценка
+            // на длинном прожиге уходит с линии («апоцентр 27 091 км» живого кадра тикета 91).
+            var previewFinal = preview.Nodes[^1];
+            postElements = previewElements;
+            postPeriodSec = _simulation.ClosedOrbitPeriodSecForState(previewFinal.State, previewFinal.GameTimeSec)
+                ?? previewElements.PeriodSec;
+        }
 
         var editable = !_snapshot.Ended && (!_nodeInPlan || maneuver is { Phase: ManeuverPhase.Waiting });
 
@@ -1194,8 +1208,11 @@ internal sealed partial class GameView
             return;
         }
 
-        // Горизонт пунктира и маркеров после узла: до узла плюс период орбиты после (тикет 81).
+        // Горизонт пунктира и маркеров после узла: до узла плюс период орбиты после (тикет 81);
+        // сам предпросчёт считаем не короче — иначе финала пунктира нет, и маркеры откатываются
+        // к импульсной оценке (тикет 91).
         _nodeDisplayHorizonSec = ComputeNodeDisplayHorizonSec(ctx);
+        var previewGoalSec = Math.Max(goalSec, _nodeDisplayHorizonSec * 1.05);
 
         if (_nodeInPlan || BuildNodePreviewManeuver(ctx) is not { } previewManeuver || _simulation is null)
         {
@@ -1205,7 +1222,7 @@ internal sealed partial class GameView
 
         _nodePreviewPrediction = _simulation.PredictShipNodePreview(
             _playerSide,
-            goalSec,
+            previewGoalSec,
             previewManeuver,
             NodeRebuildKey,
             frameBodyId: _shipBallisticPrediction?.FrameBodyId);
@@ -1221,7 +1238,11 @@ internal sealed partial class GameView
             return;
         }
 
+        // Горизонт пунктира и маркеров после узла: до узла плюс период орбиты после (тикет 81);
+        // сам предпросчёт считаем не короче — иначе финала пунктира нет, и маркеры откатываются
+        // к импульсной оценке (тикет 91).
         _nodeDisplayHorizonSec = ComputeNodeDisplayHorizonSec(ctx);
+        var previewGoalSec = Math.Max(goalSec, _nodeDisplayHorizonSec * 1.05);
 
         if (_nodeInPlan || BuildNodePreviewManeuver(ctx) is not { } previewManeuver || _simulation is null)
         {
@@ -1244,7 +1265,7 @@ internal sealed partial class GameView
 
         _nodePreviewForecastWorker.Submit(_simulation.CaptureNodePreviewShipForecastJob(
             _playerSide,
-            goalSec,
+            previewGoalSec,
             previewManeuver,
             NodeRebuildKey,
             anchorStateHash,
