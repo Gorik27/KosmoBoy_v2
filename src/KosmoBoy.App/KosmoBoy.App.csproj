@@ -50,6 +50,11 @@
           Link="ui/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest" />
+    <!-- Библиотеки программ борткомпьютеров (тикет 09 § 1, тикет 88): рядом с .exe. -->
+    <None Include="../../scripts/lib/*.py"
+          Link="scripts/lib/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

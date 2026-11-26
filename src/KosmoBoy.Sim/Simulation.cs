@@ -268,10 +268,12 @@ public sealed class Simulation
     /// <summary>
     /// Загрузить программу борткомпьютера (тикет 31): модуль Python с хуками on_start и on_event.
     /// Вызывать на границе шага (мир фиксируется к текущему моменту); после загрузки вызывается
-    /// on_start. Программы равноправны с другими клиентами: мир читают только через Observe,
-    /// меняют только через Submit. Требует инициализированного <see cref="ScriptRuntime"/>.
+    /// on_start. libraryDirectory — путь к каталогу библиотек программ (scripts/lib, тикет 88);
+    /// null — программы обходятся без библиотеки. Программы равноправны с другими клиентами: мир
+    /// читают только через Observe, меняют только через Submit. Требует инициализированного
+    /// <see cref="ScriptRuntime"/>.
     /// </summary>
-    public ScriptAttachment AttachScript(SideId side, ScriptSource source)
+    public ScriptAttachment AttachScript(SideId side, ScriptSource source, string? libraryDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(source);
 
@@ -288,7 +290,7 @@ public sealed class Simulation
         }
 
         _scriptHost ??= new ScriptHost(this, _config);
-        return _scriptHost.Attach(side, source);
+        return _scriptHost.Attach(side, source, libraryDirectory);
     }
 
     /// <summary>Хост программ для тестов и отладочных клиентов; null — программ нет.</summary>
@@ -298,15 +300,36 @@ public sealed class Simulation
     public IReadOnlyList<ScriptProgramInfo> ScriptPrograms =>
         _scriptHost?.Programs ?? [];
 
+    /// <summary>Объявленное состояние расписаний программ: будильники и тики (тикет 88).</summary>
+    public IReadOnlyList<ScriptProgramScheduleSnapshot> ScriptSchedules =>
+        _scriptHost?.ScheduleSnapshot() ?? [];
+
+    /// <summary>
+    /// Множитель ускорения времени для прореживания тиков программ (тикет 88): клиент ставит
+    /// эффективный множитель своего темпа перед каждым продвижением, ядро по нему удлиняет
+    /// эффективный период тиков (ScriptTicks.EffectivePeriodSec). Значения ниже 1 и нечисловые
+    /// трактуются как 1.
+    /// </summary>
+    public double ScriptTickWarpMultiplier { get; set; } = 1.0;
+
     /// <summary>Журнал программ, накопившийся после прошлого вызова; сам журнал не стирается.</summary>
     public IReadOnlyList<ScriptLogEntry> DrainScriptLog() =>
         _scriptHost?.DrainLog() ?? [];
 
     /// <summary>
     /// Вызвать хуки программ на границе шага: события мира с прошлой границы превращаются
-    /// в вызовы on_event, ответы (приказы) применяются на этой же границе.
+    /// в вызовы on_event, срабатывают будильники и тики (тикет 88), ответы (приказы)
+    /// применяются на этой же границе. Истина — сработал будильник.
     /// </summary>
-    private void RunScriptHooks() => _scriptHost?.DeliverEvents(_timeline);
+    private bool RunScriptHooks() =>
+        _scriptHost is { } host && host.RunBoundaryHooks(_timeline);
+
+    /// <summary>
+    /// Запись в журнал боя от подсистемы скриптов (тикет 88): сработавший будильник
+    /// или отклонённая заявка расписания. Журнал — источник причины остановки.
+    /// </summary>
+    internal void EmitScriptEvent(SimEventKind kind, SideId? side, OrderKind? orderKind, string message) =>
+        Emit(kind, side, orderKind, message);
 
     /// <summary>
     /// Проиграть мир до указанного игрового времени. Шаг выбирает движок, клиент задаёт цель.
@@ -604,6 +627,7 @@ public sealed class Simulation
             StepBoundaryShips = Array.AsReadOnly((ShipState[])_stepBoundaryShipStates.Clone()),
             StepBoundaryDecoys = BuildDecoySnapshots(_stepBoundaryDecoys),
             PendingOrders = BuildPendingOrderSnapshots(),
+            Scripts = _scriptHost?.ScheduleSnapshot() ?? [],
             StepSec = stepSec,
             Bodies = Array.AsReadOnly(BuildBodies()),
             Ended = _ended,
@@ -1438,13 +1462,12 @@ public sealed class Simulation
     /// <summary>
     /// Продвинуть мир к цели, останавливаясь на событиях: приказах, смене фаз маневра, отсечке,
     /// исчерпании ресурса. Внутри — целые шаги от границы шага и дробление под события.
+    /// Будильники программ (тикет 88) — тоже точные события: под их момент шаг дробится,
+    /// а сработавший будильник останавливает продвижение (AdvanceStop.Alarm).
     /// </summary>
     private AdvanceStop? AdvanceToTarget(double goalSec)
     {
         SyncDisplayToBoundary();
-        // Программы борткомпьютеров (тикет 31): события с прошлой границы — на вход в хуки,
-        // их приказы применяются на текущей границе, до первого шага этого вызова.
-        RunScriptHooks();
         var advanced = false;
         var stateChanged = false;
         StallCommitCount = 0;
@@ -1460,6 +1483,16 @@ public sealed class Simulation
             {
                 OnStateChanged();
                 return AdvanceStop.Collision;
+            }
+
+            // Программы борткомпьютеров (тикет 31): события с прошлой границы, будильники
+            // и тики (тикет 88) — на границе шага до её приказов; их приказы применяются
+            // на этой же границе. Сработавший будильник — остановка продвижения: программа
+            // запросила точное событие, клиент видит причину в журнале боя.
+            if (RunScriptHooks())
+            {
+                OnStateChanged();
+                return AdvanceStop.Alarm;
             }
 
             if (ApplyDueOrdersAtBoundary())
@@ -1531,9 +1564,14 @@ public sealed class Simulation
                     return AdvanceStop.Detection;
                 }
 
-                // Граница шага — граница хуков программ (тикет 31): программы не дробят шаг,
-                // они отвечают на события и подают приказы между шагами мира.
-                RunScriptHooks();
+                // Граница шага — граница хуков программ (тикет 31): события, будильники и тики
+                // (тикет 88). Программы не дробят шаг сами, они отвечают на события и подают
+                // приказы между шагами мира; сработавший будильник останавливает продвижение.
+                if (RunScriptHooks())
+                {
+                    OnStateChanged();
+                    return AdvanceStop.Alarm;
+                }
 
                 if (_stepBoundaryTimeSec >= stopSec - TimeEpsilon)
                 {
@@ -2272,7 +2310,11 @@ public sealed class Simulation
         return (ShipDynamics.NormalizeAngle(angleRad), angularRateRadPerSec);
     }
 
-    /// <summary>Ближайшее внутреннее событие: время приказа или смена фазы маневра; +∞ — событий нет.</summary>
+    /// <summary>
+    /// Ближайшее внутреннее событие: время приказа, смена фазы маневра или будильник программы
+    /// (тикет 88); +∞ — событий нет. Будильник — точное событие: под его момент шаг дробится,
+    /// тики программ сюда не входят — они не дробят шаг.
+    /// </summary>
     private double NextInternalEventTime()
     {
         var next = double.PositiveInfinity;
@@ -2283,6 +2325,12 @@ public sealed class Simulation
             {
                 next = pending.DueTimeSec;
             }
+        }
+
+        // Будильники программ (тикет 88): точное событие на игровом времени.
+        if (_scriptHost?.NextAlarmSec(_stepBoundaryTimeSec) is { } alarmSec && alarmSec < next)
+        {
+            next = alarmSec;
         }
 
         for (var index = 0; index < _stepBoundaryShipStates.Length; index++)

@@ -10,7 +10,7 @@ namespace KosmoBoy.Sim;
 internal static class ScriptPictureJson
 {
     /// <summary>Версия API программ: растёт при расширении картины и приказов (тикет 09 § 12).</summary>
-    public const int ApiVersion = 1;
+    public const int ApiVersion = 2;
 
     public static string From(Observation observation)
     {

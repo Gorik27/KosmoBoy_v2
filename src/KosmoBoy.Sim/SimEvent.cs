@@ -59,6 +59,9 @@ public enum SimEventKind
 
     /// <summary>Приманка погибла: столкновение с телом карты.</summary>
     DecoyDestroyed = 18,
+
+    /// <summary>Будильник программы борткомпьютера сработал (тикет 88).</summary>
+    Alarm = 19,
 }
 
 /// <summary>

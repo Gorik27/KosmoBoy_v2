@@ -60,9 +60,17 @@ internal static class ScriptEngine
     public static void StateFromJson(PyObject stateDict, string json) =>
         ScriptRuntime.Engine.Get("state_from_json").Invoke(stateDict, Py(json)).Dispose();
 
-    /// <summary>Вызвать хук под бюджетом инструкций; итог — JSON-строка статуса (движковый код).</summary>
-    public static string CallHook(PyObject hook, PyObject context, long budget) =>
-        ScriptRuntime.Engine.Get("call_hook").Invoke(hook, context, new PyInt(budget)).ToString()!;
+    /// <summary>Вызвать хук под бюджетом инструкций; итог — JSON-строка статуса (движковый код).
+    /// extraArgsJson — JSON-список позиционных аргументов после ctx, пустая строка — без них (тикет 88).</summary>
+    public static string CallHook(PyObject hook, PyObject context, long budget, string extraArgsJson = "")
+    {
+        using var extra = new PyString(extraArgsJson);
+        return ScriptRuntime.Engine.Get("call_hook").Invoke(hook, context, new PyInt(budget), extra).ToString()!;
+    }
+
+    /// <summary>Добавить каталог библиотек программ в sys.path (путь даёт клиент, тикет 88).</summary>
+    public static void AddLibraryPath(string directory) =>
+        ScriptRuntime.Engine.Get("add_library_path").Invoke(Py(directory)).Dispose();
 
     private static PyObject Py(string value) => new PyString(value);
 

@@ -33,6 +33,7 @@ public static class CliRunner
                                      [--radar <active|silent>]
                                      [--ecm <noise|deceive|off>] [--decoys]
                                      [--script <файл.py>] [--python <python3xx.dll>]
+                                     [--scripts-lib <каталог>] [--script-warp <множитель>]
                                      [--nologs]
 
           <сценарий.json>  файл сценария (формат 2)
@@ -64,6 +65,12 @@ public static class CliRunner
           --python         путь к DLL интерпретатора (например python311.dll); без ключа
                            берётся из переменной KOSMOBOY_PYTHON_DLL, затем ищется среди
                            установленных интерпретаторов
+          --scripts-lib    каталог библиотек программ (модули для import; тикет 88).
+                           По умолчанию ищется scripts/lib рядом с пуском; явный путь
+                           должен существовать
+          --script-warp    множитель ускорения времени для прореживания тиков программ
+                           (тикет 88): эффективный период тика не реже множителя/60,
+                           конечное число не меньше 1; на будильники не влияет
           --nologs         отключить диагностический лог (по умолчанию пишется в
                            %LocalAppData%\KosmoBoy\logs)
           --help           показать эту справку
@@ -105,6 +112,8 @@ public static class CliRunner
         var launchDecoy = false;
         string? scriptPath = null;
         string? pythonDllPath = null;
+        string? scriptsLibDir = null;
+        double? scriptWarp = null;
         var logsEnabled = true;
 
         for (var index = 1; index < args.Count; index++)
@@ -302,6 +311,31 @@ public static class CliRunner
                     pythonDllPath = args[index];
                     break;
 
+                case "--scripts-lib":
+                    if (index + 1 >= args.Count || string.IsNullOrWhiteSpace(args[++index]))
+                    {
+                        error.WriteLine("После --scripts-lib ожидается путь к каталогу библиотек программ.");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    scriptsLibDir = args[index];
+                    break;
+
+                case "--script-warp":
+                    if (index + 1 >= args.Count
+                        || !double.TryParse(args[++index], NumberStyles.Float, CultureInfo.InvariantCulture, out var warpValue)
+                        || !double.IsFinite(warpValue)
+                        || warpValue < 1)
+                    {
+                        error.WriteLine("После --script-warp ожидается конечное число не меньше 1.");
+                        WriteUsage(error);
+                        return ExitUsage;
+                    }
+
+                    scriptWarp = warpValue;
+                    break;
+
                 case "--nologs":
                     logsEnabled = false;
                     break;
@@ -401,6 +435,12 @@ public static class CliRunner
             return ExitUsage;
         }
 
+        if (scriptPath is null && (scriptsLibDir is not null || scriptWarp is not null))
+        {
+            error.WriteLine("Ключи --scripts-lib и --script-warp задаются только вместе с --script: они настраивают программу борткомпьютера.");
+            return ExitUsage;
+        }
+
         if (until is not { } runEnd)
         {
             error.WriteLine("Ключ --until обязателен: конца прогона по времени сценария больше нет.");
@@ -449,6 +489,12 @@ public static class CliRunner
         {
             error.WriteLine($"Ошибка сценария «{scenarioPath}»: {exception.Message}");
             return ExitUsage;
+        }
+
+        // Прореживание тиков программ (тикет 88): множитель ускорения времени задаёт клиент.
+        if (scriptWarp is { } warp)
+        {
+            simulation.ScriptTickWarpMultiplier = warp;
         }
 
         if (commandedSide is { } side)
@@ -539,6 +585,15 @@ public static class CliRunner
         // запуска, а запись в журнале скриптов.
         if (scriptPath is not null)
         {
+            // Каталог библиотек программ (тикет 88): явный путь обязан существовать, поиск
+            // по умолчанию — scripts/lib от текущего каталога, затем рядом с консолью.
+            var libraryDirectory = ResolveLibraryDirectory(scriptsLibDir);
+            if (scriptsLibDir is not null && libraryDirectory is null)
+            {
+                error.WriteLine($"Каталог библиотек программ не найден: {scriptsLibDir}.");
+                return ExitUsage;
+            }
+
             var located = PythonLocator.Locate(pythonDllPath);
             if (!located.Ok)
             {
@@ -582,7 +637,8 @@ public static class CliRunner
                     Name = programName,
                     FileName = Path.GetFileName(scriptPath),
                     Code = scriptCode,
-                });
+                },
+                libraryDirectory);
             foreach (var warning in attachment.Warnings)
             {
                 error.WriteLine($"Предупреждение скрипта: {warning}");
@@ -742,6 +798,35 @@ public static class CliRunner
     }
 
     private static string Seconds(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Каталог библиотек программ (тикет 88): явный путь используется как есть (существование
+    /// проверяет вызывающий), без явного — scripts/lib от текущего каталога или рядом с консолью.
+    /// null — подходящего каталога нет: программы живут без библиотеки.
+    /// </summary>
+    private static string? ResolveLibraryDirectory(string? explicitDirectory)
+    {
+        if (explicitDirectory is not null)
+        {
+            return Directory.Exists(explicitDirectory)
+                ? Path.GetFullPath(explicitDirectory)
+                : null;
+        }
+
+        foreach (var candidate in new[]
+                 {
+                     Path.Combine(Directory.GetCurrentDirectory(), "scripts", "lib"),
+                     Path.Combine(AppContext.BaseDirectory, "scripts", "lib"),
+                 })
+        {
+            if (Directory.Exists(candidate))
+            {
+                return Path.GetFullPath(candidate);
+            }
+        }
+
+        return null;
+    }
 
     private static void WriteUsage(TextWriter error)
     {

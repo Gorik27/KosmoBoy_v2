@@ -738,6 +738,8 @@ internal sealed partial class GameView : Control
         }
 
         _time.Ceiling = _simulation.WarpStatus(_playerSide);
+        // Прореживание тиков программ (тикет 88): эффективный множитель темпа — вход ядра.
+        _simulation.ScriptTickWarpMultiplier = _time.EffectiveMultiplier;
 
         if (_time.TargetGameTimeSec(_simulation.GameTimeSec, delta) is { } target)
         {

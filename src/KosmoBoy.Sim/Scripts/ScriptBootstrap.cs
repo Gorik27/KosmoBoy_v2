@@ -20,7 +20,7 @@ internal static class ScriptBootstrap
         import sys as _sys
         import traceback as _traceback
 
-        API_VERSION = 1
+        API_VERSION = 2  # тикет 88: у ctx появились alarm/cancel_alarm/tick, у хостов — on_alarm/on_tick
 
         # Белый список импортов программ (тикет 09 § 6). Имена вне списков — обычный импорт,
         # которым доступны модули игрока из scripts/lib; запрещённое — ImportError всегда.
@@ -104,11 +104,13 @@ internal static class ScriptBootstrap
                 _sys.setprofile(old_profile)
 
 
-        def call_hook(hook, ctx, budget):
+        def call_hook(hook, ctx, budget, extra_json=None):
             """Вызвать хук под бюджетом; исключения не роняют прогон. Ответ — JSON-строка:
-            status ok|budget|error, used, traceback."""
+            status ok|budget|error, used, traceback. extra_json — JSON-список позиционных
+            аргументов после ctx (тикет 88: on_alarm получает имя будильника, on_tick — dt)."""
             try:
-                _, used = _run_with_budget(lambda: hook(ctx), budget)
+                extra = _json.loads(extra_json) if extra_json else ()
+                _, used = _run_with_budget(lambda: hook(ctx, *extra), budget)
                 return _json.dumps({"status": "ok", "used": used})
             except BudgetExceeded:
                 return _json.dumps({"status": "budget", "used": budget})
@@ -147,6 +149,14 @@ internal static class ScriptBootstrap
                 safe[name] = getattr(_builtins, name)
             safe["__import__"] = _guarded_import
             return safe
+
+
+        def add_library_path(directory):
+            """Добавить каталог библиотек программ (scripts/lib) в sys.path — путь даёт
+            клиент, ядро C# файловую систему не читает (тикет 88). Первый в пути: библиотека
+            игры не перекрывается случайными одноимёнными модулями из site-packages."""
+            if directory and directory not in _sys.path:
+                _sys.path.insert(0, directory)
 
 
         def load_program(code, filename):
@@ -325,6 +335,35 @@ internal static class ScriptBootstrap
 
             def log(self, message):
                 self._log.append(str(message))
+
+            # Будильники и тик (тикет 88): копятся в той же очереди _orders, что и приказы, —
+            # заявки идут через ctx тем же путём. Отказ «в прошлом» — не ошибка программы:
+            # хост отклонит заявку с записью в журнал, программа продолжит работать.
+
+            def alarm(self, t, name):
+                """Поставить будильник на момент t игрового времени; повторное имя заменяет."""
+                if isinstance(t, bool) or not isinstance(t, (int, float)) or not _math.isfinite(t):
+                    raise TypeError("alarm требует t: конечное число игрового времени, с")
+                if not isinstance(name, str) or not name:
+                    raise TypeError("alarm требует name: непустая строка")
+                self._orders.append({"kind": "alarm", "at": t, "args": {"name": name}})
+
+            def cancel_alarm(self, name):
+                """Снять ещё не сработавший будильник; неизвестное имя хост отклонит."""
+                if not isinstance(name, str) or not name:
+                    raise TypeError("cancel_alarm требует name: непустая строка")
+                self._orders.append({"kind": "cancel_alarm", "args": {"name": name}})
+
+            def tick(self, period=None):
+                """Заявить тики on_tick(ctx, dt) с периодом period, с; без аргумента — отменить.
+                Хост клампит период снизу 0,25 с; шаг тики не дробят, на ускорении редеют."""
+                if period is not None:
+                    if isinstance(period, bool) or not isinstance(period, (int, float)) \
+                            or not _math.isfinite(period) or period <= 0:
+                        raise TypeError("tick требует period: конечное положительное число секунд")
+                    self._orders.append({"kind": "tick", "args": {"period": period}})
+                else:
+                    self._orders.append({"kind": "tick", "args": {}})
 
 
         # --- Бридж: всё через JSON-строки, чтобы API оставался данными ---

@@ -73,6 +73,12 @@ public sealed record WorldSnapshot
     /// <summary>Приказы, ждущие своего момента; порядок — по времени применения, затем по подаче.</summary>
     public required IReadOnlyList<PendingOrderSnapshot> PendingOrders { get; init; }
 
+    /// <summary>
+    /// Объявленное состояние расписаний программ борткомпьютеров: будильники и тики (тикет 88).
+    /// В хеш состояния не входит: при повторном прогоне расписание выводится заново из программ.
+    /// </summary>
+    public required IReadOnlyList<ScriptProgramScheduleSnapshot> Scripts { get; init; }
+
     /// <summary>Шаг, с которым движок сделает следующий шаг от границы; 0 — интегрировать нечего.</summary>
     public required double StepSec { get; init; }
 
