@@ -193,4 +193,88 @@ public sealed class NodePostOrbitTests
         Assert.True(Math.Abs(midPeriodSec - afterPeriodSec) / afterPeriodSec < 0.01,
             $"Период финальной орбиты на прожиге {midPeriodSec:0} с разошёлся с периодом после отсечки {afterPeriodSec:0} с.");
     }
+
+    [Fact]
+    public void Apsides_of_a_high_final_orbit_lie_on_the_planned_line()
+    {
+        // Д1 (тикет 91): после большого Δv орбита сильно вытянута; хвост плановой линии идёт
+        // редкими шагами, и хордовая скорость по нему разносила апсиды (живой кадр —
+        // «апоцентр 170 819 км» в стороне от линии). Элементы обязаны лечь на линию.
+        var (simulation, player) = EarthOrbit();
+        var ballistic = simulation.PredictShipBallistic(player, HorizonSec, frameBodyId: "earth");
+        var nearest = ballistic.Nodes
+            .OrderBy(node => Math.Abs(node.GameTimeSec - NodeTime))
+            .First();
+        var frame = simulation.ResolveNodeFrame(player, nearest.State.Motion.PositionM, nearest.State.Motion.VelocityMS, NodeTime);
+
+        // +2 000 м/с с круговой 6 313 м/с: a ≈ 38·10⁶ м, e ≈ 0,74, период ≈ 20 ч.
+        const double DvAlong = 2000;
+        const double PreviewHorizonSec = 200_000;
+        var preview = simulation.PredictShipNodePreview(
+            player,
+            PreviewHorizonSec,
+            Simulation.BuildNodePreviewManeuver(
+                0,
+                NodeTime - 60,
+                NodeTime,
+                ManeuverNodeMath.BuildOrders(NodeTime, DvAlong, 0, frame.RelativeVelocityMS, NodeTime - 60)!),
+            "node-high",
+            frameBodyId: "earth");
+
+        var elements = KosmoBoyApp::KosmoBoy.App.NodePostOrbit.FromPlannedFinalSegment(
+            preview, frame.GravitationalParameterM3PerS2, NodeTime);
+        Assert.NotNull(elements);
+        Assert.Equal(NodeOrbitKind.Ellipse, elements!.Kind);
+        Assert.True(elements.ApoapsisRadiusM!.Value > 4e7,
+            $"Финальная орбита потеряла вытянутость: апоцентр {elements.ApoapsisRadiusM!.Value:0} м.");
+
+        var periDirection = new Vec2(
+            Math.Cos(elements.PeriapsisArgumentRad),
+            Math.Sin(elements.PeriapsisArgumentRad));
+        var apoPoint = periDirection * (-elements.ApoapsisRadiusM!.Value);
+        var apoPassSec = elements.PeriapsisTimeSec + (elements.PeriodSec!.Value / 2);
+        Assert.True(apoPassSec < preview.Nodes[^1].GameTimeSec,
+            $"Апоцентр за горизонтом ({apoPassSec:0} с) — тест потерял смысл.");
+
+        var apoGap = MaxNodeGapNear(preview, apoPassSec, 3_600);
+        var apoSpeed = elements.SemiLatusRectumM / elements.ApoapsisRadiusM!.Value;
+        var apoTolerance = 2 * apoGap * apoSpeed + 60_000;
+        var apoError = DistanceToRelativePolyline(preview, apoPoint);
+        Assert.True(apoError <= apoTolerance,
+            $"Апоцентр вытянутой орбиты отошёл от плановой линии на {apoError:0} м > {apoTolerance:0} м.");
+    }
+
+    [Fact]
+    public void Horizon_extension_flag_tracks_the_maneuver()
+    {
+        // Д2 (тикет 91): пока последний узел прогноза внутри маневра, продление горизонта
+        // обязано продолжаться; после отсечки период по финалу доверять можно.
+        var (simulation, player) = EarthOrbit();
+        simulation.Submit(ShipOrders.Burn(300, atGameTimeSec: 600));
+        SandboxScenario.AdvanceThrough(simulation, 550);
+        while (simulation.Snapshot().Ships.Single(ship => ship.State.Side == player).State.Maneuver
+               is not { Phase: ManeuverPhase.Burning }
+               && simulation.GameTimeSec < 900)
+        {
+            SandboxScenario.AdvanceThrough(simulation, simulation.GameTimeSec + 5);
+        }
+
+        // Короткий горизонт: последний узел — внутри прожига (прожиг 300 м/с длится
+        // порядка сотни секунд, горизонт 60 с не дотягивает до отсечки).
+        var insideManeuver = simulation.PredictShip(player, 60, frameBodyId: "earth");
+        Assert.True(KosmoBoyApp::KosmoBoy.App.NodePostOrbit.NeedsHorizonExtension(insideManeuver),
+            "Прогноз с коротким горизонтом на прожиге не запросил продление.");
+
+        var deadlineSec = simulation.GameTimeSec + 5_000;
+        while (simulation.Snapshot().Ships.Single(ship => ship.State.Side == player).State.Maneuver
+               is { Phase: not ManeuverPhase.Completed }
+               && simulation.GameTimeSec < deadlineSec)
+        {
+            SandboxScenario.AdvanceThrough(simulation, simulation.GameTimeSec + 10);
+        }
+
+        var afterBurn = simulation.PredictShip(player, 1_000, frameBodyId: "earth");
+        Assert.False(KosmoBoyApp::KosmoBoy.App.NodePostOrbit.NeedsHorizonExtension(afterBurn),
+            "После отсечки продление горизонта не останавливается.");
+    }
 }

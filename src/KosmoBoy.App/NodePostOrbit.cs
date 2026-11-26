@@ -27,11 +27,15 @@ internal static class NodePostOrbit
         Math.Max(0, nodeTimeSec - anchorGameTimeSec) + (postPeriodSec ?? 0);
 
     /// <summary>
-    /// Элементы орбиты финального участка численного планового прогноза (Д2/Д3/Д5, тикет 90):
-    /// скорость в системе тела рамки — центральная разность по последним трём узлам линии
-    /// (позиции узлов уже относительные, поэтому скорость свободна от движения тела), элементы
-    /// — тем же <see cref="ManeuverNodeMath.ElementsFromState"/>. null — узлов меньше трёх,
-    /// нулевой шаг или финальный участок раньше узла (прогноз ещё не дотянул до манёвра).
+    /// Элементы орбиты финального участка численного планового прогноза (Д2/Д3/Д5, тикет 90;
+    /// Д1 тикета 91): позиция — относительная среднего узла тройки; скорость в системе тела —
+    /// точная мировая скорость корабля в среднем узле минус хордальная скорость тела
+    /// (позиция тела восстанавливается как мировая минус относительная и дифференцируется
+    /// по крайним узлам тройки — путь тела за шаг почти прямолинеен, в отличие от дуги
+    /// корабля, хорда которой на вытянутых орбитах завышает скорость и разносит апсиды).
+    /// Элементы — тем же <see cref="ManeuverNodeMath.ElementsFromState"/>. null — узлов
+    /// меньше трёх, нулевой шаг или финальный участок раньше узла (прогноз ещё не дотянул
+    /// до манёвра).
     /// </summary>
     public static NodeOrbitElements? FromPlannedFinalSegment(
         ShipPrediction prediction, double gravitationalParameterM3PerS2, double nodeTimeSec)
@@ -50,13 +54,28 @@ internal static class NodePostOrbit
             return null;
         }
 
-        // Центральная разность даёт скорость в среднем узле b: состояние (b.Position, v) —
-        // точка самой нарисованной линии, поэтому апсиды от неё лежат на плановой линии.
         var b = nodes[^2];
-        var velocityMS = new Vec2(
-            (c.RelativePositionM.X - a.RelativePositionM.X) / spanSec,
-            (c.RelativePositionM.Y - a.RelativePositionM.Y) / spanSec);
+        var bodyPositionA = a.State.Motion.PositionM - a.RelativePositionM;
+        var bodyPositionC = c.State.Motion.PositionM - c.RelativePositionM;
+        var bodyVelocityMS = (bodyPositionC - bodyPositionA) / spanSec;
+        var relativeVelocityMS = b.State.Motion.VelocityMS - bodyVelocityMS;
         return ManeuverNodeMath.ElementsFromState(
-            gravitationalParameterM3PerS2, b.RelativePositionM, velocityMS, b.GameTimeSec);
+            gravitationalParameterM3PerS2, b.RelativePositionM, relativeVelocityMS, b.GameTimeSec);
+    }
+
+    /// <summary>
+    /// Расчётный горизонт не дотянул до конца маневра (тикет 91): последний узел прогноза
+    /// ещё внутри маневра, и период орбиты по такому состоянию — период недожатой орбиты,
+    /// доверять ему и останавливать продление горизонта нельзя.
+    /// </summary>
+    public static bool NeedsHorizonExtension(ShipPrediction prediction)
+    {
+        var nodes = prediction.Nodes;
+        if (nodes.Count == 0)
+        {
+            return false;
+        }
+
+        return nodes[^1].State.Maneuver is { Phase: not ManeuverPhase.Completed };
     }
 }

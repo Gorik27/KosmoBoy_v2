@@ -1036,6 +1036,24 @@ internal sealed partial class GameView : Control
             }
         }
 
+        // Горизонт обязан покрыть конец маневра (тикет 91): пока расчёт не шагнул за отсечку,
+        // период финальной орбиты по последнему узлу — период недожатой орбиты, и продление
+        // горизонта ползёт на 1,05 за попытку, оставляя плановую линию обрывочной. Оценка
+        // конца — начало прожига плюс остаток Δv на полной тяге с запасом (точность оценки
+        // не критична: недобор покрывает удвоение горизонта в цикле продления ниже).
+        const double BurnEndReserveSec = 120;
+        const double ManeuverCoverageSec = 3600;
+        const double MinThrustAccelerationMPerS2 = 0.01;
+        if (ship.State.Maneuver is { Phase: not ManeuverPhase.Completed } activeManeuver
+            && _snapshot is { } goalSnapshot)
+        {
+            var burnEndEstimateSec = Math.Max(activeManeuver.StartTimeSec, goalSnapshot.GameTimeSec)
+                + (activeManeuver.DeltaVRemainingMS
+                    / Math.Max(MinThrustAccelerationMPerS2, ship.Performance.FullThrustAccelerationMPerS2))
+                + BurnEndReserveSec;
+            goal = Math.Max(goal, (burnEndEstimateSec - goalSnapshot.GameTimeSec) + ManeuverCoverageSec);
+        }
+
         try
         {
             // События предрасчёта ищутся для тела: панель «События» показывает минимальные
@@ -1085,8 +1103,14 @@ internal sealed partial class GameView : Control
                 // Плановая линия замыкается по финальной орбите (тикет 64): прогноз синхронный,
                 // доводим расчётный горизонт до фиксированной точки — период финального узла
                 // пересчитывается по свежепосчитанному прогнозу, и если орбита шире, горизонт
-                // и отображаемый период плановой линии продлеваются.
-                for (var attempt = 0; attempt < 3 && _shipPrediction is { } iteration; attempt++)
+                // и отображаемый период плановой линии продлеваются. Пока последний узел внутри
+                // маневра, период по нему — период недожатой орбиты: горизонт удваивается,
+                // и период в фиксированную точку не идёт (тикет 91). Критерий продолжения —
+                // только флаг NeedsHorizonExtension; оценка конца маневра выше лишь сеет goal.
+                const int HorizonExtensionAttempts = 12;
+                const double ExtensionFloorSec = 7200;
+                const double ExtensionCapSec = 10 * 86400;
+                for (var attempt = 0; attempt < HorizonExtensionAttempts && _shipPrediction is { } iteration; attempt++)
                 {
                     if (iteration.Nodes.Count == 0)
                     {
@@ -1094,6 +1118,13 @@ internal sealed partial class GameView : Control
                     }
 
                     var lastNode = iteration.Nodes[^1];
+                    if (NodePostOrbit.NeedsHorizonExtension(iteration))
+                    {
+                        goal = Math.Min(Math.Max(goal * 2, ExtensionFloorSec), ExtensionCapSec);
+                        ComputeForecasts(goal);
+                        continue;
+                    }
+
                     var finalPeriodSec = _simulation.ClosedOrbitPeriodSecForState(
                         lastNode.State, lastNode.GameTimeSec);
                     if (finalPeriodSec is not { } periodValue
