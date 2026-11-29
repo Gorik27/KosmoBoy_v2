@@ -3,10 +3,10 @@ using KosmoBoy.Sim;
 namespace KosmoBoy.Sim.Tests;
 
 /// <summary>
-/// Тело рамки линий прогноза по узлу (тикет 82, решения тикета 80): рамка назначается каждому
-/// узлу на его время, стык на границе доминирования уточняется делением пополам до 0,1 с,
-/// гелиоцентрический уровень вида держит звезду до первого входа в доминирование планеты,
-/// а потолок гиперболы больше не подрезается выходом из доминирования планеты.
+/// Тело рамки линий прогноза — функция уровня вида, передаваемая идентификатором тела
+/// (тикет 93, решения тикета 92): без явного тела — якорное правило (доминирующее тело
+/// на момент якоря, без правила энергии), с явным телом — вся линия в одной рамке;
+/// смена тела рамки — RebaseFrameBody по эфемеридам, без переинтегрирования.
 /// </summary>
 public sealed class ShipForecastFrameTests
 {
@@ -34,173 +34,101 @@ public sealed class ShipForecastFrameTests
     }
 
     [Fact]
-    public void PerNode_frames_follow_the_dominant_body_on_planet_level()
-    {
-        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
-
-        var prediction = simulation.PredictShip(ShipOrders.Player, 5685, frameMode: ShipForecastFrameMode.PerNode);
-
-        // Низкая орбита: доминирование Земли не меняется, рамка каждого узла — Земля,
-        // стыков нет; относительные положения остаются орбитой постоянного радиуса.
-        Assert.All(prediction.Nodes, node => Assert.Equal("earth", node.FrameBodyId));
-        Assert.DoesNotContain(prediction.Nodes, node => node.IsFrameJunction);
-        Assert.All(
-            prediction.Nodes,
-            node => Assert.True(
-                Math.Abs(node.RelativePositionM.Length - 6_678_000) <= 10,
-                $"Radius relative to Earth is {node.RelativePositionM.Length:0.###} m."));
-    }
-
-    [Fact]
-    public void Anchor_mode_keeps_a_single_frame_for_the_whole_line()
-    {
-        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
-
-        var prediction = simulation.PredictShip(ShipOrders.Player, 5685);
-
-        Assert.All(prediction.Nodes, node => Assert.Equal(prediction.FrameBodyId, node.FrameBodyId));
-        Assert.Equal("earth", prediction.FrameBodyId);
-        Assert.DoesNotContain(prediction.Nodes, node => node.IsFrameJunction);
-    }
-
-    [Fact]
-    public void PerNode_line_splits_at_dominance_boundary_with_refined_junction()
-    {
-        var simulation = StretchedEarthOrbit();
-        const double HorizonSec = 600_000;
-
-        var prediction = simulation.PredictShip(ShipOrders.Player, HorizonSec, frameMode: ShipForecastFrameMode.PerNode);
-
-        // Первый стык: рамка меняется Земля → Солнце; стыковой узел — общая точка сегментов.
-        var junctionIndex = IndexOfJunction(prediction);
-        Assert.True(junctionIndex > 0, "Линия не нашла стыкового узла на границе доминирования.");
-        var junction = prediction.Nodes[junctionIndex];
-        Assert.Equal("sun", junction.FrameBodyId);
-        Assert.Equal("earth", prediction.Nodes[junctionIndex - 1].FrameBodyId);
-        Assert.True(prediction.Nodes.Count > junctionIndex + 1);
-
-        // Точность стыка: доминирование вдоль траектории меняется в пределах секунд от
-        // стыкового узла. Проверяем прогоном мира (детерминированный полёт совпадает
-        // с предрасчётом): за 2 с до стыка — Земля, через 2 с после — Солнце.
-        AssertDominanceAt(junction.GameTimeSec - 2, "earth");
-        AssertDominanceAt(junction.GameTimeSec + 2, "sun");
-
-        // Сегменты не пересекают смену рамки: у каждого — одна рамка; соседние сегменты
-        // с разными рамками стыкуются на узле-стыке.
-        Assert.Contains(prediction.Segments, segment => segment.FrameBodyId == "earth");
-        Assert.Contains(prediction.Segments, segment => segment.FrameBodyId == "sun");
-        for (var index = 1; index < prediction.Segments.Count; index++)
-        {
-            var previousSegment = prediction.Segments[index - 1];
-            var segment = prediction.Segments[index];
-            if (!string.Equals(previousSegment.FrameBodyId, segment.FrameBodyId, StringComparison.Ordinal))
-            {
-                Assert.True(
-                    prediction.Nodes[segment.StartIndex].IsFrameJunction,
-                    "Смена рамки между сегментами без стыкового узла.");
-            }
-        }
-    }
-
-    private static int IndexOfJunction(ShipPrediction prediction)
-    {
-        for (var index = 0; index < prediction.Nodes.Count; index++)
-        {
-            if (prediction.Nodes[index].IsFrameJunction)
-            {
-                return index;
-            }
-        }
-
-        return -1;
-    }
-
-    /// <summary>
-    /// Доминирующее тело у корабля в заданный момент прогона: мир доводится до момента
-    /// свежей симуляцией того же сценария (прогноз и полёт совпадают в пределах метров).
-    /// </summary>
-    private static void AssertDominanceAt(double timeSec, string expectedBodyId)
-    {
-        var simulation = Simulation.Create(StretchedEarthWorld(), SandboxScenario.Seed);
-        SandboxScenario.AdvanceThrough(simulation, timeSec);
-        // Первая сторона — игрок, чья орбита вытянута; вражеский корабль на солнечной орбите
-        // в этих проверках не участвует.
-        var ship = simulation.Snapshot().Ships[0];
-        Assert.Equal(expectedBodyId, simulation.DominantBodyAt(ship.State.Motion.PositionM).Id);
-    }
-
-    [Fact]
-    public void Helio_view_keeps_parking_phase_in_star_frame_until_first_entry()
-    {
-        var simulation = StretchedEarthOrbit();
-        const double HorizonSec = 600_000;
-
-        var prediction = simulation.PredictShip(ShipOrders.Player, HorizonSec, frameMode: ShipForecastFrameMode.Helio);
-
-        // Якорь внутри доминирования Земли (парковочная фаза при уходе): до первого входа
-        // в доминирование планеты все узлы — в звезде, в том числе внутри доминирования Земли.
-        var junctionIndex = IndexOfJunction(prediction);
-        Assert.True(junctionIndex > 0, "Гелио-линия не нашла входа в доминирование планеты.");
-        for (var index = 0; index < junctionIndex; index++)
-        {
-            Assert.Equal("sun", prediction.Nodes[index].FrameBodyId);
-        }
-
-        // Вход — смена доминирования со звезды на планету: после стыка действует правило по узлу.
-        Assert.Equal("earth", prediction.Nodes[junctionIndex].FrameBodyId);
-    }
-
-    [Fact]
-    public void Helio_view_flyby_switches_frames_twice_entry_and_exit()
-    {
-        var simulation = StretchedEarthOrbit();
-        // Виток вытянутой орбиты ~10,3 сут: горизонт покрывает вход (звезда → планета),
-        // выход (планета → звезда) и повторный вход у следующего перицентра (звезда → планета)
-        // — двойную смену рамки пролёта мимо планеты (тикет 82, решения 80: после входа
-        // действует правило по узлу).
-        const double HorizonSec = 1_600_000;
-
-        var prediction = simulation.PredictShip(ShipOrders.Player, HorizonSec, frameMode: ShipForecastFrameMode.Helio);
-
-        var junctions = prediction.Nodes
-            .Select((node, index) => (node, index))
-            .Where(pair => pair.node.IsFrameJunction)
-            .ToList();
-        Assert.True(junctions.Count >= 3, $"Ожидалось не меньше трёх стыков (вход-выход-вход), найдено {junctions.Count}.");
-
-        // Чередование рамок: земля → солнце → земля …, каждый стык — первый узел новой рамки.
-        for (var j = 1; j < junctions.Count; j++)
-        {
-            var previous = prediction.Nodes[junctions[j - 1].index].FrameBodyId;
-            var current = prediction.Nodes[junctions[j].index].FrameBodyId;
-            Assert.NotEqual(previous, current);
-            Assert.Equal(
-                prediction.Nodes[junctions[j].index - 1].FrameBodyId,
-                previous);
-        }
-
-        // До первого стыка — парковка в звезде (правило Helio), дальше — по узлу.
-        Assert.Equal("sun", prediction.Nodes[0].FrameBodyId);
-    }
-
-    [Fact]
-    public void Helio_escape_stays_in_star_frame_and_extends_beyond_dominance()
+    public void Anchor_rule_keeps_the_dominant_body_at_anchor_without_energy_rule()
     {
         var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
         simulation.Submit(ShipOrders.Burn(13_000));
-        // Прожиг на НОО: через ~16 минут корабль уходит с орбиты Земли на солнечную гиперболу.
+        // Прожиг на НОО: корабельная орбита гиперболическая (удельная энергия > 0),
+        // но в момент якоря доминирует Земля — якорное правило энергии не знает.
         SandboxScenario.AdvanceThrough(simulation, 1200);
 
-        var prediction = simulation.PredictShip(
-            ShipOrders.Player,
-            10 * 86400,
-            frameMode: ShipForecastFrameMode.Helio);
+        var prediction = simulation.PredictShip(ShipOrders.Player, 10 * 86400);
 
-        // Парковка при уходе на гелиовиде остаётся в звезде; выход из доминирования Земли
-        // рамку не меняет и линию не обрывает: расчёт дотягивает до горизонта.
-        Assert.All(prediction.Nodes, node => Assert.Equal("sun", node.FrameBodyId));
-        Assert.DoesNotContain(prediction.Nodes, node => node.IsFrameJunction);
+        // Рамка — Земля на момент якоря; энергетическое правило ухода рамку не меняет:
+        // вся линия, включая межпланетный участок, остаётся в системе Земли.
+        Assert.Equal("earth", prediction.FrameBodyId);
+        Assert.All(prediction.Nodes, node => Assert.Equal("earth", node.FrameBodyId));
         Assert.Equal(PredictionStop.ReachedHorizon, prediction.Stop);
+    }
+
+    [Fact]
+    public void Explicit_frame_body_keeps_both_lines_in_a_single_frame()
+    {
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        simulation.Submit(ShipOrders.Burn(13_000));
+        SandboxScenario.AdvanceThrough(simulation, 1200);
+
+        var computed = simulation.PredictShip(ShipOrders.Player, 10 * 86400, frameBodyId: "earth");
+        var ballistic = simulation.PredictShipBallistic(ShipOrders.Player, 10 * 86400, frameBodyId: "earth");
+
+        // Уход из доминирования Земли рамку не меняет: обе линии целиком в Земле —
+        // ни смены рамки на звезду, ни стыковых узлов.
+        Assert.Equal("earth", computed.FrameBodyId);
+        Assert.All(computed.Nodes, node => Assert.Equal("earth", node.FrameBodyId));
+        Assert.Equal("earth", ballistic.FrameBodyId);
+        Assert.All(ballistic.Nodes, node => Assert.Equal("earth", node.FrameBodyId));
+        Assert.Equal(PredictionStop.ReachedHorizon, computed.Stop);
+    }
+
+    [Fact]
+    public void Helio_frame_id_keeps_the_whole_line_in_the_star_frame()
+    {
+        var simulation = StretchedEarthOrbit();
+        const double HorizonSec = 1_600_000;
+
+        var prediction = simulation.PredictShip(ShipOrders.Player, HorizonSec, frameBodyId: "sun");
+
+        // Гелио-рамка держит звезду на всей линии: виток вытянутой орбиты меняет
+        // доминирование Земля ↔ Солнце несколько раз — рамку это не двигает.
+        Assert.Equal("sun", prediction.FrameBodyId);
+        Assert.All(prediction.Nodes, node => Assert.Equal("sun", node.FrameBodyId));
+        Assert.Equal(PredictionStop.ReachedHorizon, prediction.Stop);
+    }
+
+    [Fact]
+    public void Line_stays_in_one_frame_across_dominance_boundary()
+    {
+        var simulation = StretchedEarthOrbit();
+        const double HorizonSec = 600_000;
+
+        var prediction = simulation.PredictShip(ShipOrders.Player, HorizonSec, frameBodyId: "earth");
+
+        // На границе доминирования (Земля → Солнце внутри горизонта) линия остаётся
+        // единым рядом в одной рамке: стыковых узлов и смены сегментов по рамке нет.
+        Assert.All(prediction.Nodes, node => Assert.Equal("earth", node.FrameBodyId));
+        Assert.All(prediction.Segments, segment => Assert.True(segment.NodeCount > 0));
+    }
+
+    [Fact]
+    public void Frame_change_rebases_nodes_without_reintegration()
+    {
+        var simulation = StretchedEarthOrbit();
+        const double HorizonSec = 600_000;
+
+        var earth = simulation.PredictShip(ShipOrders.Player, HorizonSec, frameBodyId: "earth");
+        var earthNodes = earth.Nodes
+            .Select(node => (node.GameTimeSec, node.State.Motion.PositionM, node.RelativePositionM))
+            .ToList();
+
+        var sun = simulation.PredictShip(ShipOrders.Player, HorizonSec, frameBodyId: "sun");
+
+        // Смена рамки — RebaseFrameBody: то же число узлов, те же моменты и абсолютные
+        // положения (траектория не переинтегрирована), относительные — от новой рамки.
+        Assert.Equal("sun", sun.FrameBodyId);
+        Assert.Equal(earthNodes.Count, sun.Nodes.Count);
+        for (var index = 0; index < sun.Nodes.Count; index++)
+        {
+            var before = earthNodes[index];
+            var after = sun.Nodes[index];
+            Assert.Equal(before.GameTimeSec, after.GameTimeSec, 9);
+            Assert.Equal(before.PositionM.X, after.State.Motion.PositionM.X, 6);
+            Assert.Equal(before.PositionM.Y, after.State.Motion.PositionM.Y, 6);
+            Assert.Equal("sun", after.FrameBodyId);
+        }
+
+        // Перебазирование реально: последний узел Земли и Солнца — разные точки отсчёта
+        // (звезда покоится в нуле, поэтому солнечное относительное положение — мировое).
+        Assert.NotEqual(earthNodes[^1].RelativePositionM, sun.Nodes[^1].RelativePositionM);
     }
 
     [Fact]

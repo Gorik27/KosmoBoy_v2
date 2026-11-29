@@ -218,10 +218,10 @@ internal sealed partial class GameView : Control
     private string? _planetAnchorId;
 
     /// <summary>
-    /// Доминирующее тело корабля на прошлый кадр (тикет 59): смена тела переключает уровень
-    /// вида (звезда — гелиоцентрический, планета — планетный), один раз на смену.
+    /// Тело рамки линий прогноза (тикет 93): функция уровня вида, фиксируется в момент
+    /// включения уровня и в полёте не пересчитывается. null — ещё не определено.
     /// </summary>
-    private string? _shipDominantBodyId;
+    private string? _forecastFrameBodyId;
 
     private string? _targetBodyId;
     private int? _targetTrackId;
@@ -775,7 +775,13 @@ internal sealed partial class GameView : Control
 
         UpdateDerivedWarnings(now);
         UpdateDominantBody(now);
-        UpdateShipDominantBody();
+        // Тело рамки прогноза (тикет 93): в живой игре фиксируется один раз — при старте или
+        // загрузке, пока рамка ещё не определена. Доминирование и ближайшее тело в полёте
+        // её не двигают: смена рамки — только включение уровня (SetLevel).
+        if (!_isHeadless && _forecastFrameBodyId is null && OwnShip is not null)
+        {
+            UpdateForecastFrameBody(_level);
+        }
         UpdateTargetSelection();
         UpdatePlanetAnchor(now);
         UpdateLevelTransition();
@@ -876,6 +882,8 @@ internal sealed partial class GameView : Control
     internal void HeadlessSetView(ViewLevel level, double? metersPerPixel)
     {
         _level = level;
+        // Тело рамки — по правилу уровня (тикет 93), фиксируется на время уровня.
+        UpdateForecastFrameBody(level);
         _orientation = MapOrientation.Inertial;
         if (level == ViewLevel.Ship)
         {
@@ -935,7 +943,6 @@ internal sealed partial class GameView : Control
         var now = RealTimeSec;
         UpdateDerivedWarnings(now);
         UpdateDominantBody(now);
-        UpdateShipDominantBody();
         UpdateTargetSelection();
         UpdatePlanetAnchor(now);
         UpdateLevelTransition();
@@ -1068,10 +1075,9 @@ internal sealed partial class GameView : Control
                     ? (double?)null
                     : SimulationConfig.Default.ShipPredictionWallClockBudgetSec;
                 Func<double> wallClockSec = _realTimeSec;
-                // Правило рамки обеих линий — по уровню вида (тикеты 59, 82): корабельный и
-                // планетный уровни дают рамку по узлу, гелиоцентрический — звезду до входа
-                // в доминирование планеты.
-                var frameMode = ForecastFrameMode();
+                // Тело рамки обеих линий — по уровню вида (тикет 93), зафиксированное при
+                // включении уровня.
+                var frameBodyId = ForecastFrameBodyId();
                 void ComputeForecasts(double horizonGoalSec)
                 {
                     _shipPrediction = approachBodyId is null
@@ -1081,7 +1087,7 @@ internal sealed partial class GameView : Control
                             stepBudget: null,
                             wallClockBudgetSec,
                             wallClockSec,
-                            frameMode: frameMode)
+                            frameBodyId: frameBodyId)
                         : _simulation.PredictShip(
                             _playerSide,
                             horizonGoalSec,
@@ -1089,15 +1095,15 @@ internal sealed partial class GameView : Control
                             stepBudget: null,
                             wallClockBudgetSec,
                             wallClockSec,
-                            frameMode: frameMode);
-                    // Баллистическая линия (тикет 58): без тела сближения; правило рамки то же.
+                            frameBodyId: frameBodyId);
+                    // Баллистическая линия (тикет 58): без тела сближения; тело рамки то же.
                     _shipBallisticPrediction = _simulation.PredictShipBallistic(
                         _playerSide,
                         horizonGoalSec,
                         stepBudget: null,
                         wallClockBudgetSec,
                         wallClockSec,
-                        frameMode: frameMode);
+                        frameBodyId: frameBodyId);
                 }
 
                 ComputeForecasts(goal);
@@ -1174,8 +1180,8 @@ internal sealed partial class GameView : Control
                         // Часы интерфейса: фоновое продление идёт в бюджете секунд реального
                         // времени (тикет 56), первый кадр получает префикс линии сразу.
                         _realTimeSec,
-                        // Правило рамки — по уровню вида (тикеты 59, 82).
-                        frameMode: ForecastFrameMode()),
+                        // Тело рамки — по уровню вида (тикет 93).
+                        frameBodyId: ForecastFrameBodyId()),
                     _forecastWorker);
                 CaptureAndSubmit(
                     "ballistic",
@@ -1184,11 +1190,11 @@ internal sealed partial class GameView : Control
                         goal,
                         _snapshot?.StateHash ?? string.Empty,
                         _realTimeSec,
-                        frameMode: ForecastFrameMode()),
+                        frameBodyId: ForecastFrameBodyId()),
                     _ballisticForecastWorker);
 
                 // Предпросмотр узла (тикет 81): фоновый работник пунктирной линии до «в план».
-                UpdateNodePreviewLive(goal, _snapshot?.StateHash ?? string.Empty, ForecastFrameMode());
+                UpdateNodePreviewLive(goal, _snapshot?.StateHash ?? string.Empty);
             }
 
             _predictionError = null;
@@ -1346,39 +1352,30 @@ internal sealed partial class GameView : Control
     }
 
     /// <summary>
-    /// Автопереключение уровня вида вслед за доминирующим телом корабля (тикет 59): корабль
-    /// перешёл под доминирование звезды — гелиоцентрический уровень, планеты — планетный.
-    /// Одно переключение на смену тела; ручное переключение игрока после этого не отменяется.
-    /// В headless-прогоне отключено: драйвер кадра сам задаёт уровень (--view), автопереключение
-    /// сломало бы кадры приёмки.
+    /// Тело рамки обеих линий прогноза по уровню вида (тикет 93, решения тикета 92): корабельный
+    /// уровень — ближайшее к кораблю тело карты (любое, включая звезду), планетный — доминирующее
+    /// тело корабля, гелиоцентрический — звезда системы. Вызывается только в момент включения
+    /// уровня (SetLevel, HeadlessSetView) и один раз при старте/загрузке живой игры: в полёте
+    /// рамка не пересчитывается — смена доминирования и ближайшего тела её не двигают.
     /// </summary>
-    private void UpdateShipDominantBody()
+    private void UpdateForecastFrameBody(ViewLevel level)
     {
-        if (_isHeadless || OwnShip is not { } ship || ship.DominantBodyId is not { } dominantId)
+        var ship = OwnShip;
+        _forecastFrameBodyId = level switch
         {
-            return;
-        }
-
-        if (_shipDominantBodyId is { } previousId
-            && !string.Equals(previousId, dominantId, StringComparison.Ordinal))
-        {
-            var isStar = Bodies.Any(body =>
-                body.IsStar && string.Equals(body.Id, dominantId, StringComparison.Ordinal));
-            SetLevel(isStar ? ViewLevel.Heliocentric : ViewLevel.Planet);
-        }
-
-        _shipDominantBodyId = dominantId;
+            ViewLevel.Ship when ship is not null =>
+                LevelFitMath.NearestBody(Bodies, ship.State.Motion.PositionM)?.Id,
+            ViewLevel.Planet => ship?.DominantBodyId,
+            ViewLevel.Heliocentric => Bodies.FirstOrDefault(body => body.IsStar)?.Id,
+            _ => _forecastFrameBodyId,
+        };
     }
 
     /// <summary>
-    /// Правило тела рамки обеих линий прогноза по уровню вида (тикеты 59, 82): на корабельном
-    /// и планетном уровнях — рамка по узлу (доминирующее тело по <c>μ/r²</c> на время узла,
-    /// стыки на границе доминирования), на гелиоцентрическом — звезда до первого входа
-    /// в доминирование планеты вдоль линии.
+    /// Тело рамки линий прогноза — снятое при последнем включении уровня
+    /// (см. <see cref="UpdateForecastFrameBody"/>); null — ещё не определено.
     /// </summary>
-    private ShipForecastFrameMode ForecastFrameMode() =>
-        _level == ViewLevel.Heliocentric            ? ShipForecastFrameMode.Helio
-            : ShipForecastFrameMode.PerNode;
+    private string? ForecastFrameBodyId() => _forecastFrameBodyId;
 
     /// <summary>
     /// Конвенция рисования прогноза (тикет 82, п. 15 решений тикета 80): на гелиоцентрическом
@@ -1697,6 +1694,11 @@ internal sealed partial class GameView : Control
 
     private void SetLevel(ViewLevel level)
     {
+        // Тело рамки пересчитывается при каждом включении уровня (тикет 93): и при ручной
+        // смене, и при повторном нажатии клавиши текущего уровня — до раннего выхода.
+        // Правило уровня — по НОВОМУ уровню, поэтому уровень передаётся явно.
+        UpdateForecastFrameBody(level);
+
         if (_level == level)
         {
             return;
@@ -1933,6 +1935,8 @@ internal sealed partial class GameView : Control
             .Max();
 
         _level = ViewLevel.Heliocentric;
+        // Включение гелиоцентрического уровня (тикет 93): тело рамки прогноза — звезда.
+        UpdateForecastFrameBody(ViewLevel.Heliocentric);
         _orientation = MapOrientation.Inertial;
         _camera.RotationRad = 0;
         _levelTransition = null;
@@ -2432,10 +2436,9 @@ internal sealed partial class GameView : Control
                 ? PlannedPredictionPen
                 : PredictionPen;
 
-        // Рамка по узлу (тикет 82): каждый сегмент линии рисуется в рамке своего тела
-        // (PredictionSegment.FrameBodyId); стыковые узлы на границе доминирования — общие
-        // точки соседних сегментов, излом не сглаживается. Конвенция уровня вида —
-        // ForecastFollowsEphemeris (гелиовид: абсолютные позиции, дуга следует за планетой).
+        // Рамка едина для всей линии (тикет 93): каждый сегмент рисуется в теле рамки прогноза.
+        // Конвенция уровня вида — ForecastFollowsEphemeris (гелиовид: абсолютные позиции,
+        // дуга следует за планетой).
         BodySnapshot? FrameBodyOf(string? frameBodyId) => frameBodyId is null
             ? null
             : Bodies.FirstOrDefault(body => string.Equals(body.Id, frameBodyId, StringComparison.Ordinal));
@@ -2477,9 +2480,9 @@ internal sealed partial class GameView : Control
 
         var firstFrameBody = FrameBodyOf(nodes[0].FrameBodyId ?? prediction.FrameBodyId);
         var lastScreen = _camera.WorldToScreen(ForecastNodeWorld(nodes[0], firstFrameBody));
+        var segmentFrameBody = FrameBodyOf(prediction.FrameBodyId);
         foreach (var segment in prediction.Segments)
         {
-            var segmentFrameBody = FrameBodyOf(segment.FrameBodyId);
             Vec2 min, max;
             if (ForecastFollowsEphemeris)
             {
@@ -2534,23 +2537,6 @@ internal sealed partial class GameView : Control
                 ? "прогноз обрезан"
                 : stale ? "прогноз устарел" : "прогноз";
             Text(context, label, lastPoint.X + 8, lastPoint.Y - 16, stale ? MutedBrush : AccentBrush, 10);
-        }
-
-        // Стыковые узлы смены рамки (тикет 82): маленький маркер без подписи, клику по линии
-        // и призраку постановки узла не мешает (попаданий в _hitAreas не добавляет).
-        for (var index = 0; index <= Math.Min(nodes.Count - 1, lastIndex); index++)
-        {
-            if (!nodes[index].IsFrameJunction)
-            {
-                continue;
-            }
-
-            var junctionFrameBody = FrameBodyOf(nodes[index].FrameBodyId ?? prediction.FrameBodyId);
-            var junctionPoint = _camera.WorldToScreen(ForecastNodeWorld(nodes[index], junctionFrameBody));
-            if (IsInside(junctionPoint, 8))
-            {
-                context.DrawEllipse(MutedBrush, null, junctionPoint, 2, 2);
-            }
         }
 
         // Точка предсказанного столкновения (тикет 67): жёлтый круг; контур — по цвету линии.
@@ -2987,6 +2973,11 @@ internal sealed partial class GameView : Control
         Text(context, label, point.X + 16, point.Y - 22, TruthBrush, 10);
     }
 
+    /// <summary>
+    /// Скорость корабля относительно тела рамки прогноза (тикет 93): на гелиовиде —
+    /// гелиоцентрическая, на корабельном уровне — относительно ближайшего тела, на планетном —
+    /// относительно тела рамки уровня. Тело рамки не найдено — доминирующее тело корабля.
+    /// </summary>
     private Vec2 RelativeVelocity(ShipSnapshot ship)
     {
         if (_observation is null)
@@ -2994,11 +2985,13 @@ internal sealed partial class GameView : Control
             return Vec2.Zero;
         }
 
-        var dominant = Bodies.FirstOrDefault(body =>
-            string.Equals(body.Id, ship.DominantBodyId, StringComparison.Ordinal));
-        return dominant is null
+        var relativeBody = Bodies.FirstOrDefault(body =>
+                string.Equals(body.Id, _forecastFrameBodyId, StringComparison.Ordinal))
+            ?? Bodies.FirstOrDefault(body =>
+                string.Equals(body.Id, ship.DominantBodyId, StringComparison.Ordinal));
+        return relativeBody is null
             ? ship.State.Motion.VelocityMS
-            : ship.State.Motion.VelocityMS - dominant.VelocityMS;
+            : ship.State.Motion.VelocityMS - relativeBody.VelocityMS;
     }
 
     private void DrawOffscreenPointers(DrawingContext context)

@@ -22,8 +22,7 @@ public sealed class ShipForecastJob
         double? wallClockBudgetSec = null,
         Func<double>? wallClockSec = null,
         EventBody? frameBody = null,
-        string? rebuildKey = null,
-        ShipForecastFrameMode frameMode = ShipForecastFrameMode.Anchor)
+        string? rebuildKey = null)
     {
         Builder = builder;
         Model = model;
@@ -38,7 +37,6 @@ public sealed class ShipForecastJob
         WallClockSec = wallClockSec;
         FrameBody = frameBody;
         RebuildKey = rebuildKey;
-        FrameMode = frameMode;
     }
 
     internal ShipForecastBuilder Builder { get; }
@@ -78,18 +76,10 @@ public sealed class ShipForecastJob
     public Func<double>? WallClockSec { get; }
 
     /// <summary>
-    /// Тело рамки прогноза (тикет 59): обе линии рисуются в его системе отсчёта; null — прежнее
-    /// якорное правило (<c>ChooseFrameBody</c>) для headless-вызовов без вида. Действует только
-    /// в режиме рамки <see cref="ShipForecastFrameMode.Anchor"/>.
+    /// Тело рамки прогноза (тикет 93): обе линии рисуются в его системе отсчёта; null —
+    /// якорное правило (доминирующее тело на момент якоря) для headless-вызовов без вида.
     /// </summary>
     internal EventBody? FrameBody { get; }
-
-    /// <summary>
-    /// Правило тела рамки линий прогноза (тикет 82): Anchor — якорная рамка (и
-    /// <see cref="FrameBody"/>, если задана), PerNode/Helio — поузловые рамки со стыковыми
-    /// узлами на границе доминирования.
-    /// </summary>
-    internal ShipForecastFrameMode FrameMode { get; }
 
     /// <summary>
     /// Ключ пересборки (тикет 81): подпись входов задания, меняющих траекторию без смены
@@ -192,7 +182,7 @@ public sealed class ShipForecastProducer
                 job.Side,
                 job.ApproachBodyId,
                 job.Generation,
-                job.FrameMode);
+                job.FrameBody?.Id);
             _side = job.Side;
             _approachBodyId = job.ApproachBodyId;
             _generation = job.Generation;
@@ -212,21 +202,13 @@ public sealed class ShipForecastProducer
             LastProduceRebuiltCache = false;
         }
 
-        // Тело рамки (тикеты 59, 82): в режиме Anchor — явное тело из задания или прежнее
-        // якорное правило; смена тела пересчитывает относительные положения по эфемеридам
-        // (RebaseFrameBody). В режимах PerNode/Helio смена правила (уровня вида) пересчитывает
-        // рамки всех узлов поузлово (ReassignFrames), тоже без переинтегрирования.
+        // Тело рамки (тикет 93): явное тело задания выравнивает относительные положения узлов
+        // по эфемеридам — RebaseFrameBody, без переинтегрирования; null — якорное правило
+        // (доминирующее тело в точке корабля, без правила энергии).
         var producerCache = _cache!;
-        if (job.FrameMode != producerCache.FrameMode)
-        {
-            job.Builder.ReassignFrames(producerCache, job.FrameMode);
-        }
-
-        if (job.FrameMode == ShipForecastFrameMode.Anchor)
-        {
-            var frameBody = job.FrameBody ?? job.Builder.ChooseFrameBody(job.ShipState, job.AnchorGameTimeSec);
-            job.Builder.RebaseFrameBody(producerCache, frameBody);
-        }
+        // null — якорное правило вслед за скольжением якоря, как в PredictShipCore.
+        var frameBody = job.FrameBody ?? job.Builder.ChooseFrameBody(job.ShipState, job.AnchorGameTimeSec);
+        job.Builder.RebaseFrameBody(producerCache, frameBody);
 
         producerCache.LastHorizonEndGameTimeSec = job.HorizonEndGameTimeSec;
         var extended = false;
@@ -297,9 +279,9 @@ public sealed class ShipForecastProducer
             Stop = complete ? PredictionStop.ReachedHorizon : producerCache.LastStop,
             StepCount = extended ? producerCache.LastStepCount : 0,
             Nodes = nodes,
-            // Сегменты с габаритами считаются один раз здесь, а не в кадре (тикеты 56, 82):
-            // кадр отсекает невидимые блоки за O(1); блок рвётся и на смене рамки узлов.
-            Segments = PredictionSegment.Build(nodes, nodeCount, producerCache.FrameBody.Id),
+            // Сегменты с габаритами считаются один раз здесь, а не в кадре (тикет 56):
+            // кадр отсекает невидимые блоки за O(1).
+            Segments = PredictionSegment.Build(nodes, nodeCount),
             Events = producerCache.Events.Take(eventCount).ToArray(),
             ApproachBodyId = job.ApproachBodyId,
             FrameBodyId = producerCache.FrameBody.Id,

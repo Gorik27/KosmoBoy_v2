@@ -181,13 +181,13 @@ public sealed class ShipForecastTwoLinesTests
         simulation.Submit(ShipOrders.Burn(1_000, atGameTimeSec: 600));
 
         const double HorizonSec = 4 * HourSec;
+        // Публикация — живое представление кэша: смена рамки перебазирует уже опубликованные
+        // узлы, поэтому солнечный срез фиксируем до прогноза в якорной рамке (порядок важен).
         var plannedSun = simulation.PredictShip(
             ShipOrders.Player,
             HorizonSec,
             stepBudget: null,
             frameBodyId: "sun");
-        // Узлы публикуются представлением поверх кэша: следующая смена рамки перебазирует те же
-        // узлы, поэтому значения солнечной рамки фиксируем до прогноза в якорной рамке.
         var sunLastRelative = plannedSun.Nodes[^1].RelativePositionM;
         var ballisticSun = simulation.PredictShipBallistic(
             ShipOrders.Player,

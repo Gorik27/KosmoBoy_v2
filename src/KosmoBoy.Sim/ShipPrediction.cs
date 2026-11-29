@@ -7,19 +7,15 @@ namespace KosmoBoy.Sim;
 /// а не только баллистику. Относительное положение нужно интерфейсу, чтобы рисовать линию
 /// прогноза вокруг маркера тела рамки, а не в гелиоцентрической системе.
 ///
-/// Тело рамки — поузловое (тикет 82): <see cref="FrameBodyId"/> называет тело, относительно
-/// которого посчитано <see cref="RelativePositionM"/> этого узла; вдоль линии рамка меняется
-/// на границе доминирования. null — рамка ещё не назначена (якорь до выравнивания), читатели
-/// считают такой узел рамкой линии.
-/// <see cref="IsFrameJunction"/> отмечает вставленный стыковой узел на границе доминирования
-/// (уточнён делением пополам до 0,1 с) — интерфейс рисует на нём маленький маркер без подписи.
+/// Тело рамки едино для всей линии (тикет 93): <see cref="FrameBodyId"/> называет тело,
+/// относительно которого посчитано <see cref="RelativePositionM"/> этого узла. null — рамка ещё
+/// не назначена (якорь до выравнивания), читатели считают такой узел рамкой линии.
 /// </summary>
 public readonly record struct ShipPredictionNode(
     double GameTimeSec,
     ShipState State,
     Vec2 RelativePositionM,
-    string? FrameBodyId = null,
-    bool IsFrameJunction = false);
+    string? FrameBodyId = null);
 
 /// <summary>
 /// Непрерывный блок узлов прогноза с габаритом в относительных координатах тела рамки (тикет 56)
@@ -27,8 +23,7 @@ public readonly record struct ShipPredictionNode(
 /// координатах — дуги следуют за планетами по эфемеридам).
 /// Габарит считается один раз при публикации прогноза; кадр сравнивает его с видимой областью
 /// карты за O(1) и пропускает блоки целиком, не проецируя их узлы на экран.
-/// Блок не пересекает смену тела рамки (тикет 82): все его узлы рисуются в одной системе
-/// отсчёта — <see cref="FrameBodyId"/>, и габарит в относительных координатах остаётся честным.
+/// Рамка едина для всей линии (тикет 93), поэтому блок рвётся только потолком числа узлов.
 /// </summary>
 public readonly record struct PredictionSegment(
     int StartIndex,
@@ -37,7 +32,6 @@ public readonly record struct PredictionSegment(
     double EndTimeSec,
     Vec2 MinRelativeM,
     Vec2 MaxRelativeM,
-    string FrameBodyId,
     Vec2 MinAbsoluteM = default,
     Vec2 MaxAbsoluteM = default)
 {
@@ -46,12 +40,11 @@ public readonly record struct PredictionSegment(
 
     /// <summary>
     /// Разбить опубликованные узлы на блоки с габаритами по относительным положениям.
-    /// Блок рвётся и на потолке <see cref="NodeCountPerSegment"/>, и на смене тела рамки узла
-    /// (тикет 82); узлы без назначенной рамки считаются принадлежащими
-    /// <paramref name="fallbackFrameBodyId"/>. Габарит не зависит от камеры и от сдвига тела
-    /// рамки: кадр добавляет позицию своего тела рамки к min/max блока.
+    /// Блок рвётся только потолком <see cref="NodeCountPerSegment"/> (тикет 93: рамка одна
+    /// на линию). Габарит не зависит от камеры и от сдвига тела рамки: кадр добавляет позицию
+    /// тела рамки к min/max блока.
     /// </summary>
-    public static PredictionSegment[] Build(IReadOnlyList<ShipPredictionNode> nodes, int nodeCount, string fallbackFrameBodyId)
+    public static PredictionSegment[] Build(IReadOnlyList<ShipPredictionNode> nodes, int nodeCount)
     {
         if (nodeCount <= 0)
         {
@@ -62,23 +55,19 @@ public readonly record struct PredictionSegment(
         var start = 0;
         while (start < nodeCount)
         {
-            var frameBodyId = nodes[start].FrameBodyId ?? fallbackFrameBodyId;
             var min = new Vec2(double.PositiveInfinity, double.PositiveInfinity);
             var max = new Vec2(double.NegativeInfinity, double.NegativeInfinity);
             var minAbsolute = min;
             var maxAbsolute = max;
-            var end = start;
-            while (end < nodeCount
-                && (end - start) < NodeCountPerSegment
-                && string.Equals(nodes[end].FrameBodyId ?? fallbackFrameBodyId, frameBodyId, StringComparison.Ordinal))
+            var end = Math.Min(start + NodeCountPerSegment, nodeCount);
+            for (var index = start; index < end; index++)
             {
-                var position = nodes[end].RelativePositionM;
+                var position = nodes[index].RelativePositionM;
                 min = new Vec2(Math.Min(min.X, position.X), Math.Min(min.Y, position.Y));
                 max = new Vec2(Math.Max(max.X, position.X), Math.Max(max.Y, position.Y));
-                var absolute = nodes[end].State.Motion.PositionM;
+                var absolute = nodes[index].State.Motion.PositionM;
                 minAbsolute = new Vec2(Math.Min(minAbsolute.X, absolute.X), Math.Min(minAbsolute.Y, absolute.Y));
                 maxAbsolute = new Vec2(Math.Max(maxAbsolute.X, absolute.X), Math.Max(maxAbsolute.Y, absolute.Y));
-                end++;
             }
 
             segments.Add(new PredictionSegment(
@@ -88,7 +77,6 @@ public readonly record struct PredictionSegment(
                 nodes[end - 1].GameTimeSec,
                 min,
                 max,
-                frameBodyId,
                 minAbsolute,
                 maxAbsolute));
             start = end;

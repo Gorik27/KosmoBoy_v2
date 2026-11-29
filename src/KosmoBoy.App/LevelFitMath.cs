@@ -52,7 +52,12 @@ internal static class LevelFitMath
         foreach (var body in bodies)
         {
             var distance = body.PositionM.DistanceTo(shipPositionM);
-            if (distance < bestDistance)
+            if (distance < bestDistance
+                // При равных расстояниях выбирается тело с меньшим Id (тикет 93):
+                // выбор детерминирован, не зависит от порядка тел в списке.
+                || (distance == bestDistance
+                    && best is not null
+                    && string.CompareOrdinal(body.Id, best.Id) < 0))
             {
                 bestDistance = distance;
                 best = body;

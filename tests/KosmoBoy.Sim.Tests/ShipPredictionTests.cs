@@ -241,7 +241,8 @@ public sealed class ShipPredictionTests
         var before = simulation.PredictShip(ShipOrders.Player, HorizonSec);
         Assert.Equal("earth", before.FrameBodyId);
 
-        // За 240 000 с корабль доходит до окрестности апоапсиса, где рамкой становится Солнце.
+        // За 240 000 с корабль доходит до окрестности апоапсиса, где доминирует Солнце:
+        // null — якорное правило на каждый вызов, тело рамки становится Солнцем (тикет 93).
         simulation.AdvanceTo(240_000);
         var after = simulation.PredictShip(ShipOrders.Player, HorizonSec);
 
@@ -258,9 +259,21 @@ public sealed class ShipPredictionTests
             Assert.Same(node.State, kept.State);
         }
 
+        // Явная смена тела рамки — RebaseFrameBody по эфемеридам: те же экземпляры состояний,
+        // изменились только относительные положения — пересчёт рамки на Солнце.
+        var sun = simulation.PredictShip(ShipOrders.Player, HorizonSec, frameBodyId: "sun");
+        Assert.Equal("sun", sun.FrameBodyId);
+        foreach (var node in after.Nodes.Where(node => node.GameTimeSec >= sun.AnchorGameTimeSec + 1).ToList())
+        {
+            var kept = Assert.Single(
+                sun.Nodes,
+                candidate => Math.Abs(candidate.GameTimeSec - node.GameTimeSec) <= 1e-6);
+            Assert.Same(node.State, kept.State);
+        }
+
         // Звезда карты стоит в нуле, поэтому радиус узла относительно Солнца равен длине
         // абсолютного положения: пересчёт рамки не сдвинул точку линии.
-        var last = after.Nodes[^1];
+        var last = sun.Nodes[^1];
         var sunDistanceM = last.State.Motion.PositionM.Length;
         Assert.True(
             Math.Abs(last.RelativePositionM.Length - sunDistanceM) <= 1000,
@@ -839,9 +852,9 @@ public sealed class ShipPredictionTests
     [Fact]
     public void Frame_switch_rebases_without_reintegrating_and_toggle_republishes_the_same_instance()
     {
-        // Тикет 59: смена тела рамки по уровню вида — RebaseFrameBody по эфемеридам, без
+        // Тикет 93: смена тела рамки по уровню вида — RebaseFrameBody по эфемеридам, без
         // переинтегрирования: шагов нет, покрытие и поколение сохраняются. Переключение рамки
-        // туда-обратно возвращает прежний опубликованный экземпляр прогноза.
+        // туда-обратно возвращает прежнее содержимое прогноза.
         var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
         var producer = new ShipForecastProducer();
         var earthJob = simulation.CaptureShipForecastJob(
@@ -849,7 +862,8 @@ public sealed class ShipPredictionTests
             "earth",
             HourSec,
             "anchor-hash",
-            wallClockSec: WallClockSec);
+            wallClockSec: WallClockSec,
+            frameBodyId: "earth");
 
         var earth = producer.Produce(earthJob);
         while (earth.Stop == PredictionStop.StepBudget)
@@ -880,9 +894,8 @@ public sealed class ShipPredictionTests
 
         // Обратно в рамку Земли: защита публикации (_publishedFrameBodyId) корректно требует
         // переопубликовать срез после реальной смены рамки, поэтому экземпляр новый, но
-        // содержимое идентично прежней публикации Земли, интегрирования нет (тикет 59:
-        // отклонение от буквы приёмки «Assert.Same туда-обратно» — оно противоречит защите
-        // тикета 56, см. отчёт тикета).
+        // содержимое идентично прежней публикации Земли, интегрирования нет (отклонение от
+        // буквы приёмки «Assert.Same туда-обратно» — оно противоречит защите тикета 56).
         var back = producer.Produce(earthJob);
         Assert.Equal(PredictionStop.ReachedHorizon, back.Stop);
         Assert.Equal(0, back.StepCount);

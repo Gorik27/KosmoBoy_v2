@@ -416,8 +416,7 @@ internal sealed partial class GameView
 
     /// <summary>
     /// Проекция указателя на нарисованную баллистическую линию; false — дальше допуска.
-    /// Линия рисуется по сегментам со своими рамками (тикет 82): сегмент проецируется
-    /// в системе отсчёта своего тела.
+    /// Рамка едина для всей линии (тикет 93): сегмент проецируется в системе отсчёта тела рамки.
     /// </summary>
     private bool TryProjectPointerOnForecastLine(
         ShipPrediction prediction,
@@ -449,10 +448,11 @@ internal sealed partial class GameView
         var bestRelative = Vec2.Zero;
         var bestFrameBodyId = prediction.FrameBodyId;
         var found = false;
+        var segmentFrameBody = FindFrameBody(prediction.FrameBodyId);
 
         foreach (var segment in prediction.Segments)
         {
-            var frameBody = FindFrameBody(segment.FrameBodyId);
+            var frameBody = segmentFrameBody;
             var start = segment.StartIndex == 0 ? 1 : segment.StartIndex;
             var end = Math.Min(segment.StartIndex + segment.NodeCount, lastIndex + 1);
             for (var index = start; index < end; index += stride)
@@ -487,7 +487,7 @@ internal sealed partial class GameView
                             + ((b.State.Motion.PositionM - a.State.Motion.PositionM) * timeFraction)
                         : a.RelativePositionM
                             + ((b.RelativePositionM - a.RelativePositionM) * timeFraction);
-                    bestFrameBodyId = a.FrameBodyId ?? segment.FrameBodyId;
+                    bestFrameBodyId = a.FrameBodyId ?? prediction.FrameBodyId;
                     found = true;
                 }
             }
@@ -1301,11 +1301,11 @@ internal sealed partial class GameView
             previewGoalSec,
             previewManeuver,
             NodeRebuildKey,
-            frameMode: ForecastFrameMode());
+            frameBodyId: ForecastFrameBodyId());
     }
 
     /// <summary>Живая ветка: предпросмотр узла считается в отдельном фоновом работнике.</summary>
-    private void UpdateNodePreviewLive(double goalSec, string anchorStateHash, ShipForecastFrameMode frameMode)
+    private void UpdateNodePreviewLive(double goalSec, string anchorStateHash)
     {
         if (BuildNodeContext() is not { } ctx)
         {
@@ -1345,7 +1345,7 @@ internal sealed partial class GameView
             previewManeuver,
             NodeRebuildKey,
             anchorStateHash,
-            frameMode: frameMode,
+            frameBodyId: ForecastFrameBodyId(),
             generation: _nodeRevision));
     }
 
@@ -1575,11 +1575,11 @@ internal sealed partial class GameView
             return;
         }
 
-        // Сегменты со своими рамками (тикет 82): позиция узла — по конвенции уровня вида
-        // (ForecastNodeWorld); стык — общая точка соседних сегментов, излом не сглаживается.
+        // Рамка едина для всей линии (тикет 93): позиция узла — по конвенции уровня вида
+        // (ForecastNodeWorld).
+        var frameBody = FindFrameBody(preview.FrameBodyId);
         foreach (var segment in preview.Segments)
         {
-            var frameBody = FindFrameBody(segment.FrameBodyId);
             var start = segment.StartIndex == 0 ? 0 : segment.StartIndex;
             var end = Math.Min(segment.StartIndex + segment.NodeCount, lastIndex + 1);
             if (end - start < 1)
