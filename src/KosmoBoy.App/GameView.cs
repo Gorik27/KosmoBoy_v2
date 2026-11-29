@@ -263,6 +263,9 @@ internal sealed partial class GameView : Control
         _settingsWarnings.AddRange(_keys.Warnings);
         _settingsWarnings.AddRange(_layouts.Warnings);
 
+        // ПРОТОТИП (тикет 97) — выбросить после решения
+        SeedCollapsePrototypeFromEnvironment();
+
         _startupArgs = [.. args];
         _ironman = args.Contains("--ironman", StringComparer.Ordinal);
         _radarOnStartup = args.Contains("--radar", StringComparer.Ordinal);
@@ -443,6 +446,15 @@ internal sealed partial class GameView : Control
             return;
         }
 
+        // ПРОТОТИП (тикет 97) — выбросить после решения: полоска у края — драг вдоль ребра,
+        // клик без движения разворачивает панель. Раньше кнопок и перетаскивания панелей.
+        if (properties.IsLeftButtonPressed && TryBeginStripDrag(point))
+        {
+            e.Pointer.Capture(this);
+            e.Handled = true;
+            return;
+        }
+
         foreach (var hit in _hitAreas.AsEnumerable().Reverse())
         {
             if (hit.Rect.Contains(point))
@@ -533,6 +545,14 @@ internal sealed partial class GameView : Control
             return;
         }
 
+        if (_draggingStripName is not null)
+        {
+            // ПРОТОТИП (тикет 97) — выбросить после решения: полоска едет за указателем.
+            ContinueStripDrag(point);
+            InvalidateVisual();
+            return;
+        }
+
         if (_draggingPanel is not null)
         {
             ContinuePanelDrag(point);
@@ -574,6 +594,16 @@ internal sealed partial class GameView : Control
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        if (_draggingStripName is not null)
+        {
+            // ПРОТОТИП (тикет 97) — выбросить после решения: клик без движения — разворот.
+            EndStripDrag();
+            e.Pointer.Capture(null);
+            e.Handled = true;
+            InvalidateVisual();
+            return;
+        }
+
         if (_nodeDragKind is not null || _nodeDraggingSlider is not null)
         {
             // Драг узла и ручек (тикет 81) заканчивается без фиксации выбора.

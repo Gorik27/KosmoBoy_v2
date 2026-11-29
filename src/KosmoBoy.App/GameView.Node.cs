@@ -1765,7 +1765,11 @@ internal sealed partial class GameView
             var cursor = new PanelCursor(rect, lineHeight: 16);
             _nodeSliderRects.Clear();
 
-            PanelHeader(context, rect, "Узел манёвра", cursor);
+            // ПРОТОТИП (тикет 97) — выбросить после решения: заголовок-полоска вместо шапки
+            // (итерация 6); Skip(19) — прежний отступ тела (16 + 3). Кнопка ✕ остаётся:
+            // закрывает редактор узла, хиты _hitAreas проверяются раньше драга заголовка.
+            DrawExpandedStripHeader(context, rect, "Узел манёвра", "node");
+            cursor.Skip(19);
             var closeButtonRect = new Rect(rect.Right - 40, rect.Y + 3, 18, 18);
             DrawButton(context, closeButtonRect, "✕", CloseNodeEditorOrRemove);
 

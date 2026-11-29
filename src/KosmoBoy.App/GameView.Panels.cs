@@ -25,14 +25,19 @@ internal sealed partial class GameView
 
     private void DrawPanels(DrawingContext context)
     {
-        DrawStatusPanel(context);
-        DrawShipPanel(context);
-        DrawNavigationPanel(context);
-        DrawTargetPanel(context);
-        DrawEventsPanel(context);
-        DrawManeuverPanel(context);
-        DrawNodePanel(context);
+        // ПРОТОТИП (тикет 97) — выбросить после решения
+        DrawStatusPanelPrototype(context);
+        // Итерация 6: полоски расталкивают развёрнутые панели до рисования — PanelRect
+        // и попадание указателем всегда соответствуют нарисованному кадру.
+        PushExpandedPanelsFromStrips();
+        DrawCollapsiblePanel(context, "ship", "Корабль", DrawShipPanel);
+        DrawCollapsiblePanel(context, "navigation", "Навигация", DrawNavigationPanel);
+        DrawCollapsiblePanel(context, "target", "Цель", DrawTargetPanel);
+        DrawCollapsiblePanel(context, "events", "События", DrawEventsPanel);
+        DrawCollapsiblePanel(context, "maneuver", "Прожиг", DrawManeuverPanel);
+        DrawCollapsiblePanel(context, "node", "Узел манёвра", DrawNodePanel);
         DrawLossPanel(context);
+        DrawCollapseVariantPill(context);
     }
 
     private Rect PanelRect(string name)
@@ -64,13 +69,20 @@ internal sealed partial class GameView
 
         // Панель узла (тикет 81) перехватывает мышь первой: её хиты не должны
         // активировать панели, лежащие под ней.
-        if (NodePanelVisible && PanelRect("node").Contains(point))
+        if (NodePanelVisible && !_collapsedPanels.Contains("node") && PanelRect("node").Contains(point))
         {
             return true;
         }
 
         foreach (var panelName in LayoutSettings.KnownPanels)
         {
+            // ПРОТОТИП (тикет 97) — выбросить после решения: свёрнутая панель не блокирует карту,
+        // статус — фиксированная полоса, а не панель раскладки.
+        if (_collapsedPanels.Contains(panelName) || panelName == "status")
+        {
+            continue;
+        }
+
             if (panelName == "loss" && !LossPanelVisible)
             {
                 continue;
@@ -96,7 +108,8 @@ internal sealed partial class GameView
     {
         // Панель узла (тикет 81) — первой: перетаскивание её заголовка не должно
         // цеплять панели, лежащие под ней.
-        if (NodePanelVisible)
+        // ПРОТОТИП (тикет 97) — выбросить после решения: свёрнутая панель не перетаскивается.
+        if (NodePanelVisible && !_collapsedPanels.Contains("node"))
         {
             var nodeRect = PanelRect("node");
             var nodeHeader = new Rect(nodeRect.X, nodeRect.Y, nodeRect.Width, Math.Min(PanelHeaderHeight, nodeRect.Height));
@@ -105,12 +118,23 @@ internal sealed partial class GameView
                 _draggingPanel = "node";
                 _draggingPanelOrigin = CurrentPlacement("node");
                 _panelDragPointer = point;
+                // ПРОТОТИП (тикет 97) — выбросить после решения: ручная позиция главнее сдвига
+                // от полосок, исходное место забывается (итерация 6).
+                _prePushPlacement.Remove("node");
+                _panelDragMoved = false;
                 return true;
             }
         }
 
         foreach (var panelName in LayoutSettings.KnownPanels)
         {
+            // ПРОТОТИП (тикет 97) — выбросить после решения: свёрнутая панель не перетаскивается,
+            // статус — фиксированная полоса, не панель раскладки.
+            if (_collapsedPanels.Contains(panelName) || panelName == "status")
+            {
+                continue;
+            }
+
             if (panelName == "loss" && !LossPanelVisible)
             {
                 continue;
@@ -132,6 +156,10 @@ internal sealed partial class GameView
             _draggingPanel = panelName;
             _draggingPanelOrigin = CurrentPlacement(panelName);
             _panelDragPointer = point;
+            // ПРОТОТИП (тикет 97) — выбросить после решения: ручная позиция главнее сдвига
+            // от полосок, исходное место забывается (итерация 6).
+            _prePushPlacement.Remove(panelName);
+            _panelDragMoved = false;
             return true;
         }
 
@@ -145,6 +173,14 @@ internal sealed partial class GameView
             return;
         }
 
+        // ПРОТОТИП (тикет 97) — выбросить после решения: сдвиг больше 3px от точки нажатия
+        // считает нажатие перетаскиванием; отпускание без него сворачивает панель
+        // (EndPanelDrag, итерация 6).
+        if (Math.Abs(point.X - _panelDragPointer.X) > 3 || Math.Abs(point.Y - _panelDragPointer.Y) > 3)
+        {
+            _panelDragMoved = true;
+        }
+
         var deltaX = (point.X - _panelDragPointer.X) / Math.Max(1, Bounds.Width);
         var deltaY = (point.Y - _panelDragPointer.Y) / Math.Max(1, Bounds.Height);
         var x = Math.Clamp(origin.X + deltaX, 0, Math.Max(0, 1 - origin.Width));
@@ -154,8 +190,19 @@ internal sealed partial class GameView
 
     private void EndPanelDrag()
     {
+        // ПРОТОТИП (тикет 97) — выбросить после решения: клик по заголовку-полоске без
+        // движения сворачивает панель (итерация 6). Панель гибели несворачиваемая —
+        // только перетаскивается, поэтому сворачиваемые имена проверяются явно.
+        if (_draggingPanel is { } panelName
+            && !_panelDragMoved
+            && CollapsiblePanelNames.Contains(panelName))
+        {
+            ToggleCollapse(panelName);
+        }
+
         _draggingPanel = null;
         _draggingPanelOrigin = null;
+        _panelDragMoved = false;
     }
 
     private PanelPlacement CurrentPlacement(string name) =>
@@ -384,7 +431,10 @@ internal sealed partial class GameView
         using (context.PushClip(rect))
         {
             var cursor = new PanelCursor(rect);
-            PanelHeader(context, rect, "Корабль", cursor);
+            // ПРОТОТИП (тикет 97) — выбросить после решения: заголовок-полоска вместо шапки
+            // с кнопкой «—» (итерация 6); Skip(18) — прежний отступ тела от заголовка.
+            DrawExpandedStripHeader(context, rect, "Корабль", "ship");
+            cursor.Skip(18);
 
             if (OwnShip is not { } ship)
             {
@@ -551,7 +601,10 @@ internal sealed partial class GameView
         using (context.PushClip(rect))
         {
             var cursor = new PanelCursor(rect);
-            PanelHeader(context, rect, "Навигация", cursor);
+            // ПРОТОТИП (тикет 97) — выбросить после решения: заголовок-полоска вместо шапки
+            // с кнопкой «—» (итерация 6); Skip(18) — прежний отступ тела от заголовка.
+            DrawExpandedStripHeader(context, rect, "Навигация", "navigation");
+            cursor.Skip(18);
 
             if (OwnShip is not { } ship)
             {
@@ -697,7 +750,10 @@ internal sealed partial class GameView
         using (context.PushClip(rect))
         {
             var cursor = new PanelCursor(rect);
-            PanelHeader(context, rect, "Цель", cursor);
+            // ПРОТОТИП (тикет 97) — выбросить после решения: заголовок-полоска вместо шапки
+            // с кнопкой «—» (итерация 6); Skip(18) — прежний отступ тела от заголовка.
+            DrawExpandedStripHeader(context, rect, "Цель", "target");
+            cursor.Skip(18);
 
             if (TargetTrack() is not { } track)
             {
@@ -778,7 +834,10 @@ internal sealed partial class GameView
         using (context.PushClip(rect))
         {
             var cursor = new PanelCursor(rect, lineHeight: 13);
-            PanelHeader(context, rect, "События", cursor);
+            // ПРОТОТИП (тикет 97) — выбросить после решения: заголовок-полоска вместо шапки
+            // с кнопкой «—» (итерация 6); Skip(16) — прежний отступ тела (13 + 3).
+            DrawExpandedStripHeader(context, rect, "События", "events");
+            cursor.Skip(16);
 
             // Предсказанное — из предрасчёта, прошедшее — из журнала. Уровень записи виден меткой.
             var approachBodyName = _shipPrediction?.Events.FirstOrDefault()?.BodyName
@@ -845,7 +904,10 @@ internal sealed partial class GameView
         using (context.PushClip(rect))
         {
             var cursor = new PanelCursor(rect, lineHeight: 17);
-            PanelHeader(context, rect, "Прожиг", cursor);
+            // ПРОТОТИП (тикет 97) — выбросить после решения: заголовок-полоска вместо шапки
+            // с кнопкой «—» (итерация 6); Skip(20) — прежний отступ тела (17 + 3).
+            DrawExpandedStripHeader(context, rect, "Прожиг", "maneuver");
+            cursor.Skip(20);
 
             if (OwnShip is not { } ship)
             {
