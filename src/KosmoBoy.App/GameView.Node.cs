@@ -2129,8 +2129,9 @@ internal sealed partial class GameView
                 var period = ctx.AnchorPeriodSec;
                 var revolutionStart = ctx.NowSec + (timeNode.Revolutions * period);
                 var fractionSec = NodeMinLeadSec + (fraction * (period - (2 * NodeMinLeadSec)));
-                _node = timeNode with { TimeSec = revolutionStart + fractionSec };
-                BumpNodeRevision();
+                // Сетка экранного масштаба (тикет 96): ползунок квантуется тем же
+                // преобразованием, что и перетаскивание узла по линии на карте.
+                SetNodeTimeFromDrag(ctx, revolutionStart + fractionSec);
             }
 
             return;
