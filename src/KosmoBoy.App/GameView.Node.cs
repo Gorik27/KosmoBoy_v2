@@ -441,7 +441,16 @@ internal sealed partial class GameView
         }
 
         var nodes = prediction.Nodes;
-        var stride = Math.Max(1, lastIndex / 800);
+        if (lastIndex < 1)
+        {
+            return false;
+        }
+
+        // Отсечение по видимой области (тикет 96): прежде по всей линии брались ~800 пробных
+        // хорд независимо от зума — при сильном приближении видимый участок попадал внутрь
+        // одной длинной хорды-секущей, и указатель на линии не находил ни одной хорды ближе
+        // допуска (наведение зависело от зума). Теперь сегменты отсекаются габаритами, как
+        // при рисовании, а внутри видимых узлы перебираются плотно; за экраном хорды не нужны.
         var bestDistance = tolerancePx;
         var bestTime = 0.0;
         var bestRelative = Vec2.Zero;
@@ -449,9 +458,38 @@ internal sealed partial class GameView
         var found = false;
         var segmentFrameBody = FindFrameBody(prediction.FrameBodyId);
 
+        var halfWidthM = Bounds.Width * 0.5 * _camera.MetersPerPixel;
+        var halfHeightM = Bounds.Height * 0.5 * _camera.MetersPerPixel;
+        var marginM = Math.Max(Math.Max(halfWidthM, halfHeightM) * 0.1, tolerancePx * _camera.MetersPerPixel);
+        var visibleMinX = _camera.CenterM.X - halfWidthM - marginM;
+        var visibleMaxX = _camera.CenterM.X + halfWidthM + marginM;
+        var visibleMinY = _camera.CenterM.Y - halfHeightM - marginM;
+        var visibleMaxY = _camera.CenterM.Y + halfHeightM + marginM;
+
+        // Предохранитель по стоимости: если в видимых сегментах слишком много узлов (далёкий
+        // зум, вся линия на экране), перебор разрежается до ~40 000 пробных хорд — не дороже
+        // прежних ~800 по всей линии на порядок.
+        var visibleNodeCount = 0;
+        foreach (var segment in prediction.Segments)
+        {
+            var start = segment.StartIndex == 0 ? 1 : segment.StartIndex;
+            var end = Math.Min(segment.StartIndex + segment.NodeCount, lastIndex + 1);
+            if (SegmentIntersectsViewport(segment, segmentFrameBody, visibleMinX, visibleMaxX, visibleMinY, visibleMaxY))
+            {
+                visibleNodeCount += end - start;
+            }
+        }
+
+        var stride = Math.Max(1, visibleNodeCount / 40_000);
+
         foreach (var segment in prediction.Segments)
         {
             var frameBody = segmentFrameBody;
+            if (!SegmentIntersectsViewport(segment, segmentFrameBody, visibleMinX, visibleMaxX, visibleMinY, visibleMaxY))
+            {
+                continue;
+            }
+
             var start = segment.StartIndex == 0 ? 1 : segment.StartIndex;
             var end = Math.Min(segment.StartIndex + segment.NodeCount, lastIndex + 1);
             for (var index = start; index < end; index += stride)
@@ -501,6 +539,34 @@ internal sealed partial class GameView
         relativePosition = bestRelative;
         frameBodyId = bestFrameBodyId;
         return true;
+    }
+
+    /// <summary>Габарит сегмента прогноза пересекает видимую область камеры (тикет 96):
+    /// та же геометрия, что при отсечении рисования линии, — габарит в относительных
+    /// координатах тела рамки сегмента, позиция тела прибавляется.</summary>
+    private bool SegmentIntersectsViewport(
+        PredictionSegment segment,
+        BodySnapshot? segmentFrameBody,
+        double visibleMinX,
+        double visibleMaxX,
+        double visibleMinY,
+        double visibleMaxY)
+    {
+        Vec2 min, max;
+        if (ForecastFollowsEphemeris)
+        {
+            min = segment.MinAbsoluteM;
+            max = segment.MaxAbsoluteM;
+        }
+        else
+        {
+            var frameOffset = segmentFrameBody?.PositionM ?? Vec2.Zero;
+            min = segment.MinRelativeM + frameOffset;
+            max = segment.MaxRelativeM + frameOffset;
+        }
+
+        return max.X >= visibleMinX && min.X <= visibleMaxX
+            && max.Y >= visibleMinY && min.Y <= visibleMaxY;
     }
 
     private static readonly (NodeHandleKind Kind, string Name)[] NodeHandles =
