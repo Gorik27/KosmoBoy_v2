@@ -60,6 +60,41 @@ internal sealed class TimeController
         StopMessage = null;
     }
 
+    /// <summary>
+    /// Выход из режима «до события» без паузы и без смены множителя (тикет 94):
+    /// у времени узла манёвра расчёт останавливается, темп игрок ведёт сам.
+    /// </summary>
+    public void StopUntilEvent()
+    {
+        UntilEvent = false;
+        StopMessage = null;
+    }
+
+    /// <summary>
+    /// Ограничение множителя сверху (тикет 94): при превышении порога темп падает
+    /// до ближайшей меньшей ступени из <see cref="Steps"/>; если порог ниже первой
+    /// ступени — до самой ступени. При множителе в пределах порога ничего не меняет.
+    /// </summary>
+    public void CapMultiplier(double cap)
+    {
+        if (Multiplier <= cap)
+        {
+            return;
+        }
+
+        var index = 0;
+        for (var candidate = Steps.Count - 1; candidate >= 0; candidate--)
+        {
+            if (Steps[candidate] <= cap)
+            {
+                index = candidate;
+                break;
+            }
+        }
+
+        _stepIndex = index;
+    }
+
     public void RunUntilEvent()
     {
         Paused = false;

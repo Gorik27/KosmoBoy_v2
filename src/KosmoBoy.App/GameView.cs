@@ -155,6 +155,7 @@ internal sealed partial class GameView : Control
     private readonly MapCamera _camera = new();
     private readonly Keymap _keys;
     private readonly LayoutSettings _layouts;
+    private readonly InterfaceSettings _interfaceSettings;
     private readonly List<JournalEntry> _journal = [];
     private readonly List<Warning> _warnings = [];
     private readonly List<UiHitArea> _hitAreas = [];
@@ -261,8 +262,11 @@ internal sealed partial class GameView : Control
         _keys = Keymap.Load(AppPaths.FindUiFile("keybindings.json"));
         var layoutsPath = AppPaths.FindUiFile("layouts.json");
         _layouts = LayoutSettings.Load(layoutsPath);
+        var interfaceSettingsPath = AppPaths.FindUiFile("settings.json");
+        _interfaceSettings = InterfaceSettings.Load(interfaceSettingsPath);
         _settingsWarnings.AddRange(_keys.Warnings);
         _settingsWarnings.AddRange(_layouts.Warnings);
+        _settingsWarnings.AddRange(_interfaceSettings.Warnings);
 
         // Состояние панелей (тикет 98) живёт в том же файле, что и раскладки; файла нет —
         // сохранение создаст его рядом с .exe.
@@ -791,11 +795,11 @@ internal sealed partial class GameView : Control
             DrainEvents();
             if (result.Reason != AdvanceStop.ReachedTarget)
             {
-                if (result.Reason == AdvanceStop.Order && ShouldAutoBaseSpeedAtNode(result.ReachedGameTimeSec))
+                if (result.Reason == AdvanceStop.Order && ReachedNodeOrderTime(result.ReachedGameTimeSec))
                 {
-                    // Узел манёвра (тикет 81): пауз нет — при начале прожига темп сам падает к ×1.
-                    _time.RunAtBaseSpeed();
-                    ShowNodeBanner("Автосброс ускорения к ×1: прожиг узла манёвра.");
+                    // Узел манёвра (тикет 81, 94): расчёт «до события» останавливается у узла
+                    // без паузы и без смены множителя — темпом игрок ведёт сам.
+                    _time.StopUntilEvent();
                 }
                 else
                 {
@@ -1593,8 +1597,9 @@ internal sealed partial class GameView : Control
         _dangerText = text;
         _dangerUntil = now + 10;
 
-        // Опасность останавливает время: разбираться с ней на бегу бессмысленно.
-        _time.SetPaused(true);
+        // Опасность сбрасывает темп к ×1 (тикет 94): без паузы, чтобы бой продолжал идти,
+        // но разбираться с ней на максимальном ускорении бессмысленно.
+        _time.RunAtBaseSpeed();
     }
 
     private void AddJournal(double gameTimeSec, string kind, string message, WarningLevel severity)
@@ -2303,6 +2308,9 @@ internal sealed partial class GameView : Control
                 {
                     // Направления (тикет 69): +1 = против часовой в мире и на экране.
                     // A — против часовой, D — по часовой; симуляция знака не инвертирует.
+                    // Ручной поворот ограничивает ускорение сверху (тикет 94): на больших
+                    // множителях короткое нажатие даёт несколько оборотов; порог — из настроек.
+                    _time.CapMultiplier(_interfaceSettings.ManualAttitudeWarpCap);
                     _manualRotateTorque = action == "rotate.left" ? 1 : -1;
                     SubmitManualOrder(OrderKind.Rotate, new JsonObject { ["torque"] = _manualRotateTorque });
                 }

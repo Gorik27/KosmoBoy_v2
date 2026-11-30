@@ -102,7 +102,6 @@ internal sealed partial class GameView
     private Point _nodePointer;
     private bool _nodePointerOverMap;
     private double _nodeHandleAnim;
-    private ManeuverPhase? _nodePreviousPhase;
 
     /// <summary>Одноразовое подавление OrderReplaced при подаче приказов узла (тикет 81: журнал — только физика).</summary>
     private bool _nodeSuppressOrderReplaced;
@@ -1167,12 +1166,12 @@ internal sealed partial class GameView
         return true;
     }
 
-    /// <summary>Сопровождение исполнения узла: чистка завершённого, автосброс темпа к ×1.</summary>
+    /// <summary>Сопровождение исполнения узла: чистка завершённого (тикет 81). Автосбросы
+    /// темпа на сменах фаз убраны (тикет 94): множитель ведёт сам игрок.</summary>
     private void HandleNodeExecution()
     {
         if (_node is null)
         {
-            _nodePreviousPhase = null;
             return;
         }
 
@@ -1184,7 +1183,6 @@ internal sealed partial class GameView
                 _node = null;
             }
 
-            _nodePreviousPhase = null;
             return;
         }
 
@@ -1196,35 +1194,15 @@ internal sealed partial class GameView
             _nodeInPlan = false;
             _nodePreviewPrediction = null;
             _nodeOwnOrderApplied.Clear();
-            _nodePreviousPhase = null;
             return;
         }
-
-        var phase = maneuver.Phase;
-        if (_nodePreviousPhase is { } previous
-            && previous != phase
-            && _time.Multiplier > 1)
-        {
-            // Пауз нет (тикет 81): темп сам падает к ×1, в журнал это не пишется.
-            if (phase == ManeuverPhase.Turning && previous == ManeuverPhase.Waiting)
-            {
-                _time.RunAtBaseSpeed();
-                ShowNodeBanner("Автосброс ускорения к ×1: разворот к узлу манёвра.");
-            }
-            else if (phase == ManeuverPhase.Burning)
-            {
-                _time.RunAtBaseSpeed();
-                ShowNodeBanner("Автосброс ускорения к ×1: прожиг узла манёвра.");
-            }
-        }
-
-        _nodePreviousPhase = phase;
     }
 
     /// <summary>
-    /// Остановка расчёта на приказе прожига узла не ставит паузу: темп падает к ×1 (тикет 81).
+    /// Остановка расчёта на приказе прожига узла (тикет 81): без паузы и без смены
+    /// множителя (тикет 94) — расчёт просто останавливается у времени узла.
     /// </summary>
-    private bool ShouldAutoBaseSpeedAtNode(double reachedGameTimeSec) =>
+    private bool ReachedNodeOrderTime(double reachedGameTimeSec) =>
         _nodeInPlan
         && _node is { } node
         && Math.Abs(reachedGameTimeSec - node.TimeSec) <= 2;
