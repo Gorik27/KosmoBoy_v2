@@ -155,6 +155,52 @@ $auditOffArguments = @('-p:NuGetAudit=false')
 Invoke-DotNetPublish -Project (Join-Path $repoRoot 'src/KosmoBoy.App/KosmoBoy.App.csproj') -OutputDir $outDir -PackageVersion $Version -RuntimeIdentifier $runtime
 Invoke-DotNetPublish -Project (Join-Path $repoRoot 'src/KosmoBoy.Cli/KosmoBoy.Cli.csproj') -OutputDir $outDir -PackageVersion $Version -RuntimeIdentifier $runtime
 
+# Состояние панелей (ui/layouts.json) — пользовательский файл рядом с .exe.
+# dotnet publish кладёт туда дефолт из content/ui, поэтому после публикации
+# перезаписываем его копией из предыдущей папки (тикет 99), чтобы раскладка
+# панелей пережила обновление сборки. Нет предыдущей папки или файла —
+# остаётся дефолт, это не ошибка.
+function Copy-PanelState([string]$NewOutDir) {
+    $stateRelative = Join-Path 'ui' 'layouts.json'
+    $destination = Join-Path $NewOutDir $stateRelative
+    $pattern = '^kosmoboy-(\d+(?:\.\d+){1,3})-win-x64$'
+    $candidates = @()
+    foreach ($dir in (Get-ChildItem -Path $publishRoot -Directory)) {
+        if ($dir.FullName -eq $NewOutDir) {
+            continue
+        }
+
+        if ($dir.Name -match $pattern) {
+            $candidates += [pscustomobject]@{ Directory = $dir; Version = [version]$Matches[1] }
+        }
+    }
+
+    $previous = $candidates |
+        Sort-Object -Property Version -Descending |
+        Select-Object -First 1
+
+    if (-not $previous) {
+        Write-Host 'Предыдущая папка публикации не найдена — состояние панелей не переносится.'
+        return
+    }
+
+    $source = Join-Path $previous.Directory.FullName $stateRelative
+    if (-not (Test-Path $source)) {
+        Write-Host "В предыдущей папке $($previous.Directory.FullName) нет ui/layouts.json — состояние панелей не переносится."
+        return
+    }
+
+    $destinationDirectory = Split-Path -Parent $destination
+    if (-not (Test-Path $destinationDirectory)) {
+        New-Item -ItemType Directory -Force -Path $destinationDirectory | Out-Null
+    }
+
+    Copy-Item -Path $source -Destination $destination -Force -ErrorAction Stop
+    Write-Host "Перенёс состояние панелей из $($previous.Directory.FullName): ui/layouts.json (копия, предыдущая версия не тронута)."
+}
+
+Copy-PanelState -NewOutDir $outDir
+
 $exeNames = @('KosmoBoy.exe', 'kosmoboy-cli.exe')
 
 if (-not $SkipSign) {
