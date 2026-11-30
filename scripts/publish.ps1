@@ -141,6 +141,19 @@ if (-not (Test-Path $publishRoot)) {
 }
 
 if (Test-Path $outDir) {
+    # Републикация той же версии пересоздаёт папку вместе с пользовательским
+    # состоянием панелей — спасаем его во временную папку (тикет 99).
+    $stashPath = Join-Path ([System.IO.Path]::GetTempPath()) 'kosmoboy-layouts-backup.json'
+    if (Test-Path $stashPath) {
+        Remove-Item -Path $stashPath -Force
+    }
+
+    $staleState = Join-Path $outDir 'ui/layouts.json'
+    if (Test-Path $staleState) {
+        Copy-Item -Path $staleState -Destination $stashPath -Force
+        Write-Host "Сохранил ui/layouts.json во временную папку перед пересозданием: $stashPath"
+    }
+
     Write-Host "Удаляю старую папку $outDir"
     Remove-Item -Path $outDir -Recurse -Force
 }
@@ -163,6 +176,22 @@ Invoke-DotNetPublish -Project (Join-Path $repoRoot 'src/KosmoBoy.Cli/KosmoBoy.Cl
 function Copy-PanelState([string]$NewOutDir) {
     $stateRelative = Join-Path 'ui' 'layouts.json'
     $destination = Join-Path $NewOutDir $stateRelative
+
+    # Состояние, спасённое перед пересозданием этой же папки, — самый свежий
+    # источник; предыдущая папка другой версии — запасной вариант.
+    $stashPath = Join-Path ([System.IO.Path]::GetTempPath()) 'kosmoboy-layouts-backup.json'
+    if (Test-Path $stashPath) {
+        $destinationDirectory = Split-Path -Parent $destination
+        if (-not (Test-Path $destinationDirectory)) {
+            New-Item -ItemType Directory -Force -Path $destinationDirectory | Out-Null
+        }
+
+        Copy-Item -Path $stashPath -Destination $destination -Force -ErrorAction Stop
+        Remove-Item -Path $stashPath -Force
+        Write-Host "Вернул состояние панелей из временной папки: ui/layouts.json."
+        return
+    }
+
     $pattern = '^kosmoboy-(\d+(?:\.\d+){1,3})-win-x64$'
     $candidates = @()
     foreach ($dir in (Get-ChildItem -Path $publishRoot -Directory)) {
