@@ -25,7 +25,7 @@
 
 Реализовано сеткой времени узла от экранного масштаба, чистая математика — `src/KosmoBoy.App/NodeTimeGrid.cs`:
 
-- `NodeTimeGrid.StepSec(metersPerPixel, speedMS)` = `StepPx × metersPerPixel / speedMS`, константа `StepPx = 10` px; скорость ниже `MinSpeedMS = 0.01` м/с или мусорный ввод дают 0 — «сетки нет», время не квантуется (защита от деления на ноль).
+- `NodeTimeGrid.StepSec(metersPerPixel, speedMS)` = `StepPx × metersPerPixel / speedMS`, константа `StepPx = 1` px (первая версия 10 px; по ощущению игрока шаг был грубым — ужато до 1 px); скорость ниже `MinSpeedMS = 0.01` м/с или мусорный ввод дают 0 — «сетки нет», время не квантуется (защита от деления на ноль).
 - `NodeTimeGrid.SnapSec(timeSec, anchorSec, stepSec)` — квантование к сетке, привязанной к якорю.
 - Правило едино для всех трёх точек входа в `src/KosmoBoy.App/GameView.Node.cs`:
   - призрак постановки (`DrawNodeGhost`): время проекции указателя квантуется, позиция призрака пересчитывается в квантованную точку (`TryProjectTimeOnForecast`) — призрак стоит ровно там, где встанет узел по клику;

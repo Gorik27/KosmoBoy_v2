@@ -5,7 +5,7 @@ using NodeTimeGrid = KosmoBoyApp::KosmoBoy.App.NodeTimeGrid;
 namespace KosmoBoy.Sim.Tests;
 
 /// <summary>
-/// Шаг сетки времени узла манёвра от экранного масштаба (тикет 96): шаг = 10 px ×
+/// Шаг сетки времени узла манёвра от экранного масштаба (тикет 96): шаг = StepPx px ×
 /// метры на пиксель / скорость вдоль линии. Закреплены: арифметика, отказ от сетки
 /// при нулевой скорости и мусорном вводе, квантование к якорю, идемпотентность.
 /// </summary>
@@ -16,10 +16,10 @@ public sealed class NodeTimeGridTests
     [Fact]
     public void Step_is_pixels_times_meters_per_pixel_over_speed()
     {
-        // 10 px при 1000 м/px и скорости 100 м/с — 100 с.
-        Assert.Equal(100, NodeTimeGrid.StepSec(1000, 100), 9);
-        // 10 px при 1e9 м/px и скорости 30 000 м/с (гелиоцентрический масштаб).
-        Assert.Equal(10 * 1e9 / 30000, NodeTimeGrid.StepSec(1e9, 30000), 9);
+        // StepPx px при 1000 м/px и скорости 100 м/с — StepPx × 10 с.
+        Assert.Equal(Px * 10, NodeTimeGrid.StepSec(1000, 100), 9);
+        // StepPx px при 1e9 м/px и скорости 30 000 м/с (гелиоцентрический масштаб).
+        Assert.Equal(Px * 1e9 / 30000, NodeTimeGrid.StepSec(1e9, 30000), 9);
     }
 
     [Fact]

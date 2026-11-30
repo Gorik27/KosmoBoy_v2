@@ -8,8 +8,9 @@ namespace KosmoBoy.App;
 /// </summary>
 internal static class NodeTimeGrid
 {
-    /// <summary>Экранное расстояние между соседними допустимыми положениями узла, px.</summary>
-    public const double StepPx = 10;
+    /// <summary>Экранное расстояние между соседними допустимыми положениями узла, px.
+    /// 1 px — по ощущению от живого окна: 10 px ощущались грубыми (тикет 96, правка игрока).</summary>
+    public const double StepPx = 1;
 
     /// <summary>Скорости ниже порога не дают осмысленной сетки: 1 см/с вдоль линии.</summary>
     public const double MinSpeedMS = 0.01;
