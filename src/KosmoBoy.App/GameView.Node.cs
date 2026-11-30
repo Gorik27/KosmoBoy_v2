@@ -508,7 +508,7 @@ internal sealed partial class GameView
                 var segmentVector = bScreen - aScreen;
                 var lengthSquared = (segmentVector.X * segmentVector.X) + (segmentVector.Y * segmentVector.Y);
                 var t = lengthSquared > 1e-9
-                    ? Math.Clamp(((pointer.X - aScreen.X) * segmentVector.X) + ((pointer.Y - aScreen.Y) * segmentVector.Y) / lengthSquared, 0, 1)
+                    ? Math.Clamp((((pointer.X - aScreen.X) * segmentVector.X) + ((pointer.Y - aScreen.Y) * segmentVector.Y)) / lengthSquared, 0, 1)
                     : 0;
                 var q = aScreen + (segmentVector * t);
                 var distance = Math.Sqrt(Math.Pow(pointer.X - q.X, 2) + Math.Pow(pointer.Y - q.Y, 2));
