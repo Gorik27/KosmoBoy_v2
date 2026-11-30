@@ -900,10 +900,11 @@ internal sealed partial class GameView
     }
 
     /// <summary>Полная квантизация момента постановки узла (тикет 96): сетка экранного
-    /// масштаба плюс разложение на витки с зажимом минимального упреждения — ровно то же
-    /// преобразование, что в CreateNodeAt, чтобы призрак всегда совпадал с местом клика,
-    /// в том числе возле корабля и у границ витка, где зажим сдвигает время.</summary>
-    private double QuantizeNodePlacementTimeSec(double timeSec)
+    /// масштаба плюс разложение на витки с зажимом минимального упреждения. Единый источник
+    /// формул для призрака постановки и CreateNodeAt — призрак всегда совпадает с местом
+    /// клика, в том числе возле корабля и у границ витка, где зажим сдвигает время.
+    /// Счётчик витков возвращается параллельно: он нужен плану узла.</summary>
+    private (double TimeSec, int Revolutions) QuantizeNodePlacementTimeSec(double timeSec)
     {
         var now = _snapshot?.GameTimeSec ?? 0;
         timeSec = SnapNodeTimeToScreenGrid(timeSec, _shipBallisticPrediction?.AnchorGameTimeSec ?? 0);
@@ -912,34 +913,20 @@ internal sealed partial class GameView
         {
             var revolutions = Math.Max(0, (int)Math.Floor((timeSec - now) / period));
             var fraction = Math.Clamp(timeSec - (now + (revolutions * period)), NodeMinLeadSec, period - NodeMinLeadSec);
-            return now + (revolutions * period) + fraction;
+            return (now + (revolutions * period) + fraction, revolutions);
         }
 
-        return now + Math.Max(NodeMinLeadSec, timeSec - now);
+        return (now + Math.Max(NodeMinLeadSec, timeSec - now), 0);
     }
 
     private void CreateNodeAt(double timeSec)
     {
-        var now = _snapshot?.GameTimeSec ?? 0;
         // Сетка экранного масштаба (тикет 96): соседние положения узла ~1 px вдоль линии;
         // преобразование едино с призраком постановки (QuantizeNodePlacementTimeSec),
         // поэтому клик встаёт точно в точку призрака, включая зоны зажима упреждения.
-        timeSec = QuantizeNodePlacementTimeSec(timeSec);
-        var period = OwnShip?.Orbit is { IsClosed: true, PeriodSec: { } p } ? p : 0;
-        int revolutions;
-        double fraction;
-        if (period > 0)
-        {
-            revolutions = Math.Max(0, (int)Math.Floor((timeSec - now) / period));
-            fraction = Math.Clamp(timeSec - (now + (revolutions * period)), NodeMinLeadSec, period - NodeMinLeadSec);
-        }
-        else
-        {
-            revolutions = 0;
-            fraction = Math.Max(NodeMinLeadSec, timeSec - now);
-        }
+        var placement = QuantizeNodePlacementTimeSec(timeSec);
 
-        _node = new NodePlan(now + (revolutions * period) + fraction, 0, 0, revolutions);
+        _node = new NodePlan(placement.TimeSec, 0, 0, placement.Revolutions);
         _nodeInPlan = false;
         _nodeEditingOpen = true;
         _nodePreviewPrediction = null;
@@ -1511,7 +1498,7 @@ internal sealed partial class GameView
 
         // Призрак сидит на той же сетке экранного масштаба, что встанет узел по клику
         // (тикет 96): преобразование единое — снап плюс зажим упреждения из CreateNodeAt.
-        var snappedTimeSec = QuantizeNodePlacementTimeSec(timeSec);
+        var (snappedTimeSec, _) = QuantizeNodePlacementTimeSec(timeSec);
         if (TryProjectTimeOnForecast(ballistic, snappedTimeSec, out var snappedRelPos, out _, out _, out var snappedFrameId))
         {
             timeSec = snappedTimeSec;
