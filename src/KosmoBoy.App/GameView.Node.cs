@@ -98,10 +98,6 @@ internal sealed partial class GameView
 
     private string? _nodeDragKind;
     private string? _nodeDraggingSlider;
-    /// <summary>Последняя X-координата указателя на дорожке ползунка времени: для
-    /// относительного ведения (Δpx × шаг сетки экранного масштаба) вместо линейной
-    /// проекции дорожки на весь виток (тикет 96).</summary>
-    private double? _nodeSliderLastPointX;
     private readonly Dictionary<string, Rect> _nodeSliderRects = [];
     private Point _nodePointer;
     private bool _nodePointerOverMap;
@@ -805,7 +801,6 @@ internal sealed partial class GameView
     {
         _nodeDragKind = null;
         _nodeDraggingSlider = null;
-        _nodeSliderLastPointX = null;
     }
 
     /// <summary>Скорость вдоль нарисованной линии прогноза в момент времени (тикет 96):
@@ -2107,7 +2102,6 @@ internal sealed partial class GameView
             if (expanded.Contains(point))
             {
                 _nodeDraggingSlider = key;
-                _nodeSliderLastPointX = point.X;
                 ContinueNodeSliderDrag(point);
                 return true;
             }
@@ -2130,19 +2124,13 @@ internal sealed partial class GameView
 
         if (key == "time")
         {
-            // Относительное ведение (тикет 96): смещение по дорожке сдвигает момент узла
-            // на Δpx × шаг сетки экранного масштаба — чувствительность ползунка зависит от
-            // зума так же, как у перетаскивания узла по линии на карте. Линейная проекция
-            // дорожки на весь виток давала прыжки в доли периода независимо от зума.
-            if (ctx.AnchorPeriodSec > 0
-                && _node is { } timeNode
-                && _shipBallisticPrediction is { } ballistic)
+            if (ctx.AnchorPeriodSec > 0 && _node is { } timeNode)
             {
-                var lastX = _nodeSliderLastPointX ?? point.X;
-                var deltaPx = point.X - lastX;
-                _nodeSliderLastPointX = point.X;
-                var stepSec = NodeTimeStepSecAt(ballistic, timeNode.TimeSec);
-                SetNodeTimeFromDrag(ctx, timeNode.TimeSec + (deltaPx * stepSec));
+                var period = ctx.AnchorPeriodSec;
+                var revolutionStart = ctx.NowSec + (timeNode.Revolutions * period);
+                var fractionSec = NodeMinLeadSec + (fraction * (period - (2 * NodeMinLeadSec)));
+                _node = timeNode with { TimeSec = revolutionStart + fractionSec };
+                BumpNodeRevision();
             }
 
             return;
