@@ -899,12 +899,32 @@ internal sealed partial class GameView
         BumpNodeRevision();
     }
 
+    /// <summary>Полная квантизация момента постановки узла (тикет 96): сетка экранного
+    /// масштаба плюс разложение на витки с зажимом минимального упреждения — ровно то же
+    /// преобразование, что в CreateNodeAt, чтобы призрак всегда совпадал с местом клика,
+    /// в том числе возле корабля и у границ витка, где зажим сдвигает время.</summary>
+    private double QuantizeNodePlacementTimeSec(double timeSec)
+    {
+        var now = _snapshot?.GameTimeSec ?? 0;
+        timeSec = SnapNodeTimeToScreenGrid(timeSec, _shipBallisticPrediction?.AnchorGameTimeSec ?? 0);
+        var period = OwnShip?.Orbit is { IsClosed: true, PeriodSec: { } p } ? p : 0;
+        if (period > 0)
+        {
+            var revolutions = Math.Max(0, (int)Math.Floor((timeSec - now) / period));
+            var fraction = Math.Clamp(timeSec - (now + (revolutions * period)), NodeMinLeadSec, period - NodeMinLeadSec);
+            return now + (revolutions * period) + fraction;
+        }
+
+        return now + Math.Max(NodeMinLeadSec, timeSec - now);
+    }
+
     private void CreateNodeAt(double timeSec)
     {
         var now = _snapshot?.GameTimeSec ?? 0;
-        // Сетка экранного масштаба (тикет 96): соседние положения узла ~10 px вдоль линии;
-        // якорь сетки тот же, что у призрака постановки, — клик встаёт точно в точку призрака.
-        timeSec = SnapNodeTimeToScreenGrid(timeSec, _shipBallisticPrediction?.AnchorGameTimeSec ?? 0);
+        // Сетка экранного масштаба (тикет 96): соседние положения узла ~1 px вдоль линии;
+        // преобразование едино с призраком постановки (QuantizeNodePlacementTimeSec),
+        // поэтому клик встаёт точно в точку призрака, включая зоны зажима упреждения.
+        timeSec = QuantizeNodePlacementTimeSec(timeSec);
         var period = OwnShip?.Orbit is { IsClosed: true, PeriodSec: { } p } ? p : 0;
         int revolutions;
         double fraction;
@@ -1489,8 +1509,9 @@ internal sealed partial class GameView
             return;
         }
 
-        // Призрак сидит на той же сетке экранного масштаба, что встанет узел по клику (тикет 96).
-        var snappedTimeSec = SnapNodeTimeToScreenGrid(timeSec, ballistic.AnchorGameTimeSec);
+        // Призрак сидит на той же сетке экранного масштаба, что встанет узел по клику
+        // (тикет 96): преобразование единое — снап плюс зажим упреждения из CreateNodeAt.
+        var snappedTimeSec = QuantizeNodePlacementTimeSec(timeSec);
         if (TryProjectTimeOnForecast(ballistic, snappedTimeSec, out var snappedRelPos, out _, out _, out var snappedFrameId))
         {
             timeSec = snappedTimeSec;
