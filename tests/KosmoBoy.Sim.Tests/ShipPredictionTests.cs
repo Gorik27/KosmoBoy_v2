@@ -1005,6 +1005,98 @@ public sealed class ShipPredictionTests
         Assert.Null(simulation.ClosedOrbitPeriodSecForState(escapeState, simulation.GameTimeSec));
     }
 
+    [Fact]
+    public void Revolution_period_from_anchor_matches_orbit_period_on_a_live_prediction()
+    {
+        // Тикет 101, требование 2: отображаемый период меряется по самим узлам численного
+        // прогноза — первое повторное прохождение долготы якоря, без кеплеровской оценки.
+        // Живая рамка Солнца в тесте не используется: год игрового времени околоземного
+        // эпицикла — миллионы шагов интегратора, численный период на живой линии проверяем
+        // в рамке Земли (период ~1,5 ч); солнечный случай покрывают синтетика и кадры.
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        var ship = Assert.Single(simulation.Snapshot().Ships);
+        var periodSec = ship.Orbit.PeriodSec;
+        Assert.NotNull(periodSec);
+
+        var prediction = simulation.PredictShip(ShipOrders.Player, periodSec!.Value * 1.05);
+
+        Assert.Equal(PredictionStop.ReachedHorizon, prediction.Stop);
+        var numericPeriodSec = ForecastHorizon.RevolutionPeriodSecFromAnchor(
+            prediction.Nodes, prediction.AnchorGameTimeSec);
+
+        Assert.NotNull(numericPeriodSec);
+        Assert.InRange(numericPeriodSec!.Value, periodSec.Value * 0.99, periodSec.Value * 1.01);
+    }
+
+    [Fact]
+    public void Revolution_period_from_anchor_is_null_without_a_covered_revolution()
+    {
+        // Тикет 101: покрытие прогноза короче витка — пересечения нет, null
+        // (линия рисуется целиком, интерфейс обязан продлить расчёт).
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        var periodSec = Assert.Single(simulation.Snapshot().Ships).Orbit.PeriodSec;
+        Assert.NotNull(periodSec);
+
+        var prediction = simulation.PredictShip(ShipOrders.Player, periodSec!.Value * 0.5);
+
+        Assert.Equal(PredictionStop.ReachedHorizon, prediction.Stop);
+        Assert.Null(ForecastHorizon.RevolutionPeriodSecFromAnchor(
+            prediction.Nodes, prediction.AnchorGameTimeSec));
+    }
+
+    [Fact]
+    public void Revolution_period_from_anchor_interpolates_a_synthetic_revolution()
+    {
+        // Тикет 101: на синтетической окружности (шаг 600 с, период сутки) численный период —
+        // линейная интерполяция пересечения якорной долготы; на раскручивающейся спирали,
+        // не замкнувшей виток, пересечения нет.
+        var simulation = Simulation.Create(SandboxScenario.Load("ship-korvet"), SandboxScenario.Seed);
+        var state = Assert.Single(simulation.Snapshot().Ships).State;
+        const double periodSec = 86_400;
+        const double radiusM = 1_000_000;
+        var startAngleRad = 0.3;
+
+        List<ShipPredictionNode> Circle()
+        {
+            var nodes = new List<ShipPredictionNode>();
+            for (var index = 0; index <= 200; index++)
+            {
+                var t = index * 600d;
+                var angle = startAngleRad + 2 * Math.PI * t / periodSec;
+                nodes.Add(new ShipPredictionNode(
+                    t,
+                    state,
+                    new Vec2(radiusM * Math.Cos(angle), radiusM * Math.Sin(angle)),
+                    "sun"));
+            }
+
+            return nodes;
+        }
+
+        var circle = Circle();
+        var numericPeriodSec = ForecastHorizon.RevolutionPeriodSecFromAnchor(circle, 0);
+        Assert.NotNull(numericPeriodSec);
+        Assert.Equal(periodSec, numericPeriodSec!.Value, 1);
+
+        var shortArc = Circle().Take(120).ToList();
+        Assert.Null(ForecastHorizon.RevolutionPeriodSecFromAnchor(shortArc, 0));
+
+        var spiral = new List<ShipPredictionNode>();
+        for (var index = 0; index <= 200; index++)
+        {
+            var t = index * 600d;
+            var angle = startAngleRad + 0.9 * t / periodSec;
+            var radius = radiusM * (1 + t / periodSec);
+            spiral.Add(new ShipPredictionNode(
+                t,
+                state,
+                new Vec2(radius * Math.Cos(angle), radius * Math.Sin(angle)),
+                "sun"));
+        }
+
+        Assert.Null(ForecastHorizon.RevolutionPeriodSecFromAnchor(spiral, 0));
+    }
+
     /// <summary>
     /// Сравнение состояний по полям: запись ShipState сравнивает массивы баков и порядка баков
     /// по ссылке, поэтому два состояния с равными значениями, собранные в разных симуляциях,
