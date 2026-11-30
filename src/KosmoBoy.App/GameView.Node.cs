@@ -737,6 +737,57 @@ internal sealed partial class GameView
         _nodeDraggingSlider = null;
     }
 
+    /// <summary>Скорость вдоль нарисованной линии прогноза в момент времени (тикет 96):
+    /// модуль скорости между соседними узлами в конвенции отрисовки уровня вида
+    /// (гелиовид — абсолютная позиция, иначе — относительно тела рамки).</summary>
+    private double ForecastLineSpeedAt(ShipPrediction prediction, double timeSec)
+    {
+        var nodes = prediction.Nodes;
+        if (nodes.Count < 2 || timeSec < nodes[0].GameTimeSec || timeSec > nodes[^1].GameTimeSec)
+        {
+            return 0;
+        }
+
+        var low = 0;
+        var high = nodes.Count - 1;
+        while (high - low > 1)
+        {
+            var middle = (low + high) / 2;
+            if (nodes[middle].GameTimeSec <= timeSec)
+            {
+                low = middle;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+
+        var a = ForecastFollowsEphemeris ? nodes[low].State.Motion.PositionM : nodes[low].RelativePositionM;
+        var b = ForecastFollowsEphemeris ? nodes[high].State.Motion.PositionM : nodes[high].RelativePositionM;
+        var span = nodes[high].GameTimeSec - nodes[low].GameTimeSec;
+        return span > 1e-9 ? (b - a).Length / span : 0;
+    }
+
+    /// <summary>Шаг сетки времени узла в момент времени: 10 px экрана вдоль линии (тикет 96);
+    /// 0 — сетки нет, время не квантуется.</summary>
+    private double NodeTimeStepSecAt(ShipPrediction prediction, double timeSec) =>
+        NodeTimeGrid.StepSec(_camera.MetersPerPixel, ForecastLineSpeedAt(prediction, timeSec));
+
+    /// <summary>Квантование времени узла к сетке экранного масштаба (тикет 96): якорь —
+    /// начало витка при замкнутой орбите (или 0 у незамкнутой), иначе якорь не важен,
+    /// потому что виток один.</summary>
+    private double SnapNodeTimeToScreenGrid(double timeSec, double revolutionStartSec)
+    {
+        if (_shipBallisticPrediction is not { } prediction)
+        {
+            return timeSec;
+        }
+
+        var step = NodeTimeStepSecAt(prediction, timeSec);
+        return NodeTimeGrid.SnapSec(timeSec, revolutionStartSec, step);
+    }
+
     /// <summary>Момент узла при перетаскивании по линии: доля внутри витка, счётчик витков сохраняется.</summary>
     private void SetNodeTimeFromDrag(NodeContext ctx, double timeSec)
     {
@@ -747,11 +798,13 @@ internal sealed partial class GameView
 
         if (ctx.AnchorPeriodSec <= 0)
         {
+            timeSec = SnapNodeTimeToScreenGrid(timeSec, 0);
             SetNodeTimeAbsolute(Math.Max(ctx.NowSec + NodeMinLeadSec, timeSec));
             return;
         }
 
         var revolutionStart = ctx.NowSec + (node.Revolutions * ctx.AnchorPeriodSec);
+        timeSec = SnapNodeTimeToScreenGrid(timeSec, revolutionStart);
         var fraction = Math.Clamp(timeSec - revolutionStart, NodeMinLeadSec, ctx.AnchorPeriodSec - NodeMinLeadSec);
         _node = node with { TimeSec = revolutionStart + fraction };
         BumpNodeRevision();
@@ -783,6 +836,9 @@ internal sealed partial class GameView
     private void CreateNodeAt(double timeSec)
     {
         var now = _snapshot?.GameTimeSec ?? 0;
+        // Сетка экранного масштаба (тикет 96): соседние положения узла ~10 px вдоль линии;
+        // якорь сетки тот же, что у призрака постановки, — клик встаёт точно в точку призрака.
+        timeSec = SnapNodeTimeToScreenGrid(timeSec, _shipBallisticPrediction?.AnchorGameTimeSec ?? 0);
         var period = OwnShip?.Orbit is { IsClosed: true, PeriodSec: { } p } ? p : 0;
         int revolutions;
         double fraction;
@@ -1365,6 +1421,15 @@ internal sealed partial class GameView
             || !TryProjectPointerOnForecastLine(ballistic, _nodePointer, NodeLineHitPx, out var timeSec, out var relPos, out var ghostFrameId))
         {
             return;
+        }
+
+        // Призрак сидит на той же сетке экранного масштаба, что встанет узел по клику (тикет 96).
+        var snappedTimeSec = SnapNodeTimeToScreenGrid(timeSec, ballistic.AnchorGameTimeSec);
+        if (TryProjectTimeOnForecast(ballistic, snappedTimeSec, out var snappedRelPos, out _, out _, out var snappedFrameId))
+        {
+            timeSec = snappedTimeSec;
+            relPos = snappedRelPos;
+            ghostFrameId = snappedFrameId ?? ghostFrameId;
         }
 
         // Призрак рисуется в конвенции уровня вида (тикет 82): на гелиовиде relPos уже
