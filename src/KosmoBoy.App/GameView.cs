@@ -663,7 +663,8 @@ internal sealed partial class GameView : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (HandleKey(e.Key))
+        // Физическая клавиша (тикет 100): управление не зависит от раскладки.
+        if (HandleKey(e.PhysicalKey))
         {
             e.Handled = true;
             InvalidateVisual();
@@ -673,7 +674,7 @@ internal sealed partial class GameView : Control
     protected override void OnKeyUp(KeyEventArgs e)
     {
         base.OnKeyUp(e);
-        if (!_manualKeysDown.Remove(e.Key))
+        if (!_manualKeysDown.Remove(e.PhysicalKey))
         {
             return;
         }
@@ -681,7 +682,7 @@ internal sealed partial class GameView : Control
         // Отпускание клавиши ручного управления: rotate сбрасывает момент в автогашение,
         // дроссель замирает на текущей доле (hold) — реализация тикета 48.
         var released = true;
-        switch (_keys.ActionFor(e.Key))
+        switch (_keys.ActionFor(e.PhysicalKey))
         {
             case "rotate.left" when _manualRotateTorque == 1:
             case "rotate.right" when _manualRotateTorque == -1:
@@ -2149,7 +2150,7 @@ internal sealed partial class GameView : Control
     }
 
     /// <summary>Зажатые клавиши ручного управления: подавляют автоповтор KeyDown и ждут KeyUp.</summary>
-    private readonly HashSet<Key> _manualKeysDown = [];
+    private readonly HashSet<PhysicalKey> _manualKeysDown = [];
     private int _manualRotateTorque;
     private bool _manualThrottleHeld;
 
@@ -2218,11 +2219,11 @@ internal sealed partial class GameView : Control
         _bannerUntil = RealTimeSec + 3;
     }
 
-    private bool HandleKey(Key key)
+    private bool HandleKey(PhysicalKey key)
     {
         if (_showHelp)
         {
-            if (key is Key.Escape or Key.F1)
+            if (key is PhysicalKey.Escape or PhysicalKey.F1)
             {
                 _showHelp = false;
             }
@@ -2230,7 +2231,7 @@ internal sealed partial class GameView : Control
             return true;
         }
 
-        if (key == Key.Escape)
+        if (key == PhysicalKey.Escape)
         {
             _time.TogglePause();
             return true;
@@ -3231,7 +3232,7 @@ internal sealed partial class GameView : Control
         var line = 18.0;
         Text(context, "KosmoBoy — управление картой", x, y, PanelHeaderBrush, 16, bold: true);
         y += line + 8;
-        Text(context, "Клавиши по умолчанию; переназначаются в ui/keybindings.json.", x, y, MutedBrush, 11);
+        Text(context, "Клавиши по умолчанию (физические, раскладка не важна); переназначаются в ui/keybindings.json.", x, y, MutedBrush, 11);
         y += line;
 
         var lines = new[]

@@ -8,6 +8,8 @@ namespace KosmoBoy.App;
 /// <summary>
 /// Привязки клавиш из текстового файла <c>ui/keybindings.json</c>. Файл рядом с <c>.exe</c>;
 /// неизвестная клавиша не ломает запуск, а попадает в список предупреждений панели статуса.
+/// Клавиши — физические (тикет 100): <see cref="PhysicalKey"/>, позиция на клавиатуре,
+/// не зависящая от раскладки; имена в файле — те же строки, что и раньше.
 /// </summary>
 internal sealed class Keymap
 {
@@ -29,7 +31,7 @@ internal sealed class Keymap
             ["time.untilEvent"] = "E",
             ["time.slower"] = "OemComma",
             ["time.faster"] = "OemPeriod",
-            ["time.base"] = "OemQuestion", // клавиша «/» (в английской раскладке)
+            ["time.base"] = "OemQuestion", // физическая клавиша «/» (позиция английской раскладки)
             ["rotate.left"] = "A",
             ["rotate.right"] = "D",
             ["throttle.up"] = "W",
@@ -61,12 +63,50 @@ internal sealed class Keymap
             ["node.cancel"] = ["Delete"],
         };
 
-    private readonly Dictionary<Key, string> _actionsByKey = [];
+    /// <summary>
+    /// Имена формата 1, у которых не совпадают названия перечислений <see cref="Key"/> и
+    /// <see cref="PhysicalKey"/> (тикет 100): строки файла остаются прежними, при разборе
+    /// они переводятся в физические клавиши. Совпадающие имена (буквы, F1–F24, Space, …)
+    /// в таблице не нуждаются.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, string> LegacyKeyAliases =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["D0"] = "Digit0",
+            ["D1"] = "Digit1",
+            ["D2"] = "Digit2",
+            ["D3"] = "Digit3",
+            ["D4"] = "Digit4",
+            ["D5"] = "Digit5",
+            ["D6"] = "Digit6",
+            ["D7"] = "Digit7",
+            ["D8"] = "Digit8",
+            ["D9"] = "Digit9",
+            ["OemComma"] = "Comma",
+            ["OemPeriod"] = "Period",
+            ["OemQuestion"] = "Slash",
+            ["OemMinus"] = "Minus",
+            ["OemPlus"] = "Equal",
+            ["OemSemicolon"] = "Semicolon",
+            ["OemQuotes"] = "Quote",
+            ["OemOpenBrackets"] = "BracketLeft",
+            ["OemCloseBrackets"] = "BracketRight",
+            ["OemPipe"] = "Backslash",
+            ["OemTilde"] = "Backquote",
+            ["Up"] = "ArrowUp",
+            ["Down"] = "ArrowDown",
+            ["Left"] = "ArrowLeft",
+            ["Right"] = "ArrowRight",
+            ["Back"] = "Backspace",
+            ["Return"] = "Enter",
+        };
+
+    private readonly Dictionary<PhysicalKey, string> _actionsByKey = [];
 
     private Keymap(
-        IReadOnlyDictionary<string, Key> keys,
+        IReadOnlyDictionary<string, PhysicalKey> keys,
         IReadOnlyList<string> warnings,
-        IReadOnlyDictionary<string, IReadOnlyList<Key>>? extraKeys = null)
+        IReadOnlyDictionary<string, IReadOnlyList<PhysicalKey>>? extraKeys = null)
     {
         Keys = keys;
         Warnings = warnings;
@@ -87,7 +127,7 @@ internal sealed class Keymap
         }
     }
 
-    public IReadOnlyDictionary<string, Key> Keys { get; }
+    public IReadOnlyDictionary<string, PhysicalKey> Keys { get; }
 
     public IReadOnlyList<string> Warnings { get; }
 
@@ -120,8 +160,8 @@ internal sealed class Keymap
                 return FromDefaults(warnings);
             }
 
-            var keys = new Dictionary<string, Key>(StringComparer.Ordinal);
-            var extraKeys = new Dictionary<string, IReadOnlyList<Key>>(StringComparer.Ordinal);
+            var keys = new Dictionary<string, PhysicalKey>(StringComparer.Ordinal);
+            var extraKeys = new Dictionary<string, IReadOnlyList<PhysicalKey>>(StringComparer.Ordinal);
             foreach (var action in Defaults.Keys)
             {
                 keys[action] = Parse(Defaults[action], action, warnings);
@@ -144,7 +184,7 @@ internal sealed class Keymap
                     continue;
                 }
 
-                var parsed = texts.Select(text => Parse(text, binding.Name, warnings)).Where(key => key != Key.None).ToList();
+                var parsed = texts.Select(text => Parse(text, binding.Name, warnings)).Where(key => key != PhysicalKey.None).ToList();
                 if (parsed.Count == 0)
                 {
                     continue;
@@ -166,7 +206,7 @@ internal sealed class Keymap
         }
     }
 
-    public string? ActionFor(Key key) => _actionsByKey.TryGetValue(key, out var action) ? action : null;
+    public string? ActionFor(PhysicalKey key) => _actionsByKey.TryGetValue(key, out var action) ? action : null;
 
     private static IReadOnlyList<string> ReadKeyTexts(JsonElement value) => value.ValueKind switch
     {
@@ -179,21 +219,30 @@ internal sealed class Keymap
         _ => [],
     };
 
-    private static Key Parse(string text, string action, List<string> warnings)
+    private static PhysicalKey Parse(string text, string action, List<string> warnings)
     {
-        if (Enum.TryParse<Key>(text, ignoreCase: true, out var key) && key != Key.None)
+        // Имя формата 1 сначала пробуется как имя PhysicalKey, затем — через таблицу
+        // несовпадающих имён (тикет 100); незнакомое остаётся предупреждением.
+        if (Enum.TryParse<PhysicalKey>(text, ignoreCase: true, out var key) && key != PhysicalKey.None)
         {
             return key;
         }
 
+        if (LegacyKeyAliases.TryGetValue(text, out var physical)
+            && Enum.TryParse<PhysicalKey>(physical, ignoreCase: true, out var aliased)
+            && aliased != PhysicalKey.None)
+        {
+            return aliased;
+        }
+
         warnings.Add($"Привязка «{action}»: клавиша «{text}» не распознана.");
-        return Key.None;
+        return PhysicalKey.None;
     }
 
     private static Keymap FromDefaults(List<string> warnings)
     {
-        var keys = new Dictionary<string, Key>(StringComparer.Ordinal);
-        var extraKeys = new Dictionary<string, IReadOnlyList<Key>>(StringComparer.Ordinal);
+        var keys = new Dictionary<string, PhysicalKey>(StringComparer.Ordinal);
+        var extraKeys = new Dictionary<string, IReadOnlyList<PhysicalKey>>(StringComparer.Ordinal);
         foreach (var (action, text) in Defaults)
         {
             keys[action] = Parse(text, action, warnings);
@@ -206,12 +255,12 @@ internal sealed class Keymap
 
     /// <summary>Дополнительные клавиши (вторая и далее) для действий из умолчаний.</summary>
     private static void ApplyDefaultExtraKeys(
-        Dictionary<string, IReadOnlyList<Key>> extraKeys,
+        Dictionary<string, IReadOnlyList<PhysicalKey>> extraKeys,
         List<string> warnings)
     {
         foreach (var (action, extra) in DefaultExtraKeys)
         {
-            var parsed = extra.Select(text => Parse(text, action, warnings)).Where(key => key != Key.None).ToList();
+            var parsed = extra.Select(text => Parse(text, action, warnings)).Where(key => key != PhysicalKey.None).ToList();
             if (parsed.Count > 0)
             {
                 extraKeys[action] = parsed;
