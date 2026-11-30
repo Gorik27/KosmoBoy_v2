@@ -24,6 +24,12 @@ internal sealed class MapCamera
     /// <summary>Поворот карты: на этот угол мир повёрнут против часовой стрелки перед показом.</summary>
     public double RotationRad { get; set; }
 
+    /// <summary>
+    /// Ручной сдвиг камеры (тикет 95): true после панорамирования, false — камера следит
+    /// за объектом уровня. В слежении зум идёт вокруг центра экрана, иначе — к курсору.
+    /// </summary>
+    public bool IsManuallyOffset { get; private set; }
+
     /// <summary>Область карты в координатах окна.</summary>
     public Rect Viewport { get; set; } = new(0, 0, 1280, 720);
 
@@ -50,11 +56,21 @@ internal sealed class MapCamera
         return new Vec2(CenterM.X + offset.X, CenterM.Y + offset.Y);
     }
 
-    /// <summary>Зум к курсору: точка мира под курсором остаётся под курсором.</summary>
+    /// <summary>
+    /// Зум: в режиме слежения — вокруг центра экрана (точка мира под центром остаётся
+    /// в центре, тикет 95); после ручного панорамирования — к курсору (точка мира
+    /// под курсором остаётся под курсором).
+    /// </summary>
     public void ZoomAt(Point cursor, double factor)
     {
         if (!double.IsFinite(factor) || factor <= 0)
         {
+            return;
+        }
+
+        if (!IsManuallyOffset)
+        {
+            SetMetersPerPixel(MetersPerPixel / factor);
             return;
         }
 
@@ -68,7 +84,11 @@ internal sealed class MapCamera
     {
         var (worldX, worldY) = ScreenVectorToWorld(screenDelta.X, screenDelta.Y);
         CenterM = new Vec2(CenterM.X - worldX, CenterM.Y - worldY);
+        IsManuallyOffset = true;
     }
+
+    /// <summary>Сброс ручного сдвига: камера снова в режиме слежения (тикет 95).</summary>
+    public void ClearManualOffset() => IsManuallyOffset = false;
 
     /// <summary>Повернуть карту вокруг центра экрана.</summary>
     public void RotateBy(double deltaRad)

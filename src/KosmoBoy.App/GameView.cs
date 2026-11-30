@@ -1464,7 +1464,15 @@ internal sealed partial class GameView : Control
         _anchorPositionM = focus;
     }
 
-    private void CaptureLevelAnchor() => _anchorPositionM = LevelFocusPoint();
+    /// <summary>
+    /// Событие привязки камеры (тикет 95): смена уровня, перенос на якорь, конец перехода.
+    /// Ручной сдвиг сбрасывается — камера снова в режиме слежения, зум идёт к центру.
+    /// </summary>
+    private void CaptureLevelAnchor()
+    {
+        _anchorPositionM = LevelFocusPoint();
+        _camera.ClearManualOffset();
+    }
 
     private void UpdateOrientation()
     {

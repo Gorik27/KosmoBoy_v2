@@ -87,6 +87,76 @@ public sealed class MapCameraTests
         Assert.Equal(world.Y, back.Y, 6);
     }
 
+    [Fact]
+    public void Zoom_in_tracking_mode_keeps_world_point_under_screen_center()
+    {
+        // Тикет 95: без ручного сдвига зум идёт вокруг центра экрана,
+        // слежение за объектом уровня не срывается.
+        var camera = Camera(0);
+        camera.ZoomAt(new Point(30, 70), 2);
+
+        var centerWorld = camera.ScreenToWorld(camera.Viewport.Center);
+
+        Assert.Equal(0, centerWorld.X, 6);
+        Assert.Equal(0, centerWorld.Y, 6);
+    }
+
+    [Fact]
+    public void Zoom_out_in_tracking_mode_also_keeps_world_point_under_screen_center()
+    {
+        var camera = Camera(0);
+        camera.ZoomAt(new Point(30, 70), 0.5);
+
+        var centerWorld = camera.ScreenToWorld(camera.Viewport.Center);
+
+        Assert.Equal(0, centerWorld.X, 6);
+        Assert.Equal(0, centerWorld.Y, 6);
+    }
+
+    [Fact]
+    public void Zoom_after_pan_keeps_world_point_under_cursor()
+    {
+        var camera = Camera(0);
+        camera.PanBy(new Vector(-30, -20));
+
+        var cursor = new Point(150, 25);
+        var world = camera.ScreenToWorld(cursor);
+        camera.ZoomAt(cursor, 2);
+
+        var back = camera.ScreenToWorld(cursor);
+        Assert.Equal(world.X, back.X, 6);
+        Assert.Equal(world.Y, back.Y, 6);
+    }
+
+    [Fact]
+    public void Clear_manual_offset_restores_center_zoom()
+    {
+        var camera = Camera(0);
+        camera.PanBy(new Vector(-30, -20));
+        camera.ClearManualOffset();
+
+        camera.ZoomAt(new Point(30, 70), 2);
+
+        var centerWorld = camera.ScreenToWorld(camera.Viewport.Center);
+        // Панорама (−30, −20) пикселей сдвинула центр мира на (+30, −20) при 1 м/пиксель.
+        Assert.Equal(30, centerWorld.X, 6);
+        Assert.Equal(-20, centerWorld.Y, 6);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(1.4)]
+    public void RotateBy_does_not_change_manual_offset_mode(double deltaRad)
+    {
+        var camera = Camera(0);
+        camera.RotateBy(deltaRad);
+        Assert.False(camera.IsManuallyOffset);
+
+        camera.PanBy(new Vector(10, 10));
+        camera.RotateBy(deltaRad);
+        Assert.True(camera.IsManuallyOffset);
+    }
+
     [Theory]
     [InlineData(0.0, 0.0, 0.0)]
     [InlineData(0.0, 90.0, -90.0)]
