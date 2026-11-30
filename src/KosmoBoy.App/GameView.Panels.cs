@@ -25,13 +25,16 @@ internal sealed partial class GameView
 
     private void DrawPanels(DrawingContext context)
     {
-        DrawStatusPanel(context);
-        DrawShipPanel(context);
-        DrawNavigationPanel(context);
-        DrawTargetPanel(context);
-        DrawEventsPanel(context);
-        DrawManeuverPanel(context);
-        DrawNodePanel(context);
+        DrawStatusBar(context);
+        // Полоски расталкивают развёрнутые панели до рисования — PanelRect
+        // и попадание указателем всегда соответствуют нарисованному кадру.
+        PushExpandedPanelsFromStrips();
+        DrawCollapsiblePanel(context, "ship", "Корабль", DrawShipPanel);
+        DrawCollapsiblePanel(context, "navigation", "Навигация", DrawNavigationPanel);
+        DrawCollapsiblePanel(context, "target", "Цель", DrawTargetPanel);
+        DrawCollapsiblePanel(context, "events", "События", DrawEventsPanel);
+        DrawCollapsiblePanel(context, "maneuver", "Прожиг", DrawManeuverPanel);
+        DrawCollapsiblePanel(context, "node", "Узел манёвра", DrawNodePanel);
         DrawLossPanel(context);
     }
 
@@ -64,13 +67,20 @@ internal sealed partial class GameView
 
         // Панель узла (тикет 81) перехватывает мышь первой: её хиты не должны
         // активировать панели, лежащие под ней.
-        if (NodePanelVisible && PanelRect("node").Contains(point))
+        if (NodePanelVisible && !_collapsedPanels.Contains("node") && PanelRect("node").Contains(point))
         {
             return true;
         }
 
         foreach (var panelName in LayoutSettings.KnownPanels)
         {
+            // Свёрнутая панель не блокирует карту; статус — фиксированная полоса,
+            // а не панель раскладки (тикет 98).
+            if (_collapsedPanels.Contains(panelName) || panelName == "status")
+            {
+                continue;
+            }
+
             if (panelName == "loss" && !LossPanelVisible)
             {
                 continue;
@@ -96,7 +106,7 @@ internal sealed partial class GameView
     {
         // Панель узла (тикет 81) — первой: перетаскивание её заголовка не должно
         // цеплять панели, лежащие под ней.
-        if (NodePanelVisible)
+        if (NodePanelVisible && !_collapsedPanels.Contains("node"))
         {
             var nodeRect = PanelRect("node");
             var nodeHeader = new Rect(nodeRect.X, nodeRect.Y, nodeRect.Width, Math.Min(PanelHeaderHeight, nodeRect.Height));
@@ -105,12 +115,22 @@ internal sealed partial class GameView
                 _draggingPanel = "node";
                 _draggingPanelOrigin = CurrentPlacement("node");
                 _panelDragPointer = point;
+                // Ручная позиция главнее сдвига от полосок, исходное место забывается (тикет 98).
+                _prePushPlacement.Remove("node");
+                _panelDragMoved = false;
                 return true;
             }
         }
 
         foreach (var panelName in LayoutSettings.KnownPanels)
         {
+            // Свёрнутая панель не перетаскивается; статус — фиксированная полоса,
+            // не панель раскладки (тикет 98).
+            if (_collapsedPanels.Contains(panelName) || panelName == "status")
+            {
+                continue;
+            }
+
             if (panelName == "loss" && !LossPanelVisible)
             {
                 continue;
@@ -132,6 +152,9 @@ internal sealed partial class GameView
             _draggingPanel = panelName;
             _draggingPanelOrigin = CurrentPlacement(panelName);
             _panelDragPointer = point;
+            // Ручная позиция главнее сдвига от полосок, исходное место забывается (тикет 98).
+            _prePushPlacement.Remove(panelName);
+            _panelDragMoved = false;
             return true;
         }
 
@@ -145,6 +168,13 @@ internal sealed partial class GameView
             return;
         }
 
+        // Сдвиг больше 3px от точки нажатия считает нажатие перетаскиванием; отпускание
+        // без него сворачивает панель (тикет 98).
+        if (Math.Abs(point.X - _panelDragPointer.X) > 3 || Math.Abs(point.Y - _panelDragPointer.Y) > 3)
+        {
+            _panelDragMoved = true;
+        }
+
         var deltaX = (point.X - _panelDragPointer.X) / Math.Max(1, Bounds.Width);
         var deltaY = (point.Y - _panelDragPointer.Y) / Math.Max(1, Bounds.Height);
         var x = Math.Clamp(origin.X + deltaX, 0, Math.Max(0, 1 - origin.Width));
@@ -154,8 +184,24 @@ internal sealed partial class GameView
 
     private void EndPanelDrag()
     {
+        // Клик по заголовку-полоске без движения сворачивает панель (тикет 98). Панель
+        // гибели несворачиваемая — только перетаскивается, поэтому сворачиваемые имена
+        // проверяются явно.
+        if (_draggingPanel is { } panelName
+            && !_panelDragMoved
+            && CollapsiblePanelNames.Contains(panelName))
+        {
+            ToggleCollapse(panelName);
+        }
+        else if (_draggingPanel is not null && _panelDragMoved)
+        {
+            // Перетаскивание запомнило новое место панели — состояние сохраняем.
+            SavePanelState();
+        }
+
         _draggingPanel = null;
         _draggingPanelOrigin = null;
+        _panelDragMoved = false;
     }
 
     private PanelPlacement CurrentPlacement(string name) =>
@@ -219,112 +265,6 @@ internal sealed partial class GameView
     /// <summary>Составляющая вектора в километрах: три значащие цифры без суффикса.</summary>
     private static string Kilometers(double meters) => Formatting.Sig(meters / 1_000);
 
-    private void DrawStatusPanel(DrawingContext context)
-    {
-        var rect = PanelRect("status");
-        FillPanel(context, rect);
-        using (context.PushClip(rect))
-        {
-            var cursor = new PanelCursor(rect);
-            PanelHeader(context, rect, $"Статус   раскладка «{CurrentLayoutPreset.Name}»", cursor);
-
-            var calendar = _snapshot is null
-                ? "—"
-                : $"{CalendarAt(_snapshot.GameTimeSec)} " +
-                  $"[{Formatting.CalendarSeconds(_world?.EpochUnixSeconds ?? 0, _snapshot.GameTimeSec)} с]";
-            PanelLine(
-                context,
-                cursor,
-                $"Время: {calendar}   t = {Formatting.Sig(_snapshot?.GameTimeSec ?? 0)} с",
-                TextBrush);
-
-            var multiplier = _time.Paused ? "пауза" : Formatting.Multiplier(_time.EffectiveMultiplier);
-            var ceiling = _time.Ceiling is { } warp
-                ? $"{Formatting.Multiplier(warp.Ceiling)} ({warp.ReasonText})"
-                : "—";
-            var requested = _time.Multiplier > _time.EffectiveMultiplier
-                ? $"   запрошено {Formatting.Multiplier(_time.Multiplier)}"
-                : string.Empty;
-            PanelLine(context, cursor, $"Множитель: {multiplier}{requested}   потолок: {ceiling}", TextBrush);
-
-            var minusRect = new Rect(cursor.X, cursor.Y, 28, 22);
-            var plusRect = new Rect(cursor.X + 32, cursor.Y, 28, 22);
-            var pauseRect = new Rect(cursor.X + 118, cursor.Y, 92, 22);
-            var eventRect = new Rect(cursor.X + 216, cursor.Y, 100, 22);
-            DrawButton(context, minusRect, "−", () => _time.Slower());
-            DrawButton(context, plusRect, "+", () => _time.Faster());
-            Text(
-                context,
-                Formatting.Multiplier(_time.EffectiveMultiplier),
-                cursor.X + 65,
-                cursor.Y + 4,
-                AccentBrush,
-                11,
-                bold: true);
-            DrawButton(context, pauseRect, _time.Paused ? "продолжить" : "пауза", () => _time.TogglePause());
-            DrawButton(context, eventRect, "до события", () => _time.RunUntilEvent());
-            cursor.Skip(26);
-
-            var orientation = _level == ViewLevel.Ship
-                ? _orientation.Russian()
-                : "свободное вращение";
-            PanelLine(context, cursor, $"Уровень: {_level.Russian()}   ориентация: {orientation}", TextBrush);
-
-            if (_showTruth)
-            {
-                PanelLine(context, cursor, "Всевидящее око: истинные положения пунктиром", TruthBrush);
-            }
-
-            var dominant = _dominantBody?.Name ?? "—";
-            var target = TargetTrack() is { } track
-                ? $"трек {track.Id} ({track.KindName})"
-                : TargetBody()?.Name ?? "—";
-            PanelLine(context, cursor, $"Доминирующее тело: {dominant}   цель: {target}", TextBrush);
-
-            var step = _snapshot is null ? "—" : Formatting.Duration(_snapshot.StepSec);
-            // Панель показывает отображаемый горизонт (тикет 60): на замкнутой орбите это
-            // период (ровно один виток линии), а не расчётный горизонт 1,05·P.
-            var prediction = _shipPrediction is null
-                ? (_predictionError ?? "нет")
-                : $"{Formatting.Duration(DisplayedPredictionEndSec() - _shipPrediction.AnchorGameTimeSec)}" +
-                  (_shipPrediction.IsTruncated ? ", обрезан" : string.Empty);
-            PanelLine(context, cursor, $"Шаг: {step}   прогноз: {prediction}", TextBrush);
-
-            if (_time.StopMessage is { } stop)
-            {
-                PanelLine(context, cursor, Truncate(stop, 120), WarningBrush);
-            }
-
-            // Последние предупреждения — по уровням: «опасность» и «внимание» видны в статусе,
-            // «информация» живёт только в журнале и в статус не лезет.
-            var recent = _warnings
-                .Where(warning => warning.Level >= WarningLevel.Attention)
-                .Where(warning => RealTimeSec - warning.RealTimeSec < Warning.LifetimeSec)
-                .TakeLast(2)
-                .ToArray();
-            foreach (var warning in recent)
-            {
-                var brush = warning.Level == WarningLevel.Danger ? DangerBrush : WarningBrush;
-                var text =
-                    $"{WarningRules.LevelMark(warning.Level)} {CalendarAt(warning.GameTimeSec)} {warning.Text}";
-                if (!PanelLine(context, cursor, Truncate(text, 120), brush, 10))
-                {
-                    break;
-                }
-            }
-
-            if (_settingsWarnings.Count > 0)
-            {
-                PanelLine(
-                    context,
-                    cursor,
-                    $"Настройки: {_settingsWarnings.Count} предупреждений; F1 — помощь.",
-                    MutedBrush,
-                    10);
-            }
-        }
-    }
-
     /// <summary>Панель гибели существует, только пока корабль погиб: живому она не нужна.</summary>
     private bool LossPanelVisible => OwnShip is { } ship && ship.State.Destroyed;
 
@@ -384,7 +324,10 @@ internal sealed partial class GameView
         using (context.PushClip(rect))
         {
             var cursor = new PanelCursor(rect);
-            PanelHeader(context, rect, "Корабль", cursor);
+            // Заголовок-полоска вместо шапки с кнопкой «—» (тикет 98); Skip(18) — прежний
+            // отступ тела от заголовка.
+            DrawExpandedStripHeader(context, rect, "Корабль");
+            cursor.Skip(18);
 
             if (OwnShip is not { } ship)
             {
@@ -551,7 +494,10 @@ internal sealed partial class GameView
         using (context.PushClip(rect))
         {
             var cursor = new PanelCursor(rect);
-            PanelHeader(context, rect, "Навигация", cursor);
+            // Заголовок-полоска вместо шапки с кнопкой «—» (тикет 98); Skip(18) — прежний
+            // отступ тела от заголовка.
+            DrawExpandedStripHeader(context, rect, "Навигация");
+            cursor.Skip(18);
 
             if (OwnShip is not { } ship)
             {
@@ -697,7 +643,10 @@ internal sealed partial class GameView
         using (context.PushClip(rect))
         {
             var cursor = new PanelCursor(rect);
-            PanelHeader(context, rect, "Цель", cursor);
+            // Заголовок-полоска вместо шапки с кнопкой «—» (тикет 98); Skip(18) — прежний
+            // отступ тела от заголовка.
+            DrawExpandedStripHeader(context, rect, "Цель");
+            cursor.Skip(18);
 
             if (TargetTrack() is not { } track)
             {
@@ -778,7 +727,10 @@ internal sealed partial class GameView
         using (context.PushClip(rect))
         {
             var cursor = new PanelCursor(rect, lineHeight: 13);
-            PanelHeader(context, rect, "События", cursor);
+            // Заголовок-полоска вместо шапки с кнопкой «—» (тикет 98); Skip(16) —
+            // прежний отступ тела (13 + 3).
+            DrawExpandedStripHeader(context, rect, "События");
+            cursor.Skip(16);
 
             // Предсказанное — из предрасчёта, прошедшее — из журнала. Уровень записи виден меткой.
             var approachBodyName = _shipPrediction?.Events.FirstOrDefault()?.BodyName
@@ -845,7 +797,10 @@ internal sealed partial class GameView
         using (context.PushClip(rect))
         {
             var cursor = new PanelCursor(rect, lineHeight: 17);
-            PanelHeader(context, rect, "Прожиг", cursor);
+            // Заголовок-полоска вместо шапки с кнопкой «—» (тикет 98); Skip(20) —
+            // прежний отступ тела (17 + 3).
+            DrawExpandedStripHeader(context, rect, "Прожиг");
+            cursor.Skip(20);
 
             if (OwnShip is not { } ship)
             {

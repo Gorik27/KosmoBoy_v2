@@ -259,9 +259,17 @@ internal sealed partial class GameView : Control
         ClipToBounds = true;
         Focusable = true;
         _keys = Keymap.Load(AppPaths.FindUiFile("keybindings.json"));
-        _layouts = LayoutSettings.Load(AppPaths.FindUiFile("layouts.json"));
+        var layoutsPath = AppPaths.FindUiFile("layouts.json");
+        _layouts = LayoutSettings.Load(layoutsPath);
         _settingsWarnings.AddRange(_keys.Warnings);
         _settingsWarnings.AddRange(_layouts.Warnings);
+
+        // Состояние панелей (тикет 98) живёт в том же файле, что и раскладки; файла нет —
+        // сохранение создаст его рядом с .exe.
+        _panelUiPath = layoutsPath ?? AppPaths.DefaultUiFile("layouts.json");
+        var panelState = PanelUiState.Load(_panelUiPath);
+        ApplyPanelState(panelState);
+        _settingsWarnings.AddRange(panelState.Warnings);
 
         _startupArgs = [.. args];
         _ironman = args.Contains("--ironman", StringComparer.Ordinal);
@@ -426,6 +434,8 @@ internal sealed partial class GameView : Control
         // Фоновый поток прогноза живёт, пока жив вид: вместе с окном он гаснет.
         _forecastWorker?.Dispose();
         _forecastWorker = null;
+        // Последнее состояние панелей переживает перезапуск (тикет 98).
+        SavePanelState();
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -452,6 +462,15 @@ internal sealed partial class GameView : Control
                 InvalidateVisual();
                 return;
             }
+        }
+
+        // Полоска у края (тикет 98): драг вдоль ребра, клик без движения разворачивает
+        // панель. Раньше кнопок и перетаскивания панелей.
+        if (properties.IsLeftButtonPressed && TryBeginStripDrag(point))
+        {
+            e.Pointer.Capture(this);
+            e.Handled = true;
+            return;
         }
 
         if (properties.IsLeftButtonPressed && TryBeginPanelDrag(point))
@@ -533,6 +552,14 @@ internal sealed partial class GameView : Control
             return;
         }
 
+        if (_draggingStripName is not null)
+        {
+            // Полоска (тикет 98) едет за указателем.
+            ContinueStripDrag(point);
+            InvalidateVisual();
+            return;
+        }
+
         if (_draggingPanel is not null)
         {
             ContinuePanelDrag(point);
@@ -574,6 +601,16 @@ internal sealed partial class GameView : Control
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        if (_draggingStripName is not null)
+        {
+            // Полоска (тикет 98): клик без движения — разворот панели.
+            EndStripDrag();
+            e.Pointer.Capture(null);
+            e.Handled = true;
+            InvalidateVisual();
+            return;
+        }
+
         if (_nodeDragKind is not null || _nodeDraggingSlider is not null)
         {
             // Драг узла и ручек (тикет 81) заканчивается без фиксации выбора.
@@ -2018,6 +2055,8 @@ internal sealed partial class GameView : Control
 
         // Пресет из файла задаёт места панелей заново: ручные сдвиги панелей к нему не прилипают.
         _panelPlacements.Clear();
+        _prePushPlacement.Clear();
+        SavePanelState();
         _banner = $"Раскладка: «{preset.Name}».";
         _bannerUntil = RealTimeSec + 3;
     }

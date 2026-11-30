@@ -401,7 +401,8 @@ internal sealed class LayoutSettings
         }
     }
 
-    private static bool TryReadPlacement(JsonElement element, out PanelPlacement placement, out string error)
+    // Состояние панелей (тикет 98) читает места тем же форматом, что и пресеты раскладок.
+    internal static bool TryReadPlacement(JsonElement element, out PanelPlacement placement, out string error)
     {
         placement = PanelPlacement.Default;
         error = string.Empty;

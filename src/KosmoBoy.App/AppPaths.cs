@@ -37,6 +37,9 @@ internal static class AppPaths
         return null;
     }
 
+    /// <summary>Путь по умолчанию для записи файла настроек интерфейса: <c>ui/&lt;name&gt;</c> рядом с .exe.</summary>
+    public static string DefaultUiFile(string name) => Path.Combine(BaseDirectory, "ui", name);
+
     /// <summary>Файл настроек интерфейса: <c>ui/&lt;name&gt;</c> рядом с поставкой или в <c>content/ui</c>.</summary>
     public static string? FindUiFile(string name)
     {
