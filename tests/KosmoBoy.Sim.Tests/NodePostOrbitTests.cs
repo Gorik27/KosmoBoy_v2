@@ -86,13 +86,18 @@ public sealed class NodePostOrbitTests
     }
 
     [Fact]
-    public void Horizon_with_the_node_behind_the_anchor_equals_the_post_period()
+    public void Horizon_with_the_node_ahead_of_the_anchor_adds_the_lead_to_the_post_period()
     {
-        // Д4 (тикет 90): узел ушёл за якорь (прожиг начался) — горизонт равен периоду
-        // пост-орбиты, а не «отрицательное время до узла + период».
-        Assert.Equal(5_500, KosmoBoyApp::KosmoBoy.App.NodePostOrbit.HorizonSec(1_000, 2_000, 5_500), 1e-9);
-        // Узел впереди якоря — прежнее поведение: время до узла + период.
-        Assert.Equal(6_500, KosmoBoyApp::KosmoBoy.App.NodePostOrbit.HorizonSec(3_000, 2_000, 5_500), 1e-9);
+        // Узел впереди якоря (тикет 104): время до узла (1000 с) входит в горизонт через
+        // extraLeadSec, виток орбиты после узла — через 1,05·P.
+        var goal = KosmoBoyApp::KosmoBoy.App.ForecastHorizon.GoalSec(
+            screenBranchSec: 0,
+            currentPeriodSec: 5_500,
+            plannedPeriodSec: null,
+            plannedHasEstimate: false,
+            hyperbolicCeilingSec: 1e9,
+            extraLeadSec: 1_000);
+        Assert.Equal(5_500 * 1.05 + 1_000, goal, 1e-6);
     }
 
     [Fact]

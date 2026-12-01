@@ -19,14 +19,6 @@ internal static class NodePostOrbit
         Math.Max(0, (markerPositionM - bodyCenterM).Length - bodyRadiusM);
 
     /// <summary>
-    /// Горизонт при узле: время до узла плюс период орбиты после узла (Д4, тикет 90).
-    /// Узел позади якоря линии (прожиг начался) — время до узла отсечено снизу нулём,
-    /// симметрично <c>ComputeNodeDisplayHorizonSec</c>: горизонт равен периоду пост-орбиты.
-    /// </summary>
-    public static double HorizonSec(double nodeTimeSec, double anchorGameTimeSec, double? postPeriodSec) =>
-        Math.Max(0, nodeTimeSec - anchorGameTimeSec) + (postPeriodSec ?? 0);
-
-    /// <summary>
     /// Элементы орбиты финального участка численного планового прогноза (Д2/Д3/Д5, тикет 90;
     /// Д1 тикета 91): позиция — относительная среднего узла тройки; скорость в системе тела —
     /// точная мировая скорость корабля в среднем узле минус хордальная скорость тела

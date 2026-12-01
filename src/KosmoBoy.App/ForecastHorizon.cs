@@ -37,6 +37,61 @@ internal static class ForecastHorizon
     public static double? DisplayHorizonSec(double? closedPeriodSec) => closedPeriodSec;
 
     /// <summary>
+    /// Единый расчётный горизонт всех линий прогноза (тикет 104): баллистической, плановой,
+    /// предпросмотра узла. Локальных формул горизонта вне этой функции не остаётся.
+    /// Гипербола (нет замкнутой орбиты): не короче экранной ветки, с полом и потолком.
+    /// Замкнутая орбита: <c>max(экранная ветка, 1,05·P)</c>, где P — максимум из периодов
+    /// текущей и финальной орбит. Плюс <paramref name="extraLeadSec"/> — время до узла,
+    /// чтобы маневр на любом витке попадал в линию.
+    /// </summary>
+    /// <param name="screenBranchSec">Экранная ветка: время, за которое корабль пересекает экран.</param>
+    /// <param name="currentPeriodSec">Период текущей орбиты; null — замкнутой орбиты нет.</param>
+    /// <param name="plannedPeriodSec">Период финальной орбиты плана; null — оценки нет.</param>
+    /// <param name="plannedHasEstimate">Есть ли опубликованный план (финальная орбита оценена).</param>
+    /// <param name="hyperbolicCeilingSec">Потолок гиперболы (предохранитель расчёта).</param>
+    /// <param name="extraLeadSec">Время до узла; 0 для баллистики и автопилота.</param>
+    public static double GoalSec(
+        double screenBranchSec,
+        double? currentPeriodSec,
+        double? plannedPeriodSec,
+        bool plannedHasEstimate,
+        double hyperbolicCeilingSec,
+        double extraLeadSec = 0)
+    {
+        var floorSec = HyperbolicFloorSec;
+        var hasClosedOrbit = currentPeriodSec is not null || plannedPeriodSec is not null;
+        if (!hasClosedOrbit)
+        {
+            // Гипербола: линия рисуется до края экрана; потолок — предохранитель.
+            return Math.Clamp(Math.Max(screenBranchSec, floorSec), floorSec, hyperbolicCeilingSec)
+                + extraLeadSec;
+        }
+
+        var goalSec = screenBranchSec;
+        if (currentPeriodSec is { } currentPeriod)
+        {
+            goalSec = Math.Max(goalSec, currentPeriod * 1.05);
+        }
+
+        if (plannedPeriodSec is { } plannedPeriod)
+        {
+            goalSec = Math.Max(goalSec, plannedPeriod * 1.05);
+        }
+
+        if (plannedHasEstimate && plannedPeriodSec is null && currentPeriodSec is not null)
+        {
+            // Смешанный случай: маневр уводит с замкнутой орбиты на гиперболу — плановая линия
+            // рисуется целиком, поэтому расчёт продлевается до потолка.
+            goalSec = Math.Max(goalSec, hyperbolicCeilingSec);
+        }
+
+        return goalSec + extraLeadSec;
+    }
+
+    /// <summary>Нижний пол горизонта гиперболы, секунды (тикет 101).</summary>
+    public const double HyperbolicFloorSec = 3_600;
+
+    /// <summary>
     /// Индекс последнего узла прогноза, который разрешено рисовать (тикет 60): при заданном
     /// отображаемом горизонте это последний узел с временем не позже «якорь + горизонт».
     /// Узлы дальше не рисуются ни как линия, ни как стыковая хорда, ни как точка «прогноз».

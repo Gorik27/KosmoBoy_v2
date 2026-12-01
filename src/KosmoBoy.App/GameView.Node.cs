@@ -29,10 +29,6 @@ internal sealed partial class GameView
     private const double NodeButtonsOffsetXPx = 52;
     private const double NodeButtonsOffsetYPx = -44;
     private const double NodeMinLeadSec = 60;
-    // Уходящая орбита не имеет периода: горизонт пунктира после узла задаётся
-    // фиксированным запасом, чтобы дуга ухода была видна (тикет 81, замечание о
-    // «пропадающей» линии при Δv выше скорости ухода).
-    private const double NodeEscapeHorizonSec = 3600;
     private const double NodeDvLimitMS = 10_000;
     private const double NodeDvTotalLimitMS = 20_000;
     private const double NodeDvStepMS = 5;
@@ -1350,7 +1346,8 @@ internal sealed partial class GameView
         postPeriodSec ??= OwnShip?.Orbit is { IsClosed: true, PeriodSec: { } period } ? period : null;
         // Узел позади якоря (прожиг начался): время до узла отсечено снизу — иначе
         // отрицательное слагаемое схлопывало горизонт плановой линии (тикет 90, Д4).
-        return NodePostOrbit.HorizonSec(node.TimeSec, ballistic.AnchorGameTimeSec, postPeriodSec);
+        var leadSec = Math.Max(0, node.TimeSec - ballistic.AnchorGameTimeSec);
+        return NodeGoalSec(postPeriodSec, leadSec);
     }
 
     /// <summary>Маневр предпросмотра для пунктирной линии; null — предпросмотр не нужен.</summary>
@@ -1373,13 +1370,53 @@ internal sealed partial class GameView
         _nodePreviewPrediction = null;
     }
 
-    /// <summary>Горизонт узла: до узла плюс один период орбиты после узла (тикет 81);
-    /// у уходящей орбиты периода нет — берётся фиксированный запас NodeEscapeHorizonSec.</summary>
+    /// <summary>Горизонт узла (тикет 104): единая формула <see cref="ForecastHorizon.GoalSec"/>
+    /// с временем до узла в <c>extraLeadSec</c>; экранная ветка и потолок гиперболы — те же,
+    /// что у баллистической линии. Фиксированного запаса для уходящей орбиты больше нет.</summary>
     private double ComputeNodeDisplayHorizonSec(NodeContext ctx)
     {
         var leadSec = Math.Max(0, ctx.Node.TimeSec - ctx.NowSec);
-        return Math.Max(60, leadSec + (ctx.PostPeriodSec ?? NodeEscapeHorizonSec));
+        return Math.Max(60, NodeGoalSec(ctx.PostPeriodSec, leadSec));
     }
+
+    /// <summary>Расчётный горизонт узла через общую формулу (тикет 104).</summary>
+    private double NodeGoalSec(double? postPeriodSec, double leadSec) =>
+        ForecastHorizon.GoalSec(
+            screenBranchSec: ScreenBranchSec(),
+            currentPeriodSec: postPeriodSec,
+            plannedPeriodSec: null,
+            plannedHasEstimate: false,
+            hyperbolicCeilingSec: HyperbolicCeilingSecForNode(),
+            extraLeadSec: leadSec);
+
+    /// <summary>Экранная ветка: время пересечения экрана при текущей скорости (тикет 52).</summary>
+    private double ScreenBranchSec()
+    {
+        if (OwnShip is not { } ship)
+        {
+            return 0;
+        }
+
+        var speedMS = RelativeVelocity(ship).Length;
+        if (speedMS <= 1e-6)
+        {
+            return 0;
+        }
+
+        var viewportWidth = Bounds.Width > 0 ? Bounds.Width : 1280;
+        var viewportHeight = Bounds.Height > 0 ? Bounds.Height : 720;
+        var screenSpanM = Math.Max(viewportWidth, viewportHeight) * _camera.MetersPerPixel;
+        return (screenSpanM * 2) / speedMS;
+    }
+
+    /// <summary>Потолок гиперболы для узла: тот же предохранитель, что у прогноза корабля.</summary>
+    private double HyperbolicCeilingSecForNode() =>
+        _simulation is { } simulation
+            ? Math.Clamp(
+                simulation.HyperbolicForecastCeilingSec(_playerSide),
+                HyperbolicHorizonFloorSec,
+                SimulationConfig.Default.ShipPredictionHyperbolicHorizonMaxSec)
+            : HyperbolicHorizonFloorSec;
 
     /// <summary>Голова расчёта (headless): предпросмотр узла синхронно, горизонт уже продлён.</summary>
     private void UpdateNodePreviewHeadless(double goalSec)

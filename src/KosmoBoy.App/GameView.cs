@@ -498,6 +498,14 @@ internal sealed partial class GameView : Control
             return;
         }
 
+        // Прототип тикета 103: клик по маркеру — узел в момент маркера; раньше постановки по линии.
+        if (properties.IsLeftButtonPressed && TryHandleMarkerClickPrototype(point))
+        {
+            e.Pointer.Capture(this);
+            e.Handled = true;
+            return;
+        }
+
         if (properties.IsLeftButtonPressed && HandleNodeMapPressed(point, e.KeyModifiers))
         {
             // Узел манёвра (тикет 81): постановка, ручки и кнопки у узла — раньше пана и цели.
@@ -1362,39 +1370,18 @@ internal sealed partial class GameView : Control
             return screenBranchSec;
         }
 
+        // Единая формула горизонта (тикет 104): ForecastHorizon.GoalSec. Потолок гиперболы —
+        // предохранитель расчёта (тикет 101).
         var hyperbolicCeilingSec = Math.Clamp(
             simulation.HyperbolicForecastCeilingSec(_playerSide),
             HyperbolicHorizonFloorSec,
             SimulationConfig.Default.ShipPredictionHyperbolicHorizonMaxSec);
-        var hasClosedOrbit = currentPeriodSec is not null || plannedEstimate.PeriodSec is not null;
-        if (!hasClosedOrbit)
-        {
-            // Гипербола (тикет 101, требование 1): линия обязана дойти до края экрана при
-            // любом зуме — расчётный горизонт не меньше экранной ветки; потолок 5 лет
-            // остаётся предохранителем на экстремальном отдалении.
-            return Math.Clamp(
-                Math.Max(screenBranchSec, HyperbolicHorizonFloorSec),
-                HyperbolicHorizonFloorSec,
-                hyperbolicCeilingSec);
-        }
-
-        var goalSec = screenBranchSec;
-        if (currentPeriodSec is { } currentPeriod)
-        {
-            goalSec = Math.Max(goalSec, currentPeriod * 1.05);
-        }
-
-        if (plannedEstimate.PeriodSec is { } plannedPeriod)
-        {
-            goalSec = Math.Max(goalSec, plannedPeriod * 1.05);
-        }
-
-        if (plannedEstimate.HasEstimate && plannedEstimate.PeriodSec is null && currentPeriodSec is not null)
-        {
-            goalSec = Math.Max(goalSec, hyperbolicCeilingSec);
-        }
-
-        return goalSec;
+        return ForecastHorizon.GoalSec(
+            screenBranchSec,
+            currentPeriodSec,
+            plannedEstimate.PeriodSec,
+            plannedEstimate.HasEstimate,
+            hyperbolicCeilingSec);
     }
 
     /// <summary>
@@ -2560,6 +2547,9 @@ internal sealed partial class GameView : Control
         {
             DrawForecastLine(context, ballistic, playerGeneration, planned: false);
         }
+
+        // Прототип тикета 103: маркеры сближения и пересечения орбит поверх линий прогноза.
+        DrawApproachMarkersPrototype(context);
     }
 
     private void DrawForecastLine(DrawingContext context, ShipPrediction prediction, int playerGeneration, bool planned)
