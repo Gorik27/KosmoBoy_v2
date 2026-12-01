@@ -1,0 +1,291 @@
+using Avalonia;
+using Avalonia.Media;
+using KosmoBoy.Sim;
+
+namespace KosmoBoy.App;
+
+/// <summary>
+/// Прототип тикета 103: отрисовка маркеров сближения («а») и пересечения орбит («б») на линиях
+/// прогноза и клик по маркеру — постановка узла манёвра в момент маркера. Throwaway-код ветки
+/// <c>prototype/approach-markers</c>, в основную ветку не мержится.
+///
+/// Маркеры считаются для цели — выделенного на карте тела (<see cref="GameView.TargetBody"/>);
+/// смена выделения меняет состав маркеров через пересчёт кэша. Маркер «а» — залитый круг
+/// с ободом (оранжевый), подпись из трёх строк: дистанция, относительная скорость, время до
+/// сближения. Маркер «б» — зелёный ромб-контур с короткой подписью времени прохода «T−…»
+/// (решение по прототипу — только время, без дистанции и скорости). Клик по маркеру ставит узел в момент сближения («а») или момент прохода
+/// корабля через точку пересечения («б») — тем же <c>CreateNodeAt</c>, что клик по линии.
+/// </summary>
+internal sealed partial class GameView
+{
+    private static readonly IBrush ApproachMarkerFillBrush = new SolidColorBrush(Color.FromArgb(0xB4, 0xE8, 0xA3, 0x3D));
+    private static readonly IPen ApproachMarkerPen = new Pen(Solid("#c78a1e"), 1.5);
+    private static readonly IPen CrossingMarkerPen = new Pen(Solid("#5fd35f"), 2);
+
+    private const double ApproachMarkerRadiusPx = 6;
+    private const double CrossingMarkerRadiusPx = 7;
+    private const double MarkerHitPx = 12;
+
+    /// <summary>Кэш маркеров линии: пересчёт при смене экземпляра прогноза или цели.</summary>
+    private sealed record MarkerSet(
+        ShipPrediction Prediction,
+        string TargetBodyId,
+        ApproachMarkerMath.Approach[] Approach,
+        ApproachMarkerMath.Crossing[] Crossing);
+
+    private MarkerSet? _protoBallisticMarkers;
+    private MarkerSet? _protoPlannedMarkers;
+
+    /// <summary>Прототип 103: цель маркеров для headless-кадра; null — сброс выделения.
+    /// Ручной признак обязателен: иначе авто-выбор цели (ближайшее тело) перебивает кадр.</summary>
+    public void HeadlessSetTargetBody(string? bodyId)
+    {
+        _targetTrackId = null;
+        _targetBodyId = bodyId;
+        _targetIsManual = bodyId is not null;
+    }
+
+    /// <summary>Прототип 103: масштаб кадра после прогона времени — поверх автоподбора тикета 44.</summary>
+    public void HeadlessForceMetersPerPixel(double metersPerPixel) => _camera.SetMetersPerPixel(metersPerPixel);
+
+    /// <summary>Радиус сферы доминирования цели a·(μ/μ★)^0,4; null — у тела нет орбиты вокруг звезды.</summary>
+    private static double? SphereOfInfluenceRadiusM(BodySnapshot target, IReadOnlyList<BodySnapshot> bodies)
+    {
+        if (target.Orbit is not { } orbit)
+        {
+            return null;
+        }
+
+        var star = bodies.FirstOrDefault(body => body.IsStar);
+        if (star is null || star.MassKg <= 0)
+        {
+            return null;
+        }
+
+        const double gravitationalConstant = 6.6743e-11;
+        var ratio = (gravitationalConstant * target.MassKg) / (gravitationalConstant * star.MassKg);
+        return orbit.SemiMajorAxisM * Math.Pow(ratio, 0.4);
+    }
+
+    private MarkerSet? ComputeMarkerSet(ShipPrediction? prediction, BodySnapshot target, double soiM, bool planned)    {
+        var cached = planned ? _protoPlannedMarkers : _protoBallisticMarkers;
+        if (cached is not null
+            && ReferenceEquals(cached.Prediction, prediction)
+            && string.Equals(cached.TargetBodyId, target.Id, StringComparison.Ordinal))
+        {
+            return cached;
+        }
+
+        if (prediction is null || prediction.Nodes.Count < 3 || _simulation is null)
+        {
+            return null;
+        }
+
+        var lastIndex = ForecastHorizon.LastDrawableNodeIndex(
+            prediction.Nodes,
+            prediction.AnchorGameTimeSec,
+            planned ? _plannedForecastDisplayHorizonSec : _forecastDisplayHorizonSec);
+        BodyState? TargetStateAt(double timeSec) => _simulation.BodyStateAtTime(target.Id, timeSec);
+        var approach = ApproachMarkerMath.FindClosestApproaches(
+            prediction.Nodes, lastIndex, TargetStateAt, soiM);
+        var crossing = target.Orbit is { } orbit
+            ? ApproachMarkerMath.FindOrbitCrossings(prediction.Nodes, lastIndex, orbit)
+            : [];
+        var set = new MarkerSet(
+            prediction,
+            target.Id,
+            [.. approach],
+            [.. crossing]);
+        if (planned)
+        {
+            _protoPlannedMarkers = set;
+        }
+        else
+        {
+            _protoBallisticMarkers = set;
+        }
+
+        return set;
+    }
+
+    /// <summary>Маркеры обеих линий прогноза; вызывается из рендера после отрисовки линий.</summary>
+    private void DrawApproachMarkersPrototype(DrawingContext context)
+    {
+        if (_simulation is null || _snapshot is null)
+        {
+            return;
+        }
+
+        var target = TargetBody();
+        if (target is null || target.IsStar || SphereOfInfluenceRadiusM(target, Bodies) is not { } soiM)
+        {
+            _protoBallisticMarkers = null;
+            _protoPlannedMarkers = null;
+            return;
+        }
+
+        var hasPlannedOrders = _simulation.HasPlannedOrders(_playerSide);
+        var plannedSet = hasPlannedOrders
+            ? ComputeMarkerSet(_shipPrediction, target, soiM, planned: true)
+            : null;
+        var ballisticSet = ComputeMarkerSet(_shipBallisticPrediction, target, soiM, planned: false);
+
+        if (ballisticSet is not null)
+        {
+            DrawMarkerSet(context, ballisticSet);
+        }
+
+        if (plannedSet is not null)
+        {
+            DrawMarkerSet(context, plannedSet);
+        }
+    }
+
+    private void DrawMarkerSet(DrawingContext context, MarkerSet set)
+    {
+        var frameBody = FindFrameBody(set.Prediction.FrameBodyId);
+        var nodes = set.Prediction.Nodes;
+        var nowSec = _snapshot?.GameTimeSec ?? 0;
+
+        foreach (var marker in set.Approach)
+        {
+            if (marker.NodeIndex >= nodes.Count)
+            {
+                continue;
+            }
+
+            var point = _camera.WorldToScreen(ForecastNodeWorld(nodes[marker.NodeIndex], frameBody));
+            if (!IsInside(point, 40))
+            {
+                continue;
+            }
+
+            context.DrawEllipse(
+                ApproachMarkerFillBrush,
+                ApproachMarkerPen,
+                point,
+                ApproachMarkerRadiusPx,
+                ApproachMarkerRadiusPx);
+
+            // Подпись «а» (три строки): дистанция, относительная скорость, время до сближения.
+            var labelX = point.X + ApproachMarkerRadiusPx + 6;
+            var labelY = point.Y - 44;
+            Text(context, Formatting.Distance(marker.DistanceM), labelX, labelY, ApproachMarkerFillBrush, 10);
+            Text(context, Formatting.Speed(marker.RelativeSpeedMS), labelX, labelY + 13, ApproachMarkerFillBrush, 10);
+            Text(
+                context,
+                $"T−{Formatting.Duration(marker.TimeSec - nowSec)}",
+                labelX,
+                labelY + 26,
+                ApproachMarkerFillBrush,
+                10);
+        }
+
+        foreach (var marker in set.Crossing)
+        {
+            if (marker.NodeIndex >= nodes.Count)
+            {
+                continue;
+            }
+
+            var point = _camera.WorldToScreen(ForecastNodeWorld(nodes[marker.NodeIndex], frameBody));
+            if (!IsInside(point, 40))
+            {
+                continue;
+            }
+
+            // Ромб-контур «б»: четыре стороны вокруг точки пересечения орбит.
+            var r = CrossingMarkerRadiusPx;
+            context.DrawLine(CrossingMarkerPen, new Point(point.X - r, point.Y), new Point(point.X, point.Y - r));
+            context.DrawLine(CrossingMarkerPen, new Point(point.X, point.Y - r), new Point(point.X + r, point.Y));
+            context.DrawLine(CrossingMarkerPen, new Point(point.X + r, point.Y), new Point(point.X, point.Y + r));
+            context.DrawLine(CrossingMarkerPen, new Point(point.X, point.Y + r), new Point(point.X - r, point.Y));
+
+            // Кандидат подписи «б»: только время до прохода; решается по прототипу.
+            Text(
+                context,
+                $"T−{Formatting.Duration(marker.TimeSec - nowSec)}",
+                point.X + r + 6,
+                point.Y - 8,
+                CrossingMarkerPen.Brush ?? AccentBrush,
+                10);
+        }
+    }
+
+    /// <summary>
+    /// Клик по маркеру — узел манёвра в момент маркера. Проверяется раньше постановки узла
+    /// кликом по линии, чтобы время бралось точное (минимум сближения / момент прохода).
+    /// </summary>
+    private bool TryHandleMarkerClickPrototype(Point point)
+    {
+        var hit = FindMarkerAt(point);
+        if (hit is not { } marker)
+        {
+            return false;
+        }
+
+        CreateNodeAt(marker.TimeSec);
+        _banner = marker.Kind == MarkerKind.Approach
+            ? $"Узел в момент сближения: T−{Formatting.Duration(marker.TimeSec - (_snapshot?.GameTimeSec ?? 0))}."
+            : "Узел в момент прохода через орбиту цели.";
+        _bannerUntil = RealTimeSec + 4;
+        return true;
+    }
+
+    private enum MarkerKind
+    {
+        Approach,
+        Crossing,
+    }
+
+    private readonly record struct MarkerHit(MarkerKind Kind, double TimeSec);
+
+    private MarkerHit? FindMarkerAt(Point point)
+    {
+        MarkerHit? best = null;
+        var bestDistance = MarkerHitPx;
+        foreach (var set in new[] { _protoBallisticMarkers, _protoPlannedMarkers })
+        {
+            if (set is null)
+            {
+                continue;
+            }
+
+            var frameBody = FindFrameBody(set.Prediction.FrameBodyId);
+            var nodes = set.Prediction.Nodes;
+            foreach (var marker in set.Approach)
+            {
+                if (marker.NodeIndex >= nodes.Count)
+                {
+                    continue;
+                }
+
+                var markerPoint = _camera.WorldToScreen(ForecastNodeWorld(nodes[marker.NodeIndex], frameBody));
+                var distance = Math.Sqrt(Math.Pow(point.X - markerPoint.X, 2) + Math.Pow(point.Y - markerPoint.Y, 2));
+                if (distance <= bestDistance)
+                {
+                    bestDistance = distance;
+                    best = new MarkerHit(MarkerKind.Approach, marker.TimeSec);
+                }
+            }
+
+            foreach (var marker in set.Crossing)
+            {
+                if (marker.NodeIndex >= nodes.Count)
+                {
+                    continue;
+                }
+
+                var markerPoint = _camera.WorldToScreen(ForecastNodeWorld(nodes[marker.NodeIndex], frameBody));
+                var distance = Math.Sqrt(Math.Pow(point.X - markerPoint.X, 2) + Math.Pow(point.Y - markerPoint.Y, 2));
+                if (distance <= bestDistance)
+                {
+                    bestDistance = distance;
+                    best = new MarkerHit(MarkerKind.Crossing, marker.TimeSec);
+                }
+            }
+        }
+
+        return best;
+    }
+}

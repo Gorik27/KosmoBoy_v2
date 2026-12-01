@@ -1254,6 +1254,26 @@ public sealed class Simulation
     }
 
     /// <summary>
+    /// Прототип тикета 103: истинное состояние тела карты в произвольный момент — из эфемериды.
+    /// null — тела с таким id в карте нет. Чтение для маркеров сближения на линии прогноза;
+    /// в состояние мира, его хеш и поколения не входит.
+    /// </summary>
+    public BodyState? BodyStateAtTime(string bodyId, double gameTimeSec)
+    {
+        ArgumentNullException.ThrowIfNull(bodyId);
+        var ephemerisTime = gameTimeSec + _ephemerisOffsetSec;
+        for (var index = 0; index < _system.Bodies.Count; index++)
+        {
+            if (string.Equals(_system.Bodies[index].Id, bodyId, StringComparison.Ordinal))
+            {
+                return _ephemeris.StateAt(index, ephemerisTime);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Период замкнутой орбиты для произвольного состояния корабля (тикет 64) — тем же
     /// правилом, что у снимка корабля: доминирующее
     /// тело не звезда и орбита вокруг него замкнута — планетный период, иначе солнечный;

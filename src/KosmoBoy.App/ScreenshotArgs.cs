@@ -15,7 +15,8 @@ internal sealed record ScreenshotOptions(
     int Height,
     ViewLevel View,
     double? MetersPerPixel,
-    bool SettlePrediction);
+    bool SettlePrediction,
+    string? TargetBodyId = null);
 
 /// <summary>
 /// Разбор командной строки headless-скриншота:
@@ -44,6 +45,7 @@ internal static class ScreenshotArgs
         var view = ViewLevel.Ship;
         double? metersPerPixel = null;
         var settle = false;
+        string? targetBodyId = null;
 
         var index = 0;
         while (index < args.Count)
@@ -174,6 +176,16 @@ internal static class ScreenshotArgs
                     settle = true;
                     break;
 
+                // Прототип тикета 103: цель маркеров в headless-кадре — тело карты по id.
+                case "--target":
+                    if (!TryValue(args, ref index, argument, out var targetValue, ref error))
+                    {
+                        return false;
+                    }
+
+                    targetBodyId = targetValue;
+                    break;
+
                 default:
                     if (argument.StartsWith("--", StringComparison.Ordinal))
                     {
@@ -207,7 +219,7 @@ internal static class ScreenshotArgs
         }
 
         options = new ScreenshotOptions(
-            scenario, output, timeSec, order, node, width, height, view, metersPerPixel, settle);
+            scenario, output, timeSec, order, node, width, height, view, metersPerPixel, settle, targetBodyId);
         return true;
     }
 

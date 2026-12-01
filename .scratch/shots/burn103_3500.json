@@ -1,0 +1,7 @@
+{
+  "kind": "burn",
+  "arguments": {
+    "preset": "prograde",
+    "delta_v_m_s": 3500
+  }
+}

@@ -81,7 +81,14 @@ internal static class ScreenshotMode
         }
 
         view.HeadlessSetView(options.View, options.MetersPerPixel);
+        // Прототип тикета 103: цель маркеров на кадре задаётся id тела карты.
+        view.HeadlessSetTargetBody(options.TargetBodyId);
         view.HeadlessAdvanceTo(options.TimeSec);
+        // Прототип тикета 103: масштаб — после прогона, поверх автоподбора уровня.
+        if (options.MetersPerPixel is { } forcedMpp)
+        {
+            view.HeadlessForceMetersPerPixel(forcedMpp);
+        }
 
         var size = new Size(options.Width, options.Height);
         view.Measure(size);
