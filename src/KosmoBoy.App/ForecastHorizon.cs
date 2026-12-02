@@ -15,14 +15,22 @@ using KosmoBoy.Sim;
 internal static class ForecastHorizon
 {
     /// <summary>
+    /// Корабль доминируется не звездой и имеет замкнутую орбиту вокруг доминирующего тела
+    /// (тикет 56; в рамке звезды — эпицикл, тикет 105): виток такого корабля меряется
+    /// планетой. Звезда без идентификатора (null) планетой не считается — предикат ложен.
+    /// </summary>
+    /// <param name="ship">Снимок своего корабля с орбитами вокруг доминирующего тела и Солнца.</param>
+    /// <param name="starId">Идентификатор звезды карты; null — звезды нет в картине.</param>
+    public static bool PlanetBound(KosmoBoy.Sim.ShipSnapshot ship, string? starId) =>
+        ship.DominantBodyId != starId && ship.Orbit.PeriodSec is { };
+
+    /// <summary>
     /// Период орбиты, которым замыкается горизонт прогноза; null — замкнутой орбиты нет.
     /// </summary>
     /// <param name="ship">Снимок своего корабля с орбитами вокруг доминирующего тела и Солнца.</param>
     /// <param name="starId">Идентификатор звезды карты; null — звезды нет в картине.</param>
     public static double? ClosedPeriodSec(KosmoBoy.Sim.ShipSnapshot ship, string? starId) =>
-        ship.DominantBodyId != starId && ship.Orbit.PeriodSec is { } planetPeriodSec
-            ? planetPeriodSec
-            : ship.SolarOrbit.PeriodSec;
+        PlanetBound(ship, starId) ? ship.Orbit.PeriodSec : ship.SolarOrbit.PeriodSec;
 
     /// <summary>
     /// Отображаемый горизонт прогноза (тикеты 60, 63). Расчёт остаётся с запасом 1,05 периода,
