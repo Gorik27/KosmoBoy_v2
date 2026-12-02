@@ -1380,14 +1380,27 @@ internal sealed partial class GameView
     }
 
     /// <summary>Расчётный горизонт узла через общую формулу (тикет 104).</summary>
-    private double NodeGoalSec(double? postPeriodSec, double leadSec) =>
-        ForecastHorizon.GoalSec(
-            screenBranchSec: ScreenBranchSec(),
+    private double NodeGoalSec(double? postPeriodSec, double leadSec)
+    {
+        // Правило рамки звезды (тикет 105): планетно-доминируемый корабль в гелио-виде
+        // меряет виток планетой, и экранная ветка (при гелио-зуме — годовая дуга,
+        // тикет 106) в горизонт узла не входит — иначе обе линии рисовались годами
+        // вокруг Солнца. Горизонт узла покрывает время до узла плюс один период
+        // орбиты после узла. Уход от планеты (орбита после узла незамкнута) идёт
+        // прежним путём: линия после узла замыкается по правилам тикетов 53/82.
+        var starId = Bodies.FirstOrDefault(body => body.IsStar)?.Id;
+        var solarPlanetRule = starId is not null
+            && string.Equals(ForecastFrameBodyId(), starId, StringComparison.Ordinal)
+            && OwnShip is { } nodeShip
+            && ForecastHorizon.PlanetBound(nodeShip, starId);
+        return ForecastHorizon.GoalSec(
+            screenBranchSec: solarPlanetRule && postPeriodSec is not null ? 0 : ScreenBranchSec(),
             currentPeriodSec: postPeriodSec,
             plannedPeriodSec: null,
             plannedHasEstimate: false,
             hyperbolicCeilingSec: HyperbolicCeilingSecForNode(),
             extraLeadSec: leadSec);
+    }
 
     /// <summary>Экранная ветка: время пересечения экрана при текущей скорости (тикет 52).</summary>
     private double ScreenBranchSec()
