@@ -84,6 +84,22 @@ public sealed class ApproachMarkerMathTests
     }
 
     [Fact]
+    public void ApproachUsesInterestDistanceBeyondSoi()
+    {
+        // Минимум дальше SOI, но в пределах дистанции интереса: маркер показывается
+        // (двухуровневая схема тикета 103 — стиль решает вызывающий код по SOI).
+        var nodes = StraightLineNodes(new Vec2(0, 0), new Vec2(1e4, 0), 201, 1);
+        BodyState? Target(double _) => new(new Vec2(1e6, 4e6), Vec2.Zero);
+
+        var approach = ApproachMarkerMath.FindClosestApproaches(
+            nodes, nodes.Count - 1, Target, thresholdM: 5e6);
+
+        var single = Assert.Single(approach);
+        Assert.Equal(100, single.TimeSec, 6);
+        Assert.True(single.DistanceM > 3e6);
+    }
+
+    [Fact]
     public void ApproachFiltersByThreshold()
     {
         var nodes = StraightLineNodes(new Vec2(0, 0), new Vec2(1e4, 0), 201, 1);

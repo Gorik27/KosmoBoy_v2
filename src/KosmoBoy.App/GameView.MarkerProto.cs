@@ -107,8 +107,13 @@ internal sealed partial class GameView
             prediction.AnchorGameTimeSec,
             horizonSec);
         BodyState? TargetStateAt(double timeSec) => _simulation.BodyStateAtTime(target.Id, timeSec);
+        // Порог показа «а» — дистанция интереса (доля орбиты цели), не SOI: SOI остаётся
+        // границей стиля маркера (жирный/точка), см. решение в тикете 103.
+        var interestM = target.Orbit is { } interestOrbit
+            ? ApproachMarkerMath.ApproachInterestOrbitFraction * interestOrbit.SemiMajorAxisM
+            : soiM;
         var approach = ApproachMarkerMath.FindClosestApproaches(
-            prediction.Nodes, lastIndex, TargetStateAt, soiM);
+            prediction.Nodes, lastIndex, TargetStateAt, interestM);
         var crossing = target.Orbit is { } orbit
             ? ApproachMarkerMath.FindOrbitCrossings(prediction.Nodes, lastIndex, orbit)
             : [];
@@ -163,21 +168,21 @@ internal sealed partial class GameView
 
         if (ballisticSet is not null)
         {
-            DrawMarkerSet(context, ballisticSet);
+            DrawMarkerSet(context, ballisticSet, soiM);
         }
 
         if (plannedSet is not null)
         {
-            DrawMarkerSet(context, plannedSet);
+            DrawMarkerSet(context, plannedSet, soiM);
         }
 
         if (previewSet is not null)
         {
-            DrawMarkerSet(context, previewSet);
+            DrawMarkerSet(context, previewSet, soiM);
         }
     }
 
-    private void DrawMarkerSet(DrawingContext context, MarkerSet set)
+    private void DrawMarkerSet(DrawingContext context, MarkerSet set, double soiM)
     {
         var frameBody = FindFrameBody(set.Prediction.FrameBodyId);
         var nodes = set.Prediction.Nodes;
@@ -196,12 +201,44 @@ internal sealed partial class GameView
                 continue;
             }
 
-            context.DrawEllipse(
-                ApproachMarkerFillBrush,
-                ApproachMarkerPen,
-                point,
-                ApproachMarkerRadiusPx,
-                ApproachMarkerRadiusPx);
+            // Двухуровневый маркер «а» (решение по тикету 103): внутри SOI — жирный круг с
+            // полной подписью (динамически значимое сближение, возможен вход в сферу и торможение
+            // у перицентра); в пределах дистанции интереса, но вне SOI — маленькая точка с
+            // короткой подписью: якорь планирования встречи, не место торможения.
+            var withinSoi = marker.DistanceM <= soiM;
+            if (withinSoi)
+            {
+                context.DrawEllipse(
+                    ApproachMarkerFillBrush,
+                    ApproachMarkerPen,
+                    point,
+                    ApproachMarkerRadiusPx,
+                    ApproachMarkerRadiusPx);
+            }
+            else
+            {
+                context.DrawEllipse(
+                    ApproachMarkerFillBrush,
+                    ApproachMarkerPen,
+                    point,
+                    3,
+                    3);
+            }
+
+            if (!withinSoi)
+            {
+                // Короткая подпись дальнего якоря: только дистанция и T−.
+                var anchorX = point.X + 8;
+                Text(context, Formatting.Distance(marker.DistanceM), anchorX, point.Y - 22, ApproachMarkerFillBrush, 9);
+                Text(
+                    context,
+                    $"T−{Formatting.Duration(marker.TimeSec - nowSec)}",
+                    anchorX,
+                    point.Y - 9,
+                    ApproachMarkerFillBrush,
+                    9);
+                continue;
+            }
 
             // Подпись «а» (три строки): дистанция, относительная скорость, время до сближения.
             var labelX = point.X + ApproachMarkerRadiusPx + 6;
