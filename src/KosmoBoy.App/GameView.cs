@@ -1064,10 +1064,7 @@ internal sealed partial class GameView : Control
         _plannedForecastDisplayHorizonSec = plannedEstimate.PeriodSec;
         if (speedMS > 1e-6)
         {
-            var viewportWidth = Bounds.Width > 0 ? Bounds.Width : 1280;
-            var viewportHeight = Bounds.Height > 0 ? Bounds.Height : 720;
-            var screenSpanM = Math.Max(viewportWidth, viewportHeight) * _camera.MetersPerPixel;
-            var screenBranchSec = (screenSpanM * 2) / speedMS;
+            var screenSpanM = ScreenSpanM();
             // Отображаемый горизонт (тикеты 60, 63, 101, 105): в рамке тела баллистическая линия
             // рисует ровно один виток текущей орбиты, плановая — ровно один виток финальной
             // (тикет 64); гипербола рисуется целиком. В рамке звезды для корабля, доминируемого
@@ -1092,9 +1089,10 @@ internal sealed partial class GameView : Control
                 _forecastDisplayHorizonSec = ForecastHorizon.DisplayHorizonSec(horizonPeriodSec);
             }
 
-            // Планетно-доминируемый корабль в рамке звезды (тикет 105): экранная ветка
-            // в расчётный горизонт не входит — при гелио-зуме она тянется на десятки лет.
-            goalSec = ClosedHorizonGoalSec(solarPlanetRule ? 0 : screenBranchSec, horizonPeriodSec, plannedEstimate);
+            // Правило экранной ветки для планетно-доминируемого корабля в рамке звезды
+            // (тикеты 105, 107) — внутри единой точки входа ForecastHorizon.HorizonGoalSec.
+            goalSec = ClosedHorizonGoalSec(
+                ship, starId, frameBodyId, screenSpanM, speedMS, horizonPeriodSec, plannedEstimate);
             // Числовой виток может оказаться шире кеплеровского seed (эпициклы, интерполяция):
             // расчётный горизонт дотягивается до него с запасом — в живом режиме сходится за
             // кадр-два повторной подачей задания, в headless добивает цикл продления ниже.
@@ -1111,15 +1109,12 @@ internal sealed partial class GameView : Control
         }
         else if (horizonPeriodSec is { } periodSec)
         {
-            goalSec = periodSec * 1.05;
             // Скорость почти нулевая: экранная ветка бесконечна по смыслу, но линия
             // обязана рисовать один виток, как и при живой скорости (тикет 60); плановая —
-            // один виток финальной орбиты (тикет 64).
+            // один виток финальной орбиты (тикет 64). Та же единая точка входа с нулевой
+            // экранной веткой.
+            goalSec = ClosedHorizonGoalSec(ship, starId, frameBodyId, 0, 0, periodSec, plannedEstimate);
             _forecastDisplayHorizonSec = periodSec;
-            if (plannedEstimate.PeriodSec is { } plannedPeriodSec)
-            {
-                goalSec = Math.Max(goalSec, plannedPeriodSec * 1.05);
-            }
         }
 
         var goal = Math.Max(60, goalSec);
@@ -1166,6 +1161,10 @@ internal sealed partial class GameView : Control
             // сближения, а панель «Навигация» — время до минимума. Если цель — трек, его будущая
             // траектория неизвестна, поэтому сближение считается с выбранным телом карты.
             var approachBodyId = TargetBody()?.Id ?? _dominantBody?.Id;
+            // Пределы продления горизонта при незавершённом маневре (тикеты 91, 107):
+            // headless доводит синхронным циклом, живое окно — удвоением задания по кадрам.
+            const double ExtensionFloorSec = 7200;
+            const double ExtensionCapSec = 10 * 86400;
             if (_isHeadless)
             {
                 // Headless-скриншот детерминирован: прогноз считается синхронно на потоке
@@ -1213,8 +1212,6 @@ internal sealed partial class GameView : Control
                 // и период в фиксированную точку не идёт (тикет 91). Критерий продолжения —
                 // только флаг NeedsHorizonExtension; оценка конца маневра выше лишь сеет goal.
                 const int HorizonExtensionAttempts = 12;
-                const double ExtensionFloorSec = 7200;
-                const double ExtensionCapSec = 10 * 86400;
                 for (var attempt = 0; attempt < HorizonExtensionAttempts && _shipPrediction is { } iteration; attempt++)
                 {
                     if (iteration.Nodes.Count == 0)
@@ -1288,6 +1285,20 @@ internal sealed partial class GameView : Control
             }
             else
             {
+                // Живое продление горизонта (тикет 107, дефект A): те же правила, что в
+                // синхронном цикле headless-ветки выше. Пока последний узел опубликованного
+                // прогноза внутри незавершённого маневра, период по нему — период недожатой
+                // орбиты (тикет 91), и оценка FinalPlannedOrbit зацикливает горизонт на
+                // планетном витке: уходящий в план маневр в гелио-виде оставался без
+                // солнечного участка плановой линии. Наращиваем задание удвоением —
+                // сходимость по кадрам через фонового работника.
+                if (_shipPrediction is { } published
+                    && published.Nodes.Count > 0
+                    && NodePostOrbit.NeedsHorizonExtension(published))
+                {
+                    goal = Math.Min(Math.Max(goal * 2, ExtensionFloorSec), ExtensionCapSec);
+                }
+
                 // Живое окно (тикет 52): интеграл вынесен из кадрового цикла. Здесь только
                 // снимается задание — состояние, поколение и горизонт фиксируются разом на
                 // потоке интерфейса, а фоновый поток считает прогноз на собственном кэше
@@ -1371,30 +1382,47 @@ internal sealed partial class GameView : Control
     /// (тикет 101): экранная ветка до края видимой области с нижним полом и потолком
     /// <c>ShipPredictionHyperbolicHorizonMaxSec</c> — предохранителем расчёта.
     /// Смешанный случай — маневр уводит с замкнутой орбиты на гиперболу: плановая линия
-    /// рисуется целиком, поэтому расчёт продлевается до потолка.
+    /// рисуется целиком, поэтому расчёт продлевается до потолка. Правило рамки звезды
+    /// (тикеты 105, 107) — внутри единой точки входа <see cref="ForecastHorizon.HorizonGoalSec"/>.
     /// </summary>
     private double ClosedHorizonGoalSec(
-        double screenBranchSec,
+        KosmoBoy.Sim.ShipSnapshot ship,
+        string? starId,
+        string? frameBodyId,
+        double screenSpanM,
+        double relativeSpeedMS,
         double? currentPeriodSec,
         (double? PeriodSec, bool HasEstimate) plannedEstimate)
     {
         if (_simulation is not { } simulation)
         {
-            return screenBranchSec;
+            return relativeSpeedMS > 1e-6 ? (screenSpanM * 2) / relativeSpeedMS : 0;
         }
 
-        // Единая формула горизонта (тикет 104): ForecastHorizon.GoalSec. Потолок гиперболы —
-        // предохранитель расчёта (тикет 101).
+        // Единая формула горизонта (тикеты 104, 107): ForecastHorizon.HorizonGoalSec.
+        // Потолок гиперболы — предохранитель расчёта (тикет 101).
         var hyperbolicCeilingSec = Math.Clamp(
             simulation.HyperbolicForecastCeilingSec(_playerSide),
             HyperbolicHorizonFloorSec,
             SimulationConfig.Default.ShipPredictionHyperbolicHorizonMaxSec);
-        return ForecastHorizon.GoalSec(
-            screenBranchSec,
+        return ForecastHorizon.HorizonGoalSec(
+            ship,
+            starId,
+            frameBodyId,
+            screenSpanM,
+            relativeSpeedMS,
             currentPeriodSec,
             plannedEstimate.PeriodSec,
             plannedEstimate.HasEstimate,
             hyperbolicCeilingSec);
+    }
+
+    /// <summary>Экранный размах по большей стороне окна, метры (тикет 52).</summary>
+    private double ScreenSpanM()
+    {
+        var viewportWidth = Bounds.Width > 0 ? Bounds.Width : 1280;
+        var viewportHeight = Bounds.Height > 0 ? Bounds.Height : 720;
+        return Math.Max(viewportWidth, viewportHeight) * _camera.MetersPerPixel;
     }
 
     /// <summary>
