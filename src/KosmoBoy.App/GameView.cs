@@ -128,6 +128,9 @@ internal sealed partial class GameView : Control
     /// </summary>
     private readonly bool _settlePrediction;
 
+    /// <summary>Прогноз считается живой асинхронной веткой (тикет 107, --live-frames N).</summary>
+    private readonly bool _livePrediction;
+
     /// <summary>
     /// Нижняя граница гиперболического горизонта прогноза (тикет 52). У самой границы сферы
     /// доминирования оценка выхода из неё почти нулевая, а прогноз короче часа на
@@ -253,6 +256,7 @@ internal sealed partial class GameView : Control
     internal GameView(string[] args, HeadlessOptions? headless)
     {
         _settlePrediction = headless?.SettlePrediction ?? false;
+        _livePrediction = (headless?.LiveFrames ?? 0) > 0;
         _isHeadless = headless is not null;
         _realTimeSec = headless is null
             ? () => _clock.Elapsed.TotalSeconds
@@ -960,6 +964,20 @@ internal sealed partial class GameView : Control
     /// циклом AdvanceTo (как в .scratch/tools/shapeprobe), затем — тот же апдейт-проход, что
     /// делает Tick живого окна, но на виртуальных часах. DispatcherTimer не участвует.
     /// </summary>
+    /// <summary>
+    /// Прогноз живой веткой (тикет 107, --live-frames N): N прогонов кадрового обновления
+    /// с паузами на публикацию фоновых работников. Пауза обязательна: сходимость живого
+    /// окна строится на том, что каждый кадр читает результат, опубликованный предыдущим.
+    /// </summary>
+    internal void RunLivePredictionFrames(int frames)
+    {
+        for (var i = 0; i < frames; i++)
+        {
+            UpdateShipPrediction();
+            Thread.Sleep(40);
+        }
+    }
+
     internal void HeadlessAdvanceTo(double targetGameTimeSec)
     {
         _virtualTimeSec += 1.0 / 60;
@@ -1125,9 +1143,14 @@ internal sealed partial class GameView : Control
         if (NodeForecastHorizonSec() is { } nodeHorizonSec)
         {
             goal = Math.Max(goal, nodeHorizonSec * 1.05);
+            // Отсечка плановой линии только поднимается (тикет 107, дефект A): затирание
+            // узловым горизонтом сбрасывало её до узла+виток после узла даже тогда, когда
+            // оценка финальной орбиты плана уже доросла до полного солнечного витка, —
+            // уходящий в план маневр в гелио оставался без солнечного участка линии.
             if (_nodeInPlan)
             {
-                _plannedForecastDisplayHorizonSec = nodeHorizonSec;
+                _plannedForecastDisplayHorizonSec = Math.Max(
+                    _plannedForecastDisplayHorizonSec ?? 0, nodeHorizonSec);
             }
 
             if (_forecastDisplayHorizonSec is { } ballisticHorizon
@@ -1165,7 +1188,8 @@ internal sealed partial class GameView : Control
             // headless доводит синхронным циклом, живое окно — удвоением задания по кадрам.
             const double ExtensionFloorSec = 7200;
             const double ExtensionCapSec = 10 * 86400;
-            if (_isHeadless)
+            var useSyncPredictionBranch = _isHeadless && !_livePrediction;
+            if (useSyncPredictionBranch)
             {
                 // Headless-скриншот детерминирован: прогноз считается синхронно на потоке
                 // драйвера, в режиме --settle-prediction — до полного горизонта (тикет 51).
