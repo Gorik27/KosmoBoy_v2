@@ -35,6 +35,7 @@ internal sealed partial class GameView
 
     private MarkerSet? _protoBallisticMarkers;
     private MarkerSet? _protoPlannedMarkers;
+    private MarkerSet? _protoPreviewMarkers;
 
     /// <summary>Прототип 103: цель маркеров для headless-кадра; null — сброс выделения.
     /// Ручной признак обязателен: иначе авто-выбор цели (ближайшее тело) перебивает кадр.</summary>
@@ -67,8 +68,22 @@ internal sealed partial class GameView
         return orbit.SemiMajorAxisM * Math.Pow(ratio, 0.4);
     }
 
-    private MarkerSet? ComputeMarkerSet(ShipPrediction? prediction, BodySnapshot target, double soiM, bool planned)    {
-        var cached = planned ? _protoPlannedMarkers : _protoBallisticMarkers;
+    /// <summary>Линия прогноза, для которой считается набор маркеров: определяет кэш и горизонт.</summary>
+    private enum MarkerLineKind
+    {
+        Ballistic,
+        Planned,
+        Preview,
+    }
+
+    private MarkerSet? ComputeMarkerSet(ShipPrediction? prediction, BodySnapshot target, double soiM, MarkerLineKind kind)
+    {
+        var cached = kind switch
+        {
+            MarkerLineKind.Planned => _protoPlannedMarkers,
+            MarkerLineKind.Preview => _protoPreviewMarkers,
+            _ => _protoBallisticMarkers,
+        };
         if (cached is not null
             && ReferenceEquals(cached.Prediction, prediction)
             && string.Equals(cached.TargetBodyId, target.Id, StringComparison.Ordinal))
@@ -81,10 +96,16 @@ internal sealed partial class GameView
             return null;
         }
 
+        var horizonSec = kind switch
+        {
+            MarkerLineKind.Planned => _plannedForecastDisplayHorizonSec,
+            MarkerLineKind.Preview => _nodeDisplayHorizonSec,
+            _ => _forecastDisplayHorizonSec,
+        };
         var lastIndex = ForecastHorizon.LastDrawableNodeIndex(
             prediction.Nodes,
             prediction.AnchorGameTimeSec,
-            planned ? _plannedForecastDisplayHorizonSec : _forecastDisplayHorizonSec);
+            horizonSec);
         BodyState? TargetStateAt(double timeSec) => _simulation.BodyStateAtTime(target.Id, timeSec);
         var approach = ApproachMarkerMath.FindClosestApproaches(
             prediction.Nodes, lastIndex, TargetStateAt, soiM);
@@ -96,13 +117,17 @@ internal sealed partial class GameView
             target.Id,
             [.. approach],
             [.. crossing]);
-        if (planned)
+        switch (kind)
         {
-            _protoPlannedMarkers = set;
-        }
-        else
-        {
-            _protoBallisticMarkers = set;
+            case MarkerLineKind.Planned:
+                _protoPlannedMarkers = set;
+                break;
+            case MarkerLineKind.Preview:
+                _protoPreviewMarkers = set;
+                break;
+            default:
+                _protoBallisticMarkers = set;
+                break;
         }
 
         return set;
@@ -121,14 +146,20 @@ internal sealed partial class GameView
         {
             _protoBallisticMarkers = null;
             _protoPlannedMarkers = null;
+            _protoPreviewMarkers = null;
             return;
         }
 
         var hasPlannedOrders = _simulation.HasPlannedOrders(_playerSide);
         var plannedSet = hasPlannedOrders
-            ? ComputeMarkerSet(_shipPrediction, target, soiM, planned: true)
+            ? ComputeMarkerSet(_shipPrediction, target, soiM, MarkerLineKind.Planned)
             : null;
-        var ballisticSet = ComputeMarkerSet(_shipBallisticPrediction, target, soiM, planned: false);
+        var ballisticSet = ComputeMarkerSet(_shipBallisticPrediction, target, soiM, MarkerLineKind.Ballistic);
+        // Пунктир предпросмотра после узла (до подачи «в план»): маркеры — основное назначение
+        // линии (решение по тикету 103), горизонт тот же, что рисует пунктир (_nodeDisplayHorizonSec).
+        var previewSet = _nodeInPlan || _nodePreviewPrediction is null
+            ? null
+            : ComputeMarkerSet(_nodePreviewPrediction, target, soiM, MarkerLineKind.Preview);
 
         if (ballisticSet is not null)
         {
@@ -138,6 +169,11 @@ internal sealed partial class GameView
         if (plannedSet is not null)
         {
             DrawMarkerSet(context, plannedSet);
+        }
+
+        if (previewSet is not null)
+        {
+            DrawMarkerSet(context, previewSet);
         }
     }
 
@@ -244,7 +280,7 @@ internal sealed partial class GameView
     {
         MarkerHit? best = null;
         var bestDistance = MarkerHitPx;
-        foreach (var set in new[] { _protoBallisticMarkers, _protoPlannedMarkers })
+        foreach (var set in new[] { _protoBallisticMarkers, _protoPlannedMarkers, _protoPreviewMarkers })
         {
             if (set is null)
             {
