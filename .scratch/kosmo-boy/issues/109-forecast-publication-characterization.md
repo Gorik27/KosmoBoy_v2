@@ -1,7 +1,7 @@
 # 109. Характеризационные тесты публикации прогноза корабля
 
 Type: task
-Status: open
+Status: resolved
 Blocked by: 103
 
 ## Question
@@ -29,7 +29,20 @@ Blocked by: 103
 
 ## Приёмка
 
-- [ ] Новые тесты добавлены в `tests/KosmoBoy.Sim.Tests` (предлагаемое имя файла `ShipForecastPublicationTests.cs`), зелёные на нетронутом `src/`; тесты с расхождениями — с префиксом `Known_`, их перечень с пояснением (что расходится, чем грозит) — в `## Answer`.
-- [ ] `src/` не изменён: в коммите только тесты.
-- [ ] Весь набор зелёный прямым вызовом `tests\KosmoBoy.Sim.Tests\bin\Debug\net10.0\KosmoBoy.Sim.Tests.exe`; сборка в песочнице с `DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1`, `-nodeReuse:false -m:1`, `-p:NuGetAudit=false`.
-- [ ] Один коммит; публикация сборки не требуется (код игры не менялся).
+- [x] Новые тесты добавлены в `tests/KosmoBoy.Sim.Tests` (`ShipForecastPublicationTests.cs`), зелёные на нетронутом `src/`; тесты с расхождениями — с префиксом `Known_`, их перечень с пояснением — в `## Answer`.
+- [x] `src/` не изменён: в коммите только тесты (и перенумерация тикета горизонта в 113).
+- [x] Весь набор зелёный прямым вызовом `tests\KosmoBoy.Sim.Tests\bin\Debug\net10.0\KosmoBoy.Sim.Tests.exe` (477/477); сборка в песочнице с `DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1`, `-nodeReuse:false -m:1`, `-p:NuGetAudit=false`.
+- [x] Один коммит; публикация сборки не требуется (код игры не менялся).
+
+## Answer
+
+Тесты: `tests/KosmoBoy.Sim.Tests/ShipForecastPublicationTests.cs` — 16 тестов, весь набор 477/477.
+
+Отступления от буквы постановки (оба задокументированы ниже): пункт 3 превратился из «зафиксировать Known_-расхождение дрейфа» в «доказать отсутствие расхождения» — гипотеза о залившей дуге синхронного пути не воспроизвелась; сравнение перебазы рамки идёт без `StepCount`, потому что свежий кэш всегда продлевается, а скользящий — нет (сравнивать шаги скольжения с продлением — сравнивать разные события).
+
+1. Паритет линий. `Computed_line_parity_without_planned_orders`, `Computed_line_parity_with_planned_orders`, `Ballistic_line_parity_during_a_burn`, `Ballistic_line_parity_without_planned_orders`, `Node_preview_line_parity`, `Node_preview_line_parity_with_planned_orders` — на одном и том же мире в один и тот же момент пути публикуют одинаковые линии: число узлов, времена, состояния (допуск 1e-6 м), `FrameBodyId`, `Generation`, `Stop`, `StepCount`, `ComputedUntilGameTimeSec`, `HorizonEndGameTimeSec`, `Segments`, `Events`. Детерминизм обеспечен часами без бюджета (`wallClockSec: () => 0`).
+2. Поводы пересборки. `Background_line_matches_fresh_after_generation_change`, `..._after_approach_body_change`, `..._after_frame_body_rebase_without_reintegration` (перебаза — то же число узлов и времена, без переинтегрирования; сравнение без `StepCount` — свежий кэш всегда продлевается, скользящий нет), `..._after_rebuild_key_change`, `..._after_thrust_mode_change_at_anchor` — после каждого повода опубликованная продюсером линия совпадает со свежей.
+3. Дрейф баллистической дуги. Расхождение не воспроизвелось: `Ballistic_line_after_manual_burn_matches_a_fresh_line_on_both_paths` — ручной прожиг накапливает Δv ≈ 70 м/с (свыше допуска продюсера 0,5 м/с), но оба пути совпадают со свежей линией. Причина: принятый приказ ручного двигателя проходит через `InvalidateShipForecast`, который срезает хвост синхронного кэша, — «залипшей дуги» на синхронном пути не существует; продюсер пересобирается по своему зеркалу полей.
+4. Срез хвоста приказом. `Known_Published_sync_prediction_after_order_tail_slice_shrinks_view_but_keeps_segments` — перечисление узлов и сегментов ранее опубликованного синхронного прогноза не бросает исключений (вид `ShipForecastNodeView` сужается безопасно), но `Segments` посчитаны при публикации и остаются шире сузившегося вида: сумма `NodeCount` сегментов больше `Nodes.Count`. Чем грозит: кадр, отсекающий по сегментам, может прочитать несуществующие узлы; исправление — тикеты 110–112.
+5. Копирование. `Sync_path_repeat_call_on_pause_does_not_allocate_with_node_count` — аллокация повторного вызова на паузе не растёт с числом узлов (отношение длинной/короткой линии < 5, вид без копирования). `Background_path_published_prediction_is_a_copy_and_survives_next_produce` — узлы фонового прогноза копия: следующий `Produce` с другим срезом прежнюю публикацию не меняет.
+6. Поколение и «прогноз устарел». Синхронный путь (`Sync_line_is_stale_while_the_tail_is_rebuilt_and_fresh_when_complete`): пока хвост достраивается, `Generation` меньше текущего, по достижении горизонта равен. Фоновый путь — `Known_Background_partial_line_after_generation_change_carries_the_current_generation`: смена поколения заставляет продюсер пересобрать кэш, и `StartCache` записывает в `CompleteGeneration` текущее поколение — даже неполная публикация (истёкший бюджет) отвечает текущему поколению, «прогноз устарел» на фоновом пути не показывается никогда. Чем грозит: живая карта не пометит линию устаревшей в то время, как синхронный путь на том же мире её помечает; исправление — тикеты 110–112.
