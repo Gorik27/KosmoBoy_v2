@@ -19,8 +19,16 @@ namespace KosmoBoy.App;
 /// </summary>
 internal static class ApproachMarkerMath
 {
-    /// <summary>Маркер сближения: индекс узла, уточнённый момент, дистанция и относительная скорость.</summary>
-    internal readonly record struct Approach(int NodeIndex, double TimeSec, double DistanceM, double RelativeSpeedMS);
+    /// <summary>
+    /// Маркер сближения: индекс узла, уточнённый момент, дистанция, относительная скорость
+    /// и положение цели в этот момент (для второго маркера пары — на орбитальной линии цели).
+    /// </summary>
+    internal readonly record struct Approach(
+        int NodeIndex,
+        double TimeSec,
+        double DistanceM,
+        double RelativeSpeedMS,
+        Vec2 TargetPositionM);
 
     /// <summary>Маркер пересечения орбит: индекс узла и момент прохождения корабля через точку.</summary>
     internal readonly record struct Crossing(int NodeIndex, double TimeSec);
@@ -47,9 +55,10 @@ internal static class ApproachMarkerMath
     /// 103): точка минимума вне SOI не место торможения (эффект Оберта работает у перицентра,
     /// внутри сферы доминирования), но это якорь планирования встречи — к ней ведёт коррекция
     /// траектории, и в её окрестности происходит вход в SOI. Значение — доля большой полуоси
-    /// орбиты цели; дальнейшие минимумы отбрасываются. Данные, а не правило физики.
+    /// орбиты цели (решение заказчика от 12-01-2100: увеличить в 10 раз — 2,5 радиуса орбиты);
+    /// дальнейшие минимумы отбрасываются. Данные, а не правило физики.
     /// </summary>
-    internal const double ApproachInterestOrbitFraction = 0.25;
+    internal const double ApproachInterestOrbitFraction = 2.5;
 
     /// <summary>
     /// Локальные минимумы дистанции «корабль по линии прогноза — движущаяся цель».
@@ -202,7 +211,7 @@ internal static class ApproachMarkerMath
 
         var delta = state.Value.PositionM - target.Value.PositionM;
         var relativeVelocity = state.Value.VelocityMS - target.Value.VelocityMS;
-        approach = new Approach(nodeIndex, hi, delta.Length, relativeVelocity.Length);
+        approach = new Approach(nodeIndex, hi, delta.Length, relativeVelocity.Length, target.Value.PositionM);
         return true;
     }
 

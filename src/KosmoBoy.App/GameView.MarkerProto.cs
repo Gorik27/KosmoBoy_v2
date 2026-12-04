@@ -10,20 +10,24 @@ namespace KosmoBoy.App;
 /// <c>prototype/approach-markers</c>, в основную ветку не мержится.
 ///
 /// Маркеры считаются для цели — выделенного на карте тела (<see cref="GameView.TargetBody"/>);
-/// смена выделения меняет состав маркеров через пересчёт кэша. Маркер «а» — залитый круг
-/// с ободом (оранжевый), подпись из трёх строк: дистанция, относительная скорость, время до
-/// сближения. Маркер «б» — зелёный ромб-контур с короткой подписью времени прохода «T−…»
-/// (решение по прототипу — только время, без дистанции и скорости). Клик по маркеру ставит узел в момент сближения («а») или момент прохода
-/// корабля через точку пересечения («б») — тем же <c>CreateNodeAt</c>, что клик по линии.
+/// смена выделения меняет состав маркеров через пересчёт кэша. Маркер «а» — пара оранжевых
+/// «домиков» (стрелки вершинами друг на друга): один на точке сближения линии прогноза,
+/// второй — на позиции цели в этот момент; подпись при сближении внутри SOI из трёх строк
+/// (дистанция, относительная скорость, T−), у дальнего якоря — короткая (дистанция, T−).
+/// Маркер «б» — зелёный залитый кружок (меньше маркера узла) с короткой подписью времени
+/// прохода «T−…» (решение по прототипу — только время). Клик по маркеру ставит узел в момент
+/// сближения («а») или момент прохода корабля через точку пересечения («б») — тем же
+/// <c>CreateNodeAt</c>, что клик по линии.
 /// </summary>
 internal sealed partial class GameView
 {
     private static readonly IBrush ApproachMarkerFillBrush = new SolidColorBrush(Color.FromArgb(0xB4, 0xE8, 0xA3, 0x3D));
     private static readonly IPen ApproachMarkerPen = new Pen(Solid("#c78a1e"), 1.5);
-    private static readonly IPen CrossingMarkerPen = new Pen(Solid("#5fd35f"), 2);
+    private static readonly IBrush CrossingMarkerFillBrush = new SolidColorBrush(Color.FromArgb(0xB4, 0x5f, 0xd3, 0x5f));
+    private static readonly IPen CrossingMarkerPen = new Pen(Solid("#5fd35f"), 1.5);
 
-    private const double ApproachMarkerRadiusPx = 6;
-    private const double CrossingMarkerRadiusPx = 7;
+    private const double ApproachMarkerRadiusPx = 10;
+    private const double CrossingMarkerRadiusPx = 4;
     private const double MarkerHitPx = 12;
 
     /// <summary>Кэш маркеров линии: пересчёт при смене экземпляра прогноза или цели.</summary>
@@ -201,29 +205,17 @@ internal sealed partial class GameView
                 continue;
             }
 
-            // Двухуровневый маркер «а» (решение по тикету 103): внутри SOI — жирный круг с
-            // полной подписью (динамически значимое сближение, возможен вход в сферу и торможение
-            // у перицентра); в пределах дистанции интереса, но вне SOI — маленькая точка с
-            // короткой подписью: якорь планирования встречи, не место торможения.
+            // Двухуровневый маркер «а» (решение по тикету 103): внутри SOI — «домик» с полной
+            // подписью (динамически значимое сближение, возможен вход в сферу и торможение
+            // у перицентра); в пределах дистанции интереса, но вне SOI — уменьшенный «домик»
+            // с короткой подписью: якорь планирования встречи, не место торможения.
+            // Парный маркер — на позиции цели в момент сближения; вершины обоих домиков
+            // смотрят друг на друга (стрелка «корабль ⇄ цель»).
             var withinSoi = marker.DistanceM <= soiM;
-            if (withinSoi)
-            {
-                context.DrawEllipse(
-                    ApproachMarkerFillBrush,
-                    ApproachMarkerPen,
-                    point,
-                    ApproachMarkerRadiusPx,
-                    ApproachMarkerRadiusPx);
-            }
-            else
-            {
-                context.DrawEllipse(
-                    ApproachMarkerFillBrush,
-                    ApproachMarkerPen,
-                    point,
-                    3,
-                    3);
-            }
+            var scale = withinSoi ? 1.0 : 0.55;
+            var targetPoint = _camera.WorldToScreen(marker.TargetPositionM);
+            DrawHouseMarker(context, point, Math.Atan2(targetPoint.Y - point.Y, targetPoint.X - point.X), scale);
+            DrawHouseMarker(context, targetPoint, Math.Atan2(point.Y - targetPoint.Y, point.X - targetPoint.X), scale);
 
             if (!withinSoi)
             {
@@ -267,12 +259,9 @@ internal sealed partial class GameView
                 continue;
             }
 
-            // Ромб-контур «б»: четыре стороны вокруг точки пересечения орбит.
+            // Маркер «б» (решение по прототипу): залитый зелёный кружок, меньше маркера узла.
             var r = CrossingMarkerRadiusPx;
-            context.DrawLine(CrossingMarkerPen, new Point(point.X - r, point.Y), new Point(point.X, point.Y - r));
-            context.DrawLine(CrossingMarkerPen, new Point(point.X, point.Y - r), new Point(point.X + r, point.Y));
-            context.DrawLine(CrossingMarkerPen, new Point(point.X + r, point.Y), new Point(point.X, point.Y + r));
-            context.DrawLine(CrossingMarkerPen, new Point(point.X, point.Y + r), new Point(point.X - r, point.Y));
+            context.DrawEllipse(CrossingMarkerFillBrush, CrossingMarkerPen, point, r, r);
 
             // Кандидат подписи «б»: только время до прохода; решается по прототипу.
             Text(
@@ -283,6 +272,32 @@ internal sealed partial class GameView
                 CrossingMarkerPen.Brush ?? AccentBrush,
                 10);
         }
+    }
+
+    /// <summary>«Домик» маркера «а»: квадрат с треугольной вершиной-стрелкой вдоль +X
+    /// (в сторону парного маркера). Локальный размер 16×12, масштаб — для дальнего уровня.</summary>
+    private static void DrawHouseMarker(DrawingContext context, Point center, double angle, double scale)
+    {
+        ReadOnlySpan<(double X, double Y)> shape = [(10, 0), (2, -6), (-6, -6), (-6, 6), (2, 6)];
+        var cos = Math.Cos(angle) * scale;
+        var sin = Math.Sin(angle) * scale;
+
+        static Point Map(Point c, (double X, double Y) p, double cos, double sin) =>
+            new(c.X + p.X * cos - p.Y * sin, c.Y + p.X * sin + p.Y * cos);
+
+        var geometry = new StreamGeometry();
+        using (var geo = geometry.Open())
+        {
+            geo.BeginFigure(Map(center, shape[0], cos, sin), isFilled: true);
+            for (var i = 1; i < shape.Length; i++)
+            {
+                geo.LineTo(Map(center, shape[i], cos, sin));
+            }
+
+            geo.EndFigure(isClosed: true);
+        }
+
+        context.DrawGeometry(ApproachMarkerFillBrush, ApproachMarkerPen, geometry);
     }
 
     /// <summary>
