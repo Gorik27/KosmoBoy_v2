@@ -6,8 +6,8 @@ namespace KosmoBoy.Sim.Tests;
 /// Характеризационные тесты публикации прогноза корабля (тикет 109): синхронный путь
 /// (PredictShip / PredictShipBallistic / PredictShipNodePreview) и фоновый (CaptureXxxShipForecastJob
 /// + ShipForecastProducer.Produce) на одном и том же мире публикуют одинаковые линии и одинаково
-/// реагируют на поводы пересборки. Тесты с расхождениями помечены префиксом Known_ — фиксируют
-/// поведение «как есть» перед рефакторингом (тикеты 110–112), исправление в этот тикет не входит.
+/// реагируют на поводы пересборки. Бывшие Known_-расхождения (тикеты 109 и 111) закрыты в
+/// тикете 112 — тестов с префиксом не осталось.
 /// </summary>
 public sealed class ShipForecastPublicationTests
 {
@@ -369,12 +369,12 @@ public sealed class ShipForecastPublicationTests
     // ------------------------------------------------------------------
 
     [Fact]
-    public void Known_Published_sync_prediction_after_order_tail_slice_shrinks_view_but_keeps_segments()
+    public void Published_sync_prediction_after_order_tail_slice_keeps_view_and_segments_consistent()
     {
         // Принятый приказ срезает хвост синхронного кэша. Ранее опубликованный прогноз —
-        // вид кэша: перечисление узлов и сегментов не бросает исключений, но Segments
-        // посчитаны при публикации и остаются шире сузившегося вида узлов — рассогласование
-        // фиксируется как есть (исправление — тикеты 110–112).
+        // вид кэша (тикет 112): перечисление сегментов не бросает исключений, а сумма
+        // сегментов совпадает с сузившимся видом узлов — сегменты не ссылаются за пределы
+        // Nodes.Count.
         var simulation = CircularEarthOrbit();
         const double HorizonSec = 600 * HourSec; // больше одного сегмента (256 узлов)
 
@@ -393,19 +393,15 @@ public sealed class ShipForecastPublicationTests
         {
             for (var index = segment.StartIndex; index < segment.StartIndex + segment.NodeCount; index++)
             {
-                // Перечисление сегментных индексов не должно бросать даже за концом срезанного вида.
-                if (index < published.Nodes.Count)
-                {
-                    _ = published.Nodes[index].GameTimeSec;
-                }
+                // Сегменты не ссылаются за концом срезанного вида узлов.
+                _ = published.Nodes[index].GameTimeSec;
             }
 
             segmentsTotalAfter += segment.NodeCount;
         }
 
         Assert.True(countAfter < segmentsTotalBefore, "Вид узлов не сузился после среза хвоста.");
-        Assert.Equal(segmentsTotalBefore, segmentsTotalAfter);
-        Assert.True(segmentsTotalAfter > countAfter, "Сегменты пересчитались вслед за видом — расхождение исчезло.");
+        Assert.Equal(countAfter, segmentsTotalAfter);
     }
 
     // ------------------------------------------------------------------
@@ -502,13 +498,11 @@ public sealed class ShipForecastPublicationTests
     }
 
     [Fact]
-    public void Known_Background_partial_line_after_generation_change_carries_the_current_generation()
+    public void Background_partial_line_after_generation_change_carries_the_previous_generation()
     {
-        // Смена поколения заставляет продюсер пересобрать кэш, и StartCache записывает в него
-        // текущее поколение как CompleteGeneration: даже неполная (истёкший бюджет) публикация
-        // отвечает текущему поколению — «прогноз устарел» на фоновом пути не показывается,
-        // хотя синхронный путь на том же мире помечает линию устаревшей. Исправление —
-        // тикеты 110–112; тест фиксирует расхождение как есть.
+        // Пarity с синхронным путём (тикет 112): после смены поколения фоновый продюсер
+        // пересобирает кэш с якоря; пока пересборка не покрыла горизонт, публикация
+        // отвечает прежнему поколению — «прогноз устарел» показывается и на фоновом пути.
         var simulation = CircularEarthOrbit();
         const double HorizonSec = 2 * HourSec;
         var producer = new ShipForecastProducer();
@@ -524,7 +518,7 @@ public sealed class ShipForecastPublicationTests
         Assert.True(
             partial.ComputedUntilGameTimeSec < partial.HorizonEndGameTimeSec - 1,
             "Истёкший бюджет всё покрыл горизонт — частичная линия не получена.");
-        Assert.Equal(PlayerGeneration(simulation), partial.Generation);
+        Assert.Equal(generationBefore, partial.Generation);
 
         // Достройка без бюджета: полное покрытие, линия достигает горизонта.
         var complete = producer.Produce(CaptureJob(simulation, "earth", HorizonSec));

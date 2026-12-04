@@ -146,6 +146,11 @@ internal sealed class ShipForecastCache
         string? frameBodyId)
     {
         var cache = builder.StartCache(anchorState, anchorGameTimeSec, side, approachBodyId, generation, frameBodyId);
+        // Пересборка с якоря (тикет 112): до первого полного продления кэш не отвечает
+        // текущей траектории целиком, поэтому неполная публикация обязана отвечать прежнему
+        // поколению («прогноз устарел»), а не текущему. Любое поколение меньше текущего
+        // помечает линию устаревшей.
+        cache._completeGeneration = generation - 1;
         cache._rebuildKey = rebuildKey;
         cache._builtFrom = SnapshotOf(anchorState, side, approachBodyId, generation, rebuildKey);
         return cache;
@@ -368,10 +373,11 @@ internal sealed class ShipForecastCache
 
     /// <summary>
     /// Сборка ShipPrediction из среза кэша: узлы публикуются видом без копирования
-    /// (<see cref="ShipForecastNodeView"/>, тикет 42) — снимок живёт один кадр, кэш мутирует
-    /// только в момент следующего вызова прогноза; сегменты с габаритами — для отсечения
-    /// невидимых блоков в кадре (тикет 56). Поколение публикации: полное покрытие отвечает
-    /// текущему поколению, недостроенный хвост — поколению полноты кэша («прогноз устарел»).
+    /// (<see cref="ShipForecastNodeView"/>, тикет 42) — снимок живёт один кадр, а сегменты
+    /// с габаритами (тикет 56) следуют за видом ленивым пересчётом (тикет 112): принятый
+    /// приказ срезает хвост кэша под выданным снимком, и чтение снимка обязано остаться
+    /// согласованным. Поколение публикации: полное покрытие отвечает текущему поколению,
+    /// недостроенный хвост — поколению полноты кэша («прогноз устарел»).
     /// </summary>
     internal ShipPrediction AssemblePrediction(
         double anchorGameTimeSec,
@@ -385,6 +391,7 @@ internal sealed class ShipForecastCache
         int nodeCount,
         int eventCount)
     {
+        var nodeView = new ShipForecastNodeView(Nodes, nodeCount);
         return new ShipPrediction
         {
             AnchorGameTimeSec = anchorGameTimeSec,
@@ -393,8 +400,11 @@ internal sealed class ShipForecastCache
             ComputedUntilGameTimeSec = Math.Min(_coveredUntilGameTimeSec, horizonEndGameTimeSec),
             Stop = complete ? PredictionStop.ReachedHorizon : _lastStop,
             StepCount = extended ? _lastStepCount : 0,
-            Nodes = new ShipForecastNodeView(Nodes, nodeCount),
-            Segments = PredictionSegment.Build(Nodes, nodeCount),
+            Nodes = nodeView,
+            // Сегменты — видом поверх вида узлов (тикет 112): срез хвоста приказом
+            // укорачивает список узлов под уже выданным снимком, и сегменты пересчитываются
+            // лениво вслед за видом, не ссылаясь за пределы Nodes.Count.
+            Segments = new ShipForecastSegmentView(nodeView),
             Events = Events.Take(eventCount).ToArray(),
             ApproachBodyId = approachBodyId,
             FrameBodyId = _frameBody.Id,

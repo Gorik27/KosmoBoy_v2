@@ -126,6 +126,37 @@ public sealed class PredictionTests
     }
 
     [Fact]
+    public void StateAt_throws_on_nodes_not_sorted_by_time()
+    {
+        // Тикет 112: узлы, неотсортированные по времени, — нарушение контракта прогноза;
+        // вместо молчаливого возврата состояния правого узла — исключение с сообщением
+        // на английском.
+        var anchorSec = 0;
+        var state = new ProbeState(new Vec2(1, 2), new Vec2(3, 4));
+        var prediction = new Prediction
+        {
+            AnchorGameTimeSec = anchorSec,
+            AnchorStateHash = "hash",
+            HorizonEndGameTimeSec = 100,
+            ComputedUntilGameTimeSec = 100,
+            Stop = PredictionStop.ReachedHorizon,
+            StepCount = 1,
+            Nodes = new List<PredictionNode>
+            {
+                new(0, state),
+                new(10, state),
+                new(5, state),
+            },
+            Events = [],
+        };
+
+        // Запрос внутрь интервала между узлами с временами 10 и 5 — пара, на которой
+        // бинарный поиск строит интерполяцию.
+        var exception = Assert.Throws<InvalidOperationException>(() => prediction.StateAt(12));
+        Assert.Contains("not sorted by time", exception.Message);
+    }
+
+    [Fact]
     public void Prediction_is_cached_until_the_world_state_changes() // приёмка 4
     {
         var simulation = Simulation.Create(PerihelionWorld, SandboxScenario.Seed);

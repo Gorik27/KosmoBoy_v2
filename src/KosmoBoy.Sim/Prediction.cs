@@ -113,7 +113,12 @@ public sealed record Prediction
         var spanSec = right.GameTimeSec - left.GameTimeSec;
         if (!(spanSec > 0))
         {
-            return right.State;
+            // Узлы, неотсортированные по времени, — нарушение контракта прогноза
+            // (тикет 112): интерполяция на такой паре узлов недопустима, молчаливый
+            // возврат состояния правого узла маскирует ошибку расчёта.
+            throw new InvalidOperationException(
+                $"Prediction nodes are not sorted by time: node {low} at {left.GameTimeSec} sec, " +
+                $"node {high} at {right.GameTimeSec} sec.");
         }
 
         return Interpolate(left.State, right.State, (gameTimeSec - left.GameTimeSec) / spanSec, spanSec);
