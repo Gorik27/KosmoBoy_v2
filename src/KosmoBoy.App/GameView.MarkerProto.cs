@@ -132,10 +132,13 @@ internal sealed partial class GameView
             MarkerLineKind.Preview => _nodeDisplayHorizonSec,
             _ => _forecastDisplayHorizonSec,
         };
-        var lastIndex = ForecastHorizon.LastDrawableNodeIndex(
-            prediction.Nodes,
-            prediction.AnchorGameTimeSec,
-            horizonSec);
+        // Маркеры ищутся по всему расчётному прогнозу, а не по отображаемому горизонту
+        // (решение тикета 103, дефект с живого кадра: на корабельном уровне горизонт короче
+        // гелиоцентрического — планетная рамка, «один виток» — и сближение, которое
+        // «События» уже предсказали, оставалось за срезом линии; на гелио-виде маркер был).
+        // Отображаемый горизонт остаётся правилом линии: маркер может висеть на продолжении
+        // траектории за видимой линией — это информативнее пропуска события.
+        var lastIndex = prediction.Nodes.Count - 1;
         BodyState? TargetStateAt(double timeSec) => _simulation.BodyStateAtTime(target.Id, timeSec);
         // Порог показа «а» — дистанция интереса (доля орбиты цели), не SOI: SOI остаётся
         // границей стиля маркера (жирный/точка), см. решение в тикете 103.
@@ -214,7 +217,6 @@ internal sealed partial class GameView
 
     private void DrawMarkerSet(DrawingContext context, MarkerSet set, double soiM)
     {
-        var frameBody = FindFrameBody(set.Prediction.FrameBodyId);
         var nodes = set.Prediction.Nodes;
         var nowSec = _snapshot?.GameTimeSec ?? 0;
         var pairIndex = 0;
@@ -226,7 +228,7 @@ internal sealed partial class GameView
                 continue;
             }
 
-            var point = _camera.WorldToScreen(ForecastNodeWorld(nodes[marker.NodeIndex], frameBody));
+            var point = MarkerNodeScreenPoint(set, nodes[marker.NodeIndex]);
             if (!IsInside(point, 40))
             {
                 continue;
@@ -244,17 +246,26 @@ internal sealed partial class GameView
             var scale = withinSoi ? 1.0 : 0.55;
             var palette = ApproachPalette[Math.Min(pairIndex, ApproachPalette.Length - 1)];
             pairIndex++;
-            var targetPoint = _camera.WorldToScreen(marker.TargetPositionM);
-            var tangent = LineTangentScreenAngle(nodes, marker.NodeIndex, frameBody);
+            var node = nodes[marker.NodeIndex];
+            var targetWorld = MarkerTargetWorld(set, node, marker.TimeSec, marker.TargetPositionM);
+            if (targetWorld is not { } targetWorldM)
+            {
+                continue;
+            }
+
+            var targetPoint = _camera.WorldToScreen(targetWorldM);
+            var tangent = LineTangentScreenAngle(set, marker.NodeIndex);
             // Вершина домика — вдоль +X локальных координат; ставим её поперёк линии,
             // в ту из двух сторон нормали, где лежит парный маркер.
             var toTargetAngle = Math.Atan2(targetPoint.Y - point.Y, targetPoint.X - point.X);
             var shipAngle = PerpendicularAngle(tangent, toTargetAngle);
             DrawHouseMarker(context, point, shipAngle, scale, palette.Fill, palette.Pen);
             if (_simulation?.BodyStateAtTime(set.TargetBodyId, marker.TimeSec) is { } targetState
-                && targetState.VelocityMS.LengthSquared > 0)
+                && targetState.VelocityMS.LengthSquared > 0
+                && MarkerTargetWorld(set, node, marker.TimeSec, marker.TargetPositionM + targetState.VelocityMS)
+                    is { } targetAheadWorld)
             {
-                var targetAhead = _camera.WorldToScreen(marker.TargetPositionM + targetState.VelocityMS);
+                var targetAhead = _camera.WorldToScreen(targetAheadWorld);
                 var targetTangent = Math.Atan2(targetAhead.Y - targetPoint.Y, targetAhead.X - targetPoint.X);
                 var targetAngle = PerpendicularAngle(targetTangent, toTargetAngle + Math.PI);
                 DrawHouseMarker(context, targetPoint, targetAngle, scale, palette.Fill, palette.Pen);
@@ -296,7 +307,7 @@ internal sealed partial class GameView
                 continue;
             }
 
-            var point = _camera.WorldToScreen(ForecastNodeWorld(nodes[marker.NodeIndex], frameBody));
+            var point = MarkerNodeScreenPoint(set, nodes[marker.NodeIndex]);
             if (!IsInside(point, 40))
             {
                 continue;
@@ -353,14 +364,46 @@ internal sealed partial class GameView
         context.DrawGeometry(fill, pen, geometry);
     }
 
-    /// <summary>Экранный угол касательной линии прогноза в узле: по соседним узлам;
-    /// на краях — по доступной стороне.</summary>
-    private double LineTangentScreenAngle(IReadOnlyList<ShipPredictionNode> nodes, int index, BodySnapshot? frameBody)
+    /// <summary>Позиция узла прогноза в конвенции уровня вида, в рамке самого узла:
+    /// у линии прогноза рамка меняется по сегментам (Земля → Солнце), маркер обязан
+    /// следовать рамке своего узла, а не рамке уровня прогноза.</summary>
+    private Vec2 MarkerNodeWorld(MarkerSet set, ShipPredictionNode node)
     {
+        var frame = FindFrameBody(node.FrameBodyId ?? set.Prediction.FrameBodyId);
+        return ForecastNodeWorld(node, frame);
+    }
+
+    private Point MarkerNodeScreenPoint(MarkerSet set, ShipPredictionNode node) =>
+        _camera.WorldToScreen(MarkerNodeWorld(set, node));
+
+    /// <summary>Позиция цели в конвенции уровня вида (для парного маркера пары «а»):
+    /// гелиоцентрический уровень — абсолютная позиция; корабельный/планетный — тело рамки
+    /// «сейчас» плюс смещение цели от тела рамки на момент маркера. null — не удалось.</summary>
+    private Vec2? MarkerTargetWorld(MarkerSet set, ShipPredictionNode node, double timeSec, Vec2 targetAbs)
+    {
+        if (ForecastFollowsEphemeris)
+        {
+            return targetAbs;
+        }
+
+        var frame = FindFrameBody(node.FrameBodyId ?? set.Prediction.FrameBodyId);
+        if (frame is null || _simulation?.BodyStateAtTime(frame.Id, timeSec) is not { } frameAt)
+        {
+            return null;
+        }
+
+        return frame.PositionM + (targetAbs - frameAt.PositionM);
+    }
+
+    /// <summary>Экранный угол касательной линии прогноза в узле: по соседним узлам, каждый —
+    /// в своей рамке; на краях — по доступной стороне.</summary>
+    private double LineTangentScreenAngle(MarkerSet set, int index)
+    {
+        var nodes = set.Prediction.Nodes;
         var from = Math.Max(0, index - 1);
         var to = Math.Min(nodes.Count - 1, index + 1);
-        var a = _camera.WorldToScreen(ForecastNodeWorld(nodes[from], frameBody));
-        var b = _camera.WorldToScreen(ForecastNodeWorld(nodes[to], frameBody));
+        var a = _camera.WorldToScreen(MarkerNodeWorld(set, nodes[from]));
+        var b = _camera.WorldToScreen(MarkerNodeWorld(set, nodes[to]));
         return Math.Atan2(b.Y - a.Y, b.X - a.X);
     }
 
@@ -414,7 +457,6 @@ internal sealed partial class GameView
                 continue;
             }
 
-            var frameBody = FindFrameBody(set.Prediction.FrameBodyId);
             var nodes = set.Prediction.Nodes;
             foreach (var marker in set.Approach)
             {
@@ -423,7 +465,7 @@ internal sealed partial class GameView
                     continue;
                 }
 
-                var markerPoint = _camera.WorldToScreen(ForecastNodeWorld(nodes[marker.NodeIndex], frameBody));
+                var markerPoint = MarkerNodeScreenPoint(set, nodes[marker.NodeIndex]);
                 var distance = Math.Sqrt(Math.Pow(point.X - markerPoint.X, 2) + Math.Pow(point.Y - markerPoint.Y, 2));
                 if (distance <= bestDistance)
                 {
@@ -439,7 +481,7 @@ internal sealed partial class GameView
                     continue;
                 }
 
-                var markerPoint = _camera.WorldToScreen(ForecastNodeWorld(nodes[marker.NodeIndex], frameBody));
+                var markerPoint = MarkerNodeScreenPoint(set, nodes[marker.NodeIndex]);
                 var distance = Math.Sqrt(Math.Pow(point.X - markerPoint.X, 2) + Math.Pow(point.Y - markerPoint.Y, 2));
                 if (distance <= bestDistance)
                 {
