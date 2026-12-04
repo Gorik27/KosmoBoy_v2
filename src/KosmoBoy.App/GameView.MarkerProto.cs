@@ -202,6 +202,22 @@ internal sealed partial class GameView
             ? null
             : ComputeMarkerSet(_nodePreviewPrediction, target, soiM, MarkerLineKind.Preview);
 
+        // Иерархия маркеров при планировании (решение заказчика от 12-01-2100): пунктир
+        // предпросмотра > плановая серая > баллистическая. Пока старшая линия показывает
+        // события, младшие не рисуются: на совпадающих участках траектории (до манёвра
+        // линии идентичны) маркеры наслаивались бы друг на друга.
+        if (previewSet is { } previewActive && (previewActive.Approach.Length > 0 || previewActive.Crossing.Length > 0))
+        {
+            plannedSet = null;
+            ballisticSet = null;
+        }
+        else if (_simulation.HasPlannedOrders(_playerSide)
+                 && plannedSet is { } plannedActive
+                 && (plannedActive.Approach.Length > 0 || plannedActive.Crossing.Length > 0))
+        {
+            ballisticSet = null;
+        }
+
         if (ballisticSet is not null)
         {
             DrawMarkerSet(context, ballisticSet, soiM);
