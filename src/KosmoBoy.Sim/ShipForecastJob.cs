@@ -91,224 +91,107 @@ public sealed class ShipForecastJob
 /// <summary>
 /// Фоновый расчёт прогноза корабля на собственном кэше (тикет 52). Кэши <see cref="Simulation"/>
 /// трогать нельзя: принятые приказы срезают их хвосты на потоке интерфейса, поэтому у фонового
-/// потока — свой. Смена поколения траектории (приказ) или тела сближения пересобирает кэш
-/// с нуля: полный прогон стоит доли секунды разово, зато кадр больше не платит 8 мс бюджета
-/// за достройку хвоста. Результат публикуется неизменяемой копией узлов — читатели (карта,
-/// панели) видят либо старый, либо новый цельный прогноз, но не кэш в середине расчёта.
-/// Один экземпляр — один поток: производитель не синхронизирован сам с собой.
+/// потока — свой. Решение «пересобрать с якоря или скользить» — общее с синхронным путём, его
+/// делает сам кэш (тикет 111): смена поколения траектории (приказ), тела сближения, режима тяги
+/// или дрейф баллистической дуги пересобирают кэш с нуля — полный прогон стоит доли секунды
+/// разово, зато кадр больше не платит 8 мс бюджета за достройку хвоста. Результат публикуется
+/// неизменяемой копией узлов — читатели (карта, панели) видят либо старый, либо новый цельный
+/// прогноз, но не кэш в середине расчёта. Один экземпляр — один поток: производитель не
+/// синхронизирован сам с собой.
 /// </summary>
 public sealed class ShipForecastProducer
 {
     private ShipForecastCache? _cache;
-    private SideId? _side;
-    private string? _approachBodyId;
-    private int _generation = -1;
 
-    // Активна ли тяга в состоянии якоря на момент постройки кэша (см. Produce): смена режима
-    // тяги меняет будущую траекторию без смены поколения — кэш подлежит пересборке.
-    private bool? _thrustAtBuild;
-
-    // Скорость и запас топлива корабля в состоянии якоря на момент постройки кэша (см. Produce):
-    // баллистическая дуга — чистый coast из скорости якоря, и каждый накопленный прожигом Δv
-    // уводит факт от этой дуги. Триггер по ним действует только для баллистического задания:
-    // его состояние стрипнуто (Maneuver и Manual равны null), и скольжение дуги к новому якорю
-    // держало бы скорость начала прожига. Расчётное задание скользит правомерно — его кэш
-    // интегрирует маневр целиком. Топливо — признак «с последней постройки менялась масса»:
-    // масса меняется только тягой (и заправкой), поэтому в чистой гравитации триггер молчит и
-    // кэш не перестраивается каждый кадр на любом ускорении времени.
-    private Vec2? _velocityAtBuild;
-    private double _fillAtBuildKg = double.NaN;
-
-    // Ключ пересборки последнего построенного кэша (тикет 81): смена ключа между заданиями
-    // (правка узла манёвра) означает, что скользить по кэшу нельзя — траектория другая.
-    private string? _rebuildKeyAtBuild;
-
-    // Допуск накопленного Δv (м/с) с последней постройки кэша (тикет 62): после прожига топлива
-    // и ухода скорости якоря от построенной дуги сверх допуска кэш пересобирается с якоря —
-    // иначе линия отставала бы от разгона.
-    private const double RebuildDeltaVMs = 0.5;
-
-    // Состояние последней публикации (тикет 56): чтобы повторный кадр с тем же срезом
-    // вернул прежний экземпляр прогноза, не перекладывая массив узлов заново.
+    // Состояние последней публикации (тикет 56): повторный кадр с тем же срезом вернёт
+    // прежний экземпляр прогноза — сравнение и возврат делает кэш (PublishCopy).
     private ShipPrediction? _published;
-    private int _publishedNodeCount = -1;
-    private int _publishedEventCount = -1;
-    private double _publishedAnchorGameTimeSec = double.NaN;
-    private double _publishedComputedUntilGameTimeSec = double.NaN;
-    private string? _publishedFrameBodyId;
 
     // Датчик диагностического логирования (тикет 72): пересобрал ли последний Produce кэш
     // с нуля (шторм пересборок — кандидат в зависания). На расчёт не влияет.
     public bool LastProduceRebuiltCache { get; private set; }
 
     /// <summary>
-    /// Посчитать прогноз по заданию: скользит кэш к якорю задания, доращивает хвост до горизонта
-    /// в бюджете секунд реального времени задания (тикет 56: линия публикуется частями, первый
-    /// кадр не ждёт полного прогона) и возвращает снимок среза. Повторное задание с тем же
-    /// поколением стоит только скольжение и достройку новой дуги; задание с тем же срезом
-    /// (например, на паузе) возвращает прежний экземпляр без новых массивов.
+    /// Посчитать прогноз по заданию: решить вместе с кэшем «пересобрать с якоря или скользить»
+    /// (один метод кэша для обоих путей, тикет 111), доращивать хвост до горизонта в бюджете
+    /// секунд реального времени задания (тикет 56: линия публикуется частями, первый кадр не
+    /// ждёт полного прогона) и вернуть снимок среза. Повторное задание с тем же поколением стоит
+    /// только скольжение и достройку новой дуги; задание с тем же срезом (например, на паузе)
+    /// возвращает прежний экземпляр без новых массивов.
     /// </summary>
     public ShipPrediction Produce(ShipForecastJob job)
     {
         ArgumentNullException.ThrowIfNull(job);
 
-        // Смена режима тяги без смены поколения (тикет 61) и накопленный прожигом Δv у
-        // баллистического задания (тикет 62). Баллистический якорь стрипнут (Maneuver и Manual
-        // равны null): его дуга — coast из скорости якоря, и пока прожиг накапливает Δv сверх
-        // допуска, кэш обязан пересобираться с якоря, иначе скользящая дуга навсегда держала бы
-        // скорость начала прожига. Расчётное задание скользит правомерно — его кэш интегрирует
-        // маневр целиком, и пересобирать его на каждый шаг разгона не нужно. Условие «масса
-        // изменилась» (тягой или заправкой) отсекает чистую гравитацию: без него дрейф скорости
-        // в орбитальном полёте перестраивал бы кэш каждый кадр.
-        var thrustAtAnchor = IsThrustActive(job.ShipState);
-        var fillKg = TotalFillKg(job.ShipState);
-        var isBallisticAnchor = job.ShipState.Maneuver is null && job.ShipState.Manual is null;
-        var driftMS = _velocityAtBuild is { } builtVelocity
-            ? (job.ShipState.Motion.VelocityMS - builtVelocity).Length
-            : 0;
-        var rebuildNeeded = _cache is null
-            || _side != job.Side
-            || !string.Equals(_approachBodyId, job.ApproachBodyId, StringComparison.Ordinal)
-            || _generation != job.Generation
-            || _thrustAtBuild != thrustAtAnchor
-            || !string.Equals(_rebuildKeyAtBuild, job.RebuildKey, StringComparison.Ordinal)
-            || (isBallisticAnchor && fillKg != _fillAtBuildKg && driftMS > RebuildDeltaVMs);
+        // Решение «пересобрать с якоря или скользить» — общее с синхронным путём (тикет 111):
+        // снимок входов хранит сам кэш (сторона, тело сближения, поколение, режим тяги,
+        // скорость и запас топлива на якоре, ключ пересборки), включая триггер дрейфа
+        // баллистической дуги тикета 62.
+        var producerCache = _cache;
+        var rebuildNeeded = producerCache is null
+            || producerCache.NeedsRebuildFromAnchor(
+                job.ShipState, job.Side, job.ApproachBodyId, job.Generation, job.RebuildKey);
         if (rebuildNeeded)
         {
             // Приказ меняет будущую траекторию — прошлый кэш больше не ответ, пересборка с якоря.
-            _cache = job.Builder.StartCache(
+            producerCache = ShipForecastCache.StartNew(
+                job.Builder,
                 job.ShipState,
                 job.AnchorGameTimeSec,
                 job.Side,
                 job.ApproachBodyId,
                 job.Generation,
+                job.RebuildKey,
                 job.FrameBody?.Id);
-            _side = job.Side;
-            _approachBodyId = job.ApproachBodyId;
-            _generation = job.Generation;
-            _thrustAtBuild = thrustAtAnchor;
-            _velocityAtBuild = job.ShipState.Motion.VelocityMS;
-            _fillAtBuildKg = fillKg;
-            _rebuildKeyAtBuild = job.RebuildKey;
+            _cache = producerCache;
             LastProduceRebuiltCache = true;
-        }
-        else if (_cache is { } cache)
-        {
-            LastProduceRebuiltCache = false;
-            job.Builder.Slide(cache, job.ShipState, job.AnchorGameTimeSec);
         }
         else
         {
             LastProduceRebuiltCache = false;
+            producerCache!.SlideToAnchor(job.Builder, job.ShipState, job.AnchorGameTimeSec);
         }
 
         // Тело рамки (тикет 93): явное тело задания выравнивает относительные положения узлов
         // по эфемеридам — RebaseFrameBody, без переинтегрирования; null — якорное правило
         // (доминирующее тело в точке корабля, без правила энергии).
-        var producerCache = _cache!;
         // null — якорное правило вслед за скольжением якоря, как в PredictShipCore.
-        var frameBody = job.FrameBody ?? job.Builder.ChooseFrameBody(job.ShipState, job.AnchorGameTimeSec);
-        job.Builder.RebaseFrameBody(producerCache, frameBody);
+        producerCache.RebaseFrameTo(
+            job.Builder,
+            job.FrameBody,
+            job.ShipState,
+            job.AnchorGameTimeSec);
 
-        producerCache.LastHorizonEndGameTimeSec = job.HorizonEndGameTimeSec;
-        var extended = false;
-        if (producerCache.CoveredUntilGameTimeSec < job.HorizonEndGameTimeSec - Simulation.TimeEpsilonValue)
-        {
-            job.Builder.Extend(
-                producerCache,
-                job.Model,
-                job.HorizonEndGameTimeSec,
-                job.ApproachBody,
-                stepBudget: null,
-                wallClockBudgetSec: job.WallClockBudgetSec,
-                wallClockSec: job.WallClockSec);
-            extended = true;
-        }
-
-        // Полное покрытие отвечает текущему поколению: хвост после изменения достроен и линия
-        // снова свежая. Неполное — отвечает поколению последнего полного покрытия.
-        var complete = producerCache.CoveredUntilGameTimeSec >= job.HorizonEndGameTimeSec - Simulation.TimeEpsilonValue;
-        if (complete)
-        {
-            producerCache.CompleteGeneration = job.Generation;
-        }
+        var (extended, complete) = producerCache.ExtendToHorizon(
+            job.Builder,
+            job.Model,
+            job.HorizonEndGameTimeSec,
+            job.ApproachBody,
+            stepBudget: null,
+            job.WallClockBudgetSec,
+            job.WallClockSec,
+            job.Generation);
 
         // Срез кэша по горизонту: укорачивание горизонта (зум) не переинтегрирует линию,
         // наружные узлы остаются в кэше для возврата к дальнему обзору.
-        var nodeCount = producerCache.Nodes.Count;
-        while (nodeCount > 1 && producerCache.Nodes[nodeCount - 1].GameTimeSec > job.HorizonEndGameTimeSec + Simulation.TimeEpsilonValue)
-        {
-            nodeCount--;
-        }
+        var (nodeCount, eventCount) = producerCache.TrimToHorizon(job.HorizonEndGameTimeSec);
 
-        var eventCount = producerCache.Events.Count;
-        while (eventCount > 0 && producerCache.Events[eventCount - 1].GameTimeSec > job.HorizonEndGameTimeSec + Simulation.TimeEpsilonValue)
-        {
-            eventCount--;
-        }
-
-        // Публикация без копирования (тикет 56): продления не было и срез совпал с прошлым
-        // (пауза, полный кэш, тот же якорь и тело рамки) — значения прогноза идентичны прошлым,
-        // возвращаем прежний экземпляр, не собирая заново массив десятков тысяч узлов.
-        var computedUntilGameTimeSec = Math.Min(producerCache.CoveredUntilGameTimeSec, job.HorizonEndGameTimeSec);
-        if (!extended
-            && _published is { } published
-            && nodeCount == _publishedNodeCount
-            && eventCount == _publishedEventCount
-            && _publishedAnchorGameTimeSec.Equals(job.AnchorGameTimeSec)
-            && _publishedComputedUntilGameTimeSec.Equals(computedUntilGameTimeSec)
-            && string.Equals(_publishedFrameBodyId, producerCache.FrameBody.Id, StringComparison.Ordinal))
-        {
-            return published;
-        }
-
-        // Копия вместо среза без копирования (ср. PredictShip): результат пересекает границу
-        // потоков и обязан быть неизменяемым, а кэш продолжит мутировать уже следующим расчётом.
-        var nodes = new ShipPredictionNode[nodeCount];
-        for (var index = 0; index < nodeCount; index++)
-        {
-            nodes[index] = producerCache.Nodes[index];
-        }
-
-        var prediction = new ShipPrediction
-        {
-            AnchorGameTimeSec = job.AnchorGameTimeSec,
-            AnchorStateHash = job.AnchorStateHash,
-            HorizonEndGameTimeSec = job.HorizonEndGameTimeSec,
-            ComputedUntilGameTimeSec = computedUntilGameTimeSec,
-            Stop = complete ? PredictionStop.ReachedHorizon : producerCache.LastStop,
-            StepCount = extended ? producerCache.LastStepCount : 0,
-            Nodes = nodes,
-            // Сегменты с габаритами считаются один раз здесь, а не в кадре (тикет 56):
-            // кадр отсекает невидимые блоки за O(1).
-            Segments = PredictionSegment.Build(nodes, nodeCount),
-            Events = producerCache.Events.Take(eventCount).ToArray(),
-            ApproachBodyId = job.ApproachBodyId,
-            FrameBodyId = producerCache.FrameBody.Id,
-            Side = job.Side,
-            Generation = complete ? job.Generation : producerCache.CompleteGeneration,
-        };
+        // Публикация копией узлов (тикет 56) с возвратом прежнего экземпляра для повторного
+        // кадра с тем же срезом — метод кэша; продюсер хранит только ссылку на последнюю
+        // публикацию, чтобы кэш мог её вернуть.
+        var prediction = producerCache.PublishCopy(
+            _published,
+            job.AnchorGameTimeSec,
+            job.AnchorStateHash,
+            job.HorizonEndGameTimeSec,
+            job.Side,
+            job.ApproachBodyId,
+            job.Generation,
+            complete,
+            extended,
+            nodeCount,
+            eventCount);
         _published = prediction;
-        _publishedNodeCount = nodeCount;
-        _publishedEventCount = eventCount;
-        _publishedAnchorGameTimeSec = job.AnchorGameTimeSec;
-        _publishedComputedUntilGameTimeSec = computedUntilGameTimeSec;
-        _publishedFrameBodyId = producerCache.FrameBody.Id;
         return prediction;
     }
-
-    /// <summary>
-    /// Тяга активна в состоянии якоря: идущий прожиг или включённый ручной двигатель с дросселем.
-    /// Смена значения между кадрами означает, что прежняя дуга будущего построена в другом
-    /// динамическом режиме и обязана быть переинтегрирована (см. Produce). Для баллистической
-    /// линии, чьё состояние якоря стрипнуто, всегда false — её дуга coast в любом режиме тяги,
-    /// свежесть держит триггер Δv тикета 62.
-    /// </summary>
-    private static bool IsThrustActive(ShipState state) =>
-        state.Maneuver is { Phase: ManeuverPhase.Burning }
-        || (state.Manual is { } manual && manual.EngineOn && manual.Throttle > 0);
-
-    /// <summary>Суммарная заправка баков состояния — признак прожига для триггера тикета 62.</summary>
-    private static double TotalFillKg(ShipState state) =>
-        state.Tanks.Sum(tank => tank.FillKg);
 }

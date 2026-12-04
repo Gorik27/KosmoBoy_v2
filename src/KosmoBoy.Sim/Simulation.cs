@@ -1060,18 +1060,26 @@ public sealed class Simulation
         var forecastApproachBody = line.ForecastApproach(ResolveBody(line.ApproachBodyId));
         var cacheKey = (line.Side, forecastApproachBody?.Id, line.Ballistic, line.PreviewManeuver is not null);
         if (!_shipForecastCaches.TryGetValue(cacheKey, out var cache)
-            || !string.Equals(cache.RebuildKey, line.RebuildKey, StringComparison.Ordinal))
+            || cache.NeedsRebuildFromAnchor(
+                shipState,
+                line.Side,
+                forecastApproachBody?.Id,
+                _trajectoryGenerations[sideIndex],
+                line.RebuildKey))
         {
-            // Тело рамки (тикет 93): явное тело записывается в кэш при постройке; null —
-            // якорное правило (доминирующее тело на момент якоря, без правила энергии).
-            cache = _shipForecastBuilder.StartCache(
+            // Решение «пересобрать с якоря или скользить» (тикет 111) — общее с фоновым
+            // продюсером: снимок входов хранит сам кэш. Тело рамки (тикет 93): явное тело
+            // записывается в кэш при постройке; null — якорное правило (доминирующее тело
+            // на момент якоря, без правила энергии).
+            cache = ShipForecastCache.StartNew(
+                _shipForecastBuilder,
                 shipState,
                 _gameTimeSec,
                 line.Side,
                 forecastApproachBody?.Id,
                 _trajectoryGenerations[sideIndex],
+                line.RebuildKey,
                 frameBodyId);
-            cache.RebuildKey = line.RebuildKey;
             _shipForecastCaches[cacheKey] = cache;
         }
 

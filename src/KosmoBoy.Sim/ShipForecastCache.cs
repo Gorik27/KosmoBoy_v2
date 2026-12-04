@@ -9,17 +9,27 @@ namespace KosmoBoy.Sim;
 /// Узлы хранятся с относительными положениями, выровненными на текущее тело рамки: при смене
 /// тела рамки <c>ShipForecastBuilder.RebaseFrameBody</c> пересчитывает их по эфемеридам, не
 /// переинтегрируя траекторию.
+///
+/// Контракт «один кэш — один поток» (тикет 111): кэш <c>Simulation</c> мутирует только поток
+/// интерфейса (принятые приказы срезают хвосты, прогнозы скользят и продлеваются в кадре), кэш
+/// фонового продюсера — только его фоновый поток. Синхронизации внутри кэша нет; результат на
+/// другой поток отдаётся только копией (фоновый путь) или видом без копирования в пределах
+/// одного кадра (синхронный).
+///
+/// Все поля закрыты (тикет 111): мутации — только методами кэша и переданными ему вызовом
+/// примитивами строителя.
 /// </summary>
 internal sealed class ShipForecastCache
 {
     /// <summary>Сторона, чей корабль прогнозируется; часть ключа кэша.</summary>
-    public required SideId Side { get; init; }
+    public SideId Side { get; }
 
     /// <summary>Тело сближения, для которого искались события; null — события не ищутся; часть ключа кэша.</summary>
-    public required string? ApproachBodyId { get; init; }
+    public string? ApproachBodyId { get; }
 
     /// <summary>Тело рамки, в системе отсчёта которого построены все узлы кэша (тикет 93).</summary>
-    public required EventBody FrameBody { get; set; }
+    private EventBody _frameBody;
+    public EventBody FrameBody => _frameBody;
 
     /// <summary>Узлы по возрастанию времени; первый — состояние на якоре, последний — край покрытия.</summary>
     public List<ShipPredictionNode> Nodes { get; } = [];
@@ -28,28 +38,34 @@ internal sealed class ShipForecastCache
     public List<PredictedEvent> Events { get; } = [];
 
     /// <summary>Покрытие: до какого игрового момента кэш действительно посчитан (край последнего узла).</summary>
-    public double CoveredUntilGameTimeSec { get; set; }
+    private double _coveredUntilGameTimeSec;
+    public double CoveredUntilGameTimeSec => _coveredUntilGameTimeSec;
 
     /// <summary>Конец горизонта последнего запрошенного расчёта; нужен, чтобы понять, что покрытие уже достигало горизонта.</summary>
-    public double LastHorizonEndGameTimeSec { get; set; }
+    private double _lastHorizonEndGameTimeSec = double.NegativeInfinity;
+    public double LastHorizonEndGameTimeSec => _lastHorizonEndGameTimeSec;
 
     /// <summary>
     /// Поколение траектории, при котором покрытие в последний раз достигало запрошенного горизонта.
     /// Пока оно отстаёт от текущего поколения, хвост после изменения траектории ещё недостроен.
     /// </summary>
-    public int CompleteGeneration { get; set; }
+    private int _completeGeneration;
+    public int CompleteGeneration => _completeGeneration;
 
     /// <summary>Чем закончилось последнее продление.</summary>
-    public PredictionStop LastStop { get; set; } = PredictionStop.ReachedHorizon;
+    private PredictionStop _lastStop = PredictionStop.ReachedHorizon;
+    public PredictionStop LastStop => _lastStop;
 
     /// <summary>
     /// Тело, с которым траектория столкнулась (тикет 67); null — столкновения нет и хвост
     /// продолжает доращиваться. Пока не null, продление за точку столкновения не возобновляется.
     /// </summary>
-    public EventBody? ImpactBody { get; set; }
+    private EventBody? _impactBody;
+    public EventBody? ImpactBody => _impactBody;
 
     /// <summary>Сколько шагов израсходовало последнее продление.</summary>
-    public int LastStepCount { get; set; }
+    private int _lastStepCount;
+    public int LastStepCount => _lastStepCount;
 
     /// <summary>
     /// Ключ пересборки (тикет 81): строка-подпись входов, меняющих траекторию без смены
@@ -57,16 +73,156 @@ internal sealed class ShipForecastCache
     /// Смена ключа между вызовами означает, что кэш обязан быть пересобран с якоря.
     /// null — обычная линия, живёт на поколениях.
     /// </summary>
-    public string? RebuildKey { get; set; }
+    private string? _rebuildKey;
+    public string? RebuildKey => _rebuildKey;
+
+    /// <summary>
+    /// Снимок входов, из которых кэш построен (тикет 111): сторона, тело сближения, поколение,
+    /// активность тяги, скорость и запас топлива на якоре, ключ пересборки. Решение «пересобрать
+    /// с якоря или скользить» — одно для обоих путей (см. <see cref="NeedsRebuildFromAnchor"/>):
+    /// кэш сравнивает снимок с входами нового запроса. null — кэш заведён мимо
+    /// <see cref="StartNew"/> (например, тестом), его происхождение неизвестно — такой кэш
+    /// пересобирается всегда.
+    /// </summary>
+    private RebuildSnapshot? _builtFrom;
+
+    /// <summary>Поколение траектории и входы якоря на момент постройки кэша.</summary>
+    private sealed record RebuildSnapshot(
+        SideId Side,
+        string? ApproachBodyId,
+        int Generation,
+        bool ThrustActive,
+        Vec2 VelocityMS,
+        double FillKg,
+        string? RebuildKey,
+        bool TailSliced);
+
+    // Допуск накопленного Δv (м/с) с последней постройки кэша (тикет 62): после прожига топлива
+    // и ухода скорости якоря от построенной дуги сверх допуска кэш пересобирается с якоря —
+    // иначе линия отставала бы от разгона.
+    //
+    // Судьба правила (тикет 111): триггеры якорного дрейфа — режим тяги (тикет 61) и Δv с
+    // изменившейся массой (тикет 62) — действуют только на фоновом пути. Обоснование: ответ
+    // синхронного пути на любую смену тяги (прожиг, дроссель, заправка) — принятый приказ,
+    // который поднимает поколение и сам срезает хвост кэша (SliceTail); срезанный хвост
+    // переинтегрируется из состояния после приказа, поэтому «залипшей дуги» на синхронном пути
+    // не возникает (характеризационный тест тикета 109
+    // Ballistic_line_after_manual_burn_matches_a_fresh_line_on_both_paths). После среза триггеры
+    // дрейфа замолкают (снимок помечается TailSliced), иначе непрерывный переход маневра в фазу
+    // Burning без всякого нового приказа перестраивал бы кэш каждый кадр и ломал бы учёт
+    // «прогноза устарел». Кэш фонового продюсера приказы не срезает — у него триггеры работают
+    // всегда. Условие «масса изменилась» (тягой или заправкой) отсекает чистую гравитацию: без
+    // него дрейф скорости в орбитальном полёте перестраивал бы кэш каждый кадр на любом
+    // ускорении времени. Расчётное задание скользит правомерно — его кэш интегрирует маневр
+    // целиком.
+    private const double RebuildDeltaVMs = 0.5;
+
+    public ShipForecastCache(SideId side, string? approachBodyId, EventBody frameBody, int generation)
+    {
+        Side = side;
+        ApproachBodyId = approachBodyId;
+        _frameBody = frameBody;
+        _completeGeneration = generation;
+    }
+
+    // ------------------------------------------------------------------
+    // Решение «пересобрать с якоря или скользить» (тикет 111).
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// Завести кэш с якоря: единственный путь создания кэша для обоих путей публикации
+    /// (синхронный адаптер и фоновый продюсер). Строит кэш примитивом строителя
+    /// <see cref="ShipForecastBuilder.StartCache"/> и записывает снимок входов для
+    /// <see cref="NeedsRebuildFromAnchor"/>.
+    /// </summary>
+    internal static ShipForecastCache StartNew(
+        ShipForecastBuilder builder,
+        ShipState anchorState,
+        double anchorGameTimeSec,
+        SideId side,
+        string? approachBodyId,
+        int generation,
+        string? rebuildKey,
+        string? frameBodyId)
+    {
+        var cache = builder.StartCache(anchorState, anchorGameTimeSec, side, approachBodyId, generation, frameBodyId);
+        cache._rebuildKey = rebuildKey;
+        cache._builtFrom = SnapshotOf(anchorState, side, approachBodyId, generation, rebuildKey);
+        return cache;
+    }
+
+    /// <summary>
+    /// Решение «пересобрать кэш с якоря или скользить по нему» — одно для обоих путей публикации
+    /// (тикет 111): кэш сравнивает снимок входов, из которых построен, с входами нового запроса.
+    /// Пересборка нужна при смене стороны, тела сближения, поколения траектории (у синхронного
+    /// кэша принятый приказ сам срезает хвост и обновляет поколение в снимке — см.
+    /// <see cref="SliceTail"/>) или ключа пересборки. Триггеры якорного дрейфа — режим тяги в
+    /// состоянии якоря (тикет 61) и Δv с изменившейся массой (тикет 62) — действуют, пока кэш
+    /// не срезан приказом (судьба правила — в комментарии <see cref="RebuildDeltaVMs"/>).
+    /// </summary>
+    internal bool NeedsRebuildFromAnchor(
+        ShipState anchorState,
+        SideId side,
+        string? approachBodyId,
+        int generation,
+        string? rebuildKey)
+    {
+        if (_builtFrom is not { } built)
+        {
+            return true;
+        }
+
+        var thrustActive = IsThrustActive(anchorState);
+        var fillKg = TotalFillKg(anchorState);
+        var isBallisticAnchor = anchorState.Maneuver is null && anchorState.Manual is null;
+        var driftMS = (anchorState.Motion.VelocityMS - built.VelocityMS).Length;
+        return built.Side != side
+            || !string.Equals(built.ApproachBodyId, approachBodyId, StringComparison.Ordinal)
+            || built.Generation != generation
+            || !string.Equals(built.RebuildKey, rebuildKey, StringComparison.Ordinal)
+            || (!built.TailSliced
+                && (built.ThrustActive != thrustActive
+                    || (isBallisticAnchor && fillKg != built.FillKg && driftMS > RebuildDeltaVMs)));
+    }
+
+    private static RebuildSnapshot SnapshotOf(
+        ShipState anchorState,
+        SideId side,
+        string? approachBodyId,
+        int generation,
+        string? rebuildKey) =>
+        new(
+            side,
+            approachBodyId,
+            generation,
+            IsThrustActive(anchorState),
+            anchorState.Motion.VelocityMS,
+            TotalFillKg(anchorState),
+            rebuildKey,
+            TailSliced: false);
+
+    /// <summary>
+    /// Тяга активна в состоянии якоря: идущий прожиг или включённый ручной двигатель с дросселем.
+    /// Смена значения между запросами означает, что прежняя дуга будущего построена в другом
+    /// динамическом режиме и обязана быть переинтегрирована. Для баллистической линии, чьё
+    /// состояние якоря стрипнуто, всегда false — её дуга coast в любом режиме тяги, свежесть
+    /// держит триггер Δv тикета 62.
+    /// </summary>
+    private static bool IsThrustActive(ShipState state) =>
+        state.Maneuver is { Phase: ManeuverPhase.Burning }
+        || (state.Manual is { } manual && manual.EngineOn && manual.Throttle > 0);
+
+    /// <summary>Суммарная заправка баков состояния — признак прожига для триггера тикета 62.</summary>
+    private static double TotalFillKg(ShipState state) =>
+        state.Tanks.Sum(tank => tank.FillKg);
 
     // ------------------------------------------------------------------
     // Конвейер публикации линии (тикет 110): вся оркестрация — скольжение к якорю, назначение
     // тела рамки, продление в бюджете, учёт поколения, срез хвоста приказом, срез по горизонту
     // и сборка ShipPrediction — живёт здесь, в методах кэша. Примитивы интегрирования остаются
     // в ShipForecastBuilder (StartCache/Slide/RebaseFrameBody/Extend/BuildNode); строитель
-    // передаётся вызовом — кэш не хранит ссылку. Синхронный путь Simulation.PredictShipCore —
-    // тонкий адаптер: проверка аргументов, разрешение тел, поиск или завод кэша, вызовы конвейера.
-    // Фоновый продюсер (ShipForecastJob.cs) до тикета 111 продолжает писать в поля напрямую.
+    // передаётся вызовом — кэш не хранит ссылку. Синхронный путь Simulation.PredictShipCore и
+    // фоновый продюсер ShipForecastProducer.Produce — тонкие адаптеры над конвейером.
     // ------------------------------------------------------------------
 
     /// <summary>Скольжение кэша к якорю вызова: прошедшие узлы выбрасываются, линия каждый
@@ -99,9 +255,9 @@ internal sealed class ShipForecastCache
         Func<double>? wallClockSec,
         int currentGeneration)
     {
-        LastHorizonEndGameTimeSec = horizonEndGameTimeSec;
+        _lastHorizonEndGameTimeSec = horizonEndGameTimeSec;
         var extended = false;
-        if (CoveredUntilGameTimeSec < horizonEndGameTimeSec - Simulation.TimeEpsilonValue)
+        if (_coveredUntilGameTimeSec < horizonEndGameTimeSec - Simulation.TimeEpsilonValue)
         {
             builder.Extend(
                 this,
@@ -114,10 +270,10 @@ internal sealed class ShipForecastCache
             extended = true;
         }
 
-        var complete = CoveredUntilGameTimeSec >= horizonEndGameTimeSec - Simulation.TimeEpsilonValue;
+        var complete = _coveredUntilGameTimeSec >= horizonEndGameTimeSec - Simulation.TimeEpsilonValue;
         if (complete)
         {
-            CompleteGeneration = currentGeneration;
+            _completeGeneration = currentGeneration;
         }
 
         return (extended, complete);
@@ -154,6 +310,8 @@ internal sealed class ShipForecastCache
     /// в покрытие «минус бесконечность»: следующий прогноз пересоберёт его от показанного
     /// состояния. Покрытие, всё ещё достающее до запрошенного горизонта, поднимает поколение
     /// полноты до нового: линия целиком отвечает свежей траектории и «устаревшей» не считается.
+    /// Срез — ответ кэша на смену поколения: поколение в снимке входов обновляется, поэтому
+    /// следующий запрос скользит по срезанному кэшу, а не пересобирает его.
     /// </summary>
     internal void SliceTail(
         ShipForecastBuilder builder,
@@ -176,7 +334,7 @@ internal sealed class ShipForecastCache
         {
             // Хвост начинается заново с узла в точке изменения; рамка узла — по правилу кэша (тикет 82).
             Nodes.Add(builder.BuildNode(this, restart, changePointGameTimeSec));
-            CoveredUntilGameTimeSec = changePointGameTimeSec;
+            SetCoverage(changePointGameTimeSec);
         }
         else if (tailManeuver is { } maneuver && Nodes.Count > 0)
         {
@@ -184,20 +342,27 @@ internal sealed class ShipForecastCache
             // на последний сохранённый узел, и продление продолжит траекторию оттуда.
             var last = Nodes[^1];
             Nodes[^1] = last with { State = last.State with { Maneuver = maneuver } };
-            CoveredUntilGameTimeSec = last.GameTimeSec;
+            SetCoverage(last.GameTimeSec);
         }
         else if (Nodes.Count > 0)
         {
-            CoveredUntilGameTimeSec = Nodes[^1].GameTimeSec;
+            SetCoverage(Nodes[^1].GameTimeSec);
         }
         else
         {
-            CoveredUntilGameTimeSec = double.NegativeInfinity;
+            SetCoverage(double.NegativeInfinity);
         }
 
-        if (CoveredUntilGameTimeSec >= LastHorizonEndGameTimeSec - Simulation.TimeEpsilonValue)
+        if (_coveredUntilGameTimeSec >= _lastHorizonEndGameTimeSec - Simulation.TimeEpsilonValue)
         {
-            CompleteGeneration = generation;
+            _completeGeneration = generation;
+        }
+
+        if (_builtFrom is { } built)
+        {
+            // Срез — ответ кэша на смену тяги приказом: триггеры якорного дрейфа замолкают
+            // (судьба правила — в комментарии RebuildDeltaVMs), поколение в снимке обновляется.
+            _builtFrom = built with { Generation = generation, TailSliced = true };
         }
     }
 
@@ -225,16 +390,96 @@ internal sealed class ShipForecastCache
             AnchorGameTimeSec = anchorGameTimeSec,
             AnchorStateHash = anchorStateHash,
             HorizonEndGameTimeSec = horizonEndGameTimeSec,
-            ComputedUntilGameTimeSec = Math.Min(CoveredUntilGameTimeSec, horizonEndGameTimeSec),
-            Stop = complete ? PredictionStop.ReachedHorizon : LastStop,
-            StepCount = extended ? LastStepCount : 0,
+            ComputedUntilGameTimeSec = Math.Min(_coveredUntilGameTimeSec, horizonEndGameTimeSec),
+            Stop = complete ? PredictionStop.ReachedHorizon : _lastStop,
+            StepCount = extended ? _lastStepCount : 0,
             Nodes = new ShipForecastNodeView(Nodes, nodeCount),
             Segments = PredictionSegment.Build(Nodes, nodeCount),
             Events = Events.Take(eventCount).ToArray(),
             ApproachBodyId = approachBodyId,
-            FrameBodyId = FrameBody.Id,
+            FrameBodyId = _frameBody.Id,
             Side = side,
-            Generation = complete ? currentGeneration : CompleteGeneration,
+            Generation = complete ? currentGeneration : _completeGeneration,
         };
     }
+
+    /// <summary>
+    /// Публикация фонового пути: узлы копией (читатели на другом потоке — снимок неизменяем,
+    /// кэш продолжит мутировать следующим расчётом), сегменты с габаритами по копии (тикет 56)
+    /// и возврат прежнего экземпляра для повторного кадра с тем же срезом: продления не было и
+    /// срез совпал с прошлой публикацией (числа узлов и событий, якорь, покрытие, тело рамки) —
+    /// прежний экземпляр возвращается, массив десятков тысяч узлов не перекладывается.
+    /// Поколение публикации: полное покрытие отвечает текущему поколению, недостроенный хвост —
+    /// поколению полноты кэша.
+    /// </summary>
+    internal ShipPrediction PublishCopy(
+        ShipPrediction? previous,
+        double anchorGameTimeSec,
+        string anchorStateHash,
+        double horizonEndGameTimeSec,
+        SideId side,
+        string? approachBodyId,
+        int currentGeneration,
+        bool complete,
+        bool extended,
+        int nodeCount,
+        int eventCount)
+    {
+        var computedUntilGameTimeSec = Math.Min(_coveredUntilGameTimeSec, horizonEndGameTimeSec);
+        if (!extended
+            && previous is { } published
+            && nodeCount == published.Nodes.Count
+            && eventCount == published.Events.Count
+            && published.AnchorGameTimeSec.Equals(anchorGameTimeSec)
+            && published.ComputedUntilGameTimeSec.Equals(computedUntilGameTimeSec)
+            && string.Equals(published.FrameBodyId, _frameBody.Id, StringComparison.Ordinal))
+        {
+            return published;
+        }
+
+        var nodes = new ShipPredictionNode[nodeCount];
+        for (var index = 0; index < nodeCount; index++)
+        {
+            nodes[index] = Nodes[index];
+        }
+
+        return new ShipPrediction
+        {
+            AnchorGameTimeSec = anchorGameTimeSec,
+            AnchorStateHash = anchorStateHash,
+            HorizonEndGameTimeSec = horizonEndGameTimeSec,
+            ComputedUntilGameTimeSec = computedUntilGameTimeSec,
+            Stop = complete ? PredictionStop.ReachedHorizon : _lastStop,
+            StepCount = extended ? _lastStepCount : 0,
+            Nodes = nodes,
+            // Сегменты с габаритами считаются один раз здесь, а не в кадре (тикет 56):
+            // кадр отсекает невидимые блоки за O(1).
+            Segments = PredictionSegment.Build(nodes, nodeCount),
+            Events = Events.Take(eventCount).ToArray(),
+            ApproachBodyId = approachBodyId,
+            FrameBodyId = _frameBody.Id,
+            Side = side,
+            Generation = complete ? currentGeneration : _completeGeneration,
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // Мутации примитивами строителя: строитель передаётся вызовом, поля меняют
+    // только эти методы кэша (тикет 111 — закрытые поля).
+    // ------------------------------------------------------------------
+
+    /// <summary>Перебаза тела рамки: узлы уже пересчитаны <see cref="ShipForecastBuilder.RebaseFrameBody"/>.</summary>
+    internal void RebaseFrame(EventBody frameBody) => _frameBody = frameBody;
+
+    /// <summary>Записать край покрытия после примитива строителя (якорь, скольжение, продление).</summary>
+    internal void SetCoverage(double coveredUntilGameTimeSec) => _coveredUntilGameTimeSec = coveredUntilGameTimeSec;
+
+    /// <summary>Записать исход последнего продления после <see cref="ShipForecastBuilder.Extend"/>.</summary>
+    internal void SetLastStop(PredictionStop stop) => _lastStop = stop;
+
+    /// <summary>Записать число шагов последнего продления после <see cref="ShipForecastBuilder.Extend"/>.</summary>
+    internal void SetLastStepCount(int stepCount) => _lastStepCount = stepCount;
+
+    /// <summary>Записать тело столкновения после <see cref="ShipForecastBuilder.Extend"/> (тикет 67).</summary>
+    internal void SetImpactBody(EventBody? impactBody) => _impactBody = impactBody;
 }

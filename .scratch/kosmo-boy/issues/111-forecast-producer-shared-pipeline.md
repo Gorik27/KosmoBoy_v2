@@ -1,7 +1,7 @@
 # 111. Фоновый продюсер на общем конвейере: одно решение о пересборке, поля кэша закрыты
 
 Type: task
-Status: open
+Status: resolved
 Blocked by: 110
 
 ## Question
@@ -22,8 +22,62 @@ Blocked by: 110
 
 ## Приёмка
 
-- [ ] `Produce` не содержит собственной логики скольжения, продления, среза и сборки — только вызывает методы кэша; зеркальные поля продюсера (`_side`, `_approachBodyId`, `_generation`, `_thrustAtBuild`, `_velocityAtBuild`, `_fillAtBuildKg`, `_rebuildKeyAtBuild`) удалены.
-- [ ] В `ShipForecastCache` нет публично устанавливаемых полей — все мутации только методами кэша (проверяется поиском `set;` и публичных полей в файле).
-- [ ] Тесты тикета 109 зелёные; паритет путей соблюдается для всех поводов пересборки; оставшиеся исключения перечислены в `## Answer` с обоснованием. `ShipForecastTwoLinesTests` зелёные без правок.
-- [ ] Headless-прогон фиксированного сценария (файл сценария из `.scratch/shots/`, рецепт `docs/agents/ui-automation.md`) с `--live-frames` — фоновый путь — до и после тикета совпадает пиксельно, кроме показаний часов.
-- [ ] Тесты зелёные прямым вызовом `tests\KosmoBoy.Sim.Tests\bin\Debug\net10.0\KosmoBoy.Sim.Tests.exe`; сборка в песочнице с `DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1`, `-nodeReuse:false -m:1`, `-p:NuGetAudit=false`; один коммит; после закрытия — публикация сборки (`scripts\publish.ps1`).
+- [x] `Produce` не содержит собственной логики скольжения, продления, среза и сборки — только вызывает методы кэша; зеркальные поля продюсера (`_side`, `_approachBodyId`, `_generation`, `_thrustAtBuild`, `_velocityAtBuild`, `_fillAtBuildKg`, `_rebuildKeyAtBuild`) удалены.
+- [x] В `ShipForecastCache` нет публично устанавливаемых полей — все мутации только методами кэша (проверяется поиском `set;` и публичных полей в файле).
+- [x] Тесты тикета 109 зелёные; паритет путей соблюдается для всех поводов пересборки; оставшиеся исключения перечислены в `## Answer` с обоснованием. `ShipForecastTwoLinesTests` зелёные без правок.
+- [x] Headless-прогон фиксированного сценария (файл сценария из `.scratch/shots/`, рецепт `docs/agents/ui-automation.md`) с `--live-frames` — фоновый путь — до и после тикета совпадает пиксельно, кроме показаний часов.
+- [x] Тесты зелёные прямым вызовом `tests\KosmoBoy.Sim.Tests\bin\Debug\net10.0\KosmoBoy.Sim.Tests.exe`; сборка в песочнице с `DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1`, `-nodeReuse:false -m:1`, `-p:NuGetAudit=false`; один коммит; после закрытия — публикация сборки (`scripts\publish.ps1`).
+
+## Answer
+
+### Что сделано
+
+`ShipForecastProducer.Produce` (`src/KosmoBoy.Sim/ShipForecastJob.cs`) переведён на методы `ShipForecastCache`: собственных скольжения, продления, среза и сборки не осталось, зеркальные поля продюсера (`_side`, `_approachBodyId`, `_generation`, `_thrustAtBuild`, `_velocityAtBuild`, `_fillAtBuildKg`, `_rebuildKeyAtBuild`) удалены — у продюсера остались только `_cache` и `_published` (ссылка на последнюю публикацию для возврата прежнего экземпляра) и датчик `LastProduceRebuiltCache`. Поля кэша закрыты. Поведение для вызывающих не изменилось: тесты тикетов 109 и 62 зелёные без правок, весь набор 499/499 (было 487/487 + 12 новых тестов решения).
+
+### Дизайн
+
+**Одно решение «пересобрать с якоря или скользить»** — в `src/KosmoBoy.Sim/ShipForecastCache.cs`:
+
+- `NeedsRebuildFromAnchor(anchorState, side, approachBodyId, generation, rebuildKey) → bool` — кэш сравнивает снимок входов, из которых построен, с входами нового запроса. Снимок — приватная запись `RebuildSnapshot`: сторона, тело сближения, поколение, активность тяги в состоянии якоря (`Maneuver.Phase == Burning` или ручной двигатель с дросселем), скорость и суммарный запас топлива на якоре, ключ пересборки, признак `TailSliced` («хвост срезан приказом»). Оба пути зовут один метод: синхронный адаптер `PredictShipCore` (`src/KosmoBoy.Sim/Simulation.cs`) — вместо прежнего сравнения `RebuildKey`, фоновый `Produce` — вместо всего зеркала полей.
+- `StartNew(builder, anchorState, anchorTime, side, approachBodyId, generation, rebuildKey, frameBodyId)` — общий завод кэша: примитив строителя `StartCache` плюс запись снимка и ключа пересборки. Прямое создание кэша строителем осталось только внутри.
+- `SliceTail` при срезе хвоста приказом обновляет поколение в снимке и ставит `TailSliced`: срез — ответ синхронного кэша на смену траектории, поэтому следующий запрос скользит по срезанному кэшу, а не пересобирает его (иначе сломался бы учёт «прогноза устарел» — тест `Extend_to_horizon_marks_completion_only_at_full_coverage`).
+- `PublishCopy(previous, …)` — публикация фонового пути: узлы копией (результат пересекает границу потоков и обязан быть неизменяемым), сегменты с габаритами по копии, возврат прежнего экземпляра для повторного кадра с тем же срезом (тикет 56): продления не было и срез совпал с прошлой публикацией — прежний экземпляр возвращается, массив десятков тысяч узлов не перекладывается. Раньше эта логика была вторым экземпляром сборки в продюсере.
+- Поля закрыты: все свойства кэша — `get` над приватными полями, поиск `set;` и публичных полей в файле даёт 0; мутации примитивами строителя (`ShipForecastBuilder` пишет покрытие, стоп, число шагов, тело столкновения, тело рамки) идут через методы `SetCoverage`/`SetLastStop`/`SetLastStepCount`/`SetImpactBody`/`RebaseFrame`; конструктор принимает (сторона, тело сближения, тело рамки, поколение), снимая у `StartCache` инициализатор полей. Контракт «один кэш — один поток» записан в комментарии кэша: кэш `Simulation` мутирует только поток интерфейса, кэш продюсера — только его фоновый поток, синхронизации нет.
+
+Сохранены на фоновом пути: публикация копией узлов (`PublishCopy`), возврат прежнего экземпляра для повторного кадра с тем же срезом (`PublishCopy`), датчик `LastProduceRebuiltCache` (продюсер, тикет 72), бюджет секунд реального времени из задания (`ExtendToHorizon`).
+
+### Судьба правила дрейфа (тикет 62)
+
+Триггеры якорного дрейфа — смена режима тяги без смены поколения (тикет 61) и накопленный Δv свыше `RebuildDeltaVMs` = 0,5 м/с с изменившейся массой (тикет 62) — **остались только фоновыми**; обоснование записано в коде (комментарий у `RebuildDeltaVMs` в `ShipForecastCache.cs`). Суть: ответ синхронного пути на любую смену тяги (прожиг, дроссель, заправка) — принятый приказ, который поднимает поколение и сам срезает хвост кэша; срезанный хвост переинтегрируется из состояния после приказа, «залипшей дуги» на синхронном пути не возникает — это характеризационный факт тикета 109 (`Ballistic_line_after_manual_burn_matches_a_fresh_line_on_both_paths`, прожиг ≈70 м/с, оба пути совпадают со свежей линией). После среза триггеры дрейфа замолкают (`TailSliced`), иначе непрерывный переход маневра в фазу Burning без нового приказа перестраивал бы кэш каждый кадр и поднимал бы поколение публикации у недостроенной линии (первый прогон набора поймал ровно это на `Extend_to_horizon_marks_completion_only_at_full_coverage`). Кэш продюсера приказы не срезает — у него триггеры работают всегда, как и прежде.
+
+### Паритет поводов пересборки
+
+| Повод | Синхронный путь | Фоновый путь | Доказательство |
+| --- | --- | --- | --- |
+| Поколение (принят приказ) | срез хвоста `SliceTail` + скольжение | пересборка по снимку | `Background_line_matches_fresh_after_generation_change`; синхронный — `Sync_line_is_stale_while_the_tail_is_rebuilt_and_fresh_when_complete` |
+| Тело сближения | часть ключа кэша | снимок | `Background_line_matches_fresh_after_approach_body_change` |
+| Тело рамки (перебаза) | `RebaseFrameTo` | `RebaseFrameTo` | `Background_line_matches_fresh_after_frame_body_rebase_without_reintegration` |
+| Ключ пересборки | снимок | снимок | `Background_line_matches_fresh_after_rebuild_key_change` |
+| Режим тяги в якоре | срез хвоста приказом (триггер замолкает) | пересборка по снимку | `Background_line_matches_fresh_after_thrust_mode_change_at_anchor`; `ShipForecastCacheDecisionTests.Thrust_mode_change_at_anchor_rebuilds`, `.Slice_tail_mutes_the_anchor_drift_triggers` |
+| Дрейф Δv баллистической дуги | срез хвоста приказом (триггер замолкает) | пересборка по снимку | `Ballistic_line_after_manual_burn_matches_a_fresh_line_on_both_paths`; `ShipForecastCacheDecisionTests.Ballistic_drift_beyond_tolerance_with_spent_fill_rebuilds`, `.Ballistic_drift_with_unchanged_fill_slides`, `.Ballistic_drift_within_tolerance_slides`, `.Computed_anchor_slides_despite_drift` |
+
+Тесты тикета 109: 16 тестов зелёные **без правок**. Префикс `Known_` у дрейф-теста не снимался — расхождение не воспроизвелось уже в тикете 109, тест остаётся тестом паритета (`Ballistic_line_after_manual_burn_matches_a_fresh_line_on_both_paths`). Оставшиеся `Known_`-тесты (оба — для тикета 112, в этот тикет не входят): `Known_Published_sync_prediction_after_order_tail_slice_shrinks_view_but_keeps_segments` (сегменты ранее опубликованного синхронного прогноза шире сузившегося вида узлов) и `Known_Background_partial_line_after_generation_change_carries_the_current_generation` (неполная фоновая линия отвечает текущим поколением).
+
+### Где TDD
+
+TDD на шве решения: `tests/KosmoBoy.Sim.Tests/ShipForecastCacheDecisionTests.cs` (12 тестов) написаны до реализации — красная фаза на отсутствующих членах `StartNew`/`NeedsRebuildFromAnchor` (CS0117/CS1061), затем зелёная. Покрыты: скольжение при тех же входах; пересборка по каждому снимку (сторона, тело сближения, поколение, тяга, ключ); три ветви дрейфа (свыше допуска с изменившейся массой, дрейф в чистой гравитации, дрейф в допуске) и скольжение расчётного якоря; обновление снимка при `SliceTail` и заглушение триггеров дрейфа после среза. Существующее поведение конвейера уже накрыто тестами тикетов 109 и 110 — дубликатов не заводилось.
+
+### Проверка
+
+- Сборка: `export DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1 && dotnet build KosmoBoy.sln -nodeReuse:false -m:1 -p:NuGetAudit=false` — 0 ошибок, 0 предупреждений.
+- Тесты: `tests/KosmoBoy.Sim.Tests/bin/Debug/net10.0/KosmoBoy.Sim.Tests.exe` — `Total: 499, Errors: 0, Failed: 0` (до тикета 487/487).
+- Кадр «до»: `.scratch/shots/before-111/live.png` (команда из `.scratch/shots/baseline-110/README.txt`: сценарий `content/scenarios/ship-korvet.json`, приказ `.scratch/shots/burn.json`, `--time 400000 --view helio --mpp 1.13e9 --live-frames 60`) — побайтово совпал с `.scratch/shots/baseline-110/live.png` (продюсер не тронут). Кадр «после»: `.scratch/shots/after-111/live.png`.
+- Сравнение попиксельно (Pillow, `.scratch/tools/diff111.py`, маска часов — верхняя левая панель 420×30): с `before-111` — 0 различий внутри маски, 0 снаружи; с `baseline-110` — 0 и 0. Кадры совпали целиком, включая часы.
+- Обзор кода: скилл `code-review` требует параллельных субагентов, недоступных на глубине делегирования, — выполнен эквивалентный двухосевой обзор (стандарты репозитория по `AGENTS.md` и соответствие Приёмке). Найденное и исправленное: (1) первый вариант общего решения применил триггер тяги к обоим путям — сломал учёт «прогноза устарел» (`Extend_to_horizon_marks_completion_only_at_full_coverage`), введён признак `TailSliced`; (2) `Produce` собирал `ShipPrediction` вручную — сборка фонового пути вынесена в `PublishCopy`; (3) `private set;` проходит буквальный поиск `set;` — свойства заменены приватными полями с `get`-доступом. Нарушений стандартов и отступлений от Приёмки не осталось.
+- Публикация: `export DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1 && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/publish.ps1` — обе сборки подписаны, `Valid` (без отступлений, стандартная команда без ключей).
+
+### Отступления и что осталось
+
+- Триггер якорного дрейфа оставлен только фоновым (выбор из двух допустимых тикетом) — обоснование в коде и выше.
+- Два `Known_`-теста тикета 109 остаются на тикет 112 (перечислены выше); сегменты и поколение фонового пути не правились.
+- Публичные сигнатуры `Simulation` не менялись; сообщения об ошибках — на английском, смысл не менялся.

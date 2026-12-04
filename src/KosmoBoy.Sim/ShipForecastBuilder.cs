@@ -62,14 +62,8 @@ internal sealed class ShipForecastBuilder
         var frameBody = frameBodyId is null
             ? ChooseFrameBody(startState, anchorGameTimeSec)
             : ResolveFrameBody(frameBodyId);
-        var cache = new ShipForecastCache
-        {
-            Side = side,
-            ApproachBodyId = approachBodyId,
-            FrameBody = frameBody,
-            CoveredUntilGameTimeSec = anchorGameTimeSec,
-            CompleteGeneration = generation,
-        };
+        var cache = new ShipForecastCache(side, approachBodyId, frameBody, generation);
+        cache.SetCoverage(anchorGameTimeSec);
         cache.Nodes.Add(BuildNode(cache, startState, anchorGameTimeSec));
         return cache;
     }
@@ -104,7 +98,7 @@ internal sealed class ShipForecastBuilder
         // Столкновение уже найдено (тикет 67): за телом корабля не существует, продлевать нечего.
         if (cache.ImpactBody is not null)
         {
-            cache.LastStop = PredictionStop.BodyImpact;
+            cache.SetLastStop(PredictionStop.BodyImpact);
             return;
         }
 
@@ -114,7 +108,7 @@ internal sealed class ShipForecastBuilder
         // Якорь уже внутри тела (тикет 67): прогноз не строится вовсе, только фиксируется событие.
         if (ImpactAt(state.Motion.PositionM, timeSec) is { } immediateImpact)
         {
-            cache.ImpactBody = immediateImpact;
+            cache.SetImpactBody(immediateImpact);
             cache.Events.Add(new PredictedEvent
             {
                 Kind = PredictedEventKind.BodyImpact,
@@ -123,7 +117,7 @@ internal sealed class ShipForecastBuilder
                 BodyName = immediateImpact.Name,
                 DistanceM = 0,
             });
-            cache.LastStop = PredictionStop.BodyImpact;
+            cache.SetLastStop(PredictionStop.BodyImpact);
             return;
         }
 
@@ -242,7 +236,7 @@ internal sealed class ShipForecastBuilder
                 state = impactState;
                 timeSec = hi;
                 AddNode(state, timeSec);
-                cache.ImpactBody = impact;
+                cache.SetImpactBody(impact);
                 cache.Events.Add(new PredictedEvent
                 {
                     Kind = PredictedEventKind.BodyImpact,
@@ -251,7 +245,7 @@ internal sealed class ShipForecastBuilder
                     BodyName = impact.Name,
                     DistanceM = 0,
                 });
-                cache.CoveredUntilGameTimeSec = timeSec;
+                cache.SetCoverage(timeSec);
                 stop = PredictionStop.BodyImpact;
                 break;
             }
@@ -319,11 +313,11 @@ internal sealed class ShipForecastBuilder
                 AddNode(state, timeSec);
             }
 
-            cache.CoveredUntilGameTimeSec = timeSec;
+            cache.SetCoverage(timeSec);
         }
 
-        cache.LastStop = stop;
-        cache.LastStepCount = stepCount;
+        cache.SetLastStop(stop);
+        cache.SetLastStepCount(stepCount);
     }
 
     /// <summary>
@@ -369,7 +363,7 @@ internal sealed class ShipForecastBuilder
             cache.Nodes.Add(anchorNode);
             // Всё прошлое выброшено: покрытие отныне только от якоря, старая величина отсылала
             // к выброшенным узлам.
-            cache.CoveredUntilGameTimeSec = anchorGameTimeSec;
+            cache.SetCoverage(anchorGameTimeSec);
         }
         else if (cache.Nodes[0].GameTimeSec > anchorGameTimeSec + Simulation.TimeEpsilonValue)
         {
@@ -403,7 +397,7 @@ internal sealed class ShipForecastBuilder
             };
         }
 
-        cache.FrameBody = frameBody;
+        cache.RebaseFrame(frameBody);
     }
 
     /// <summary>
