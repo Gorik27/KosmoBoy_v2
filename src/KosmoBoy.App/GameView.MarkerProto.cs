@@ -21,10 +21,27 @@ namespace KosmoBoy.App;
 /// </summary>
 internal sealed partial class GameView
 {
-    private static readonly IBrush ApproachMarkerFillBrush = new SolidColorBrush(Color.FromArgb(0xB4, 0xE8, 0xA3, 0x3D));
-    private static readonly IPen ApproachMarkerPen = new Pen(Solid("#c78a1e"), 1.5);
     private static readonly IBrush CrossingMarkerFillBrush = new SolidColorBrush(Color.FromArgb(0xB4, 0x5f, 0xd3, 0x5f));
     private static readonly IPen CrossingMarkerPen = new Pen(Solid("#5fd35f"), 1.5);
+
+    /// <summary>
+    /// Палитра пар маркеров «а» (решение заказчика от 12-01-2100: соседние сближения не должны
+    /// повторять цвет — каждая пара домиков «корабль ⇄ цель» своего цвета, подпись тем же
+    /// цветом). Размер = MaxApproaches; зелёный «б» (#5fd35f) в палитру не входит.
+    /// </summary>
+    private static readonly (IBrush Fill, IPen Pen)[] ApproachPalette =
+    [
+        (new SolidColorBrush(Color.FromArgb(0xB4, 0xE8, 0xA3, 0x3D)), new Pen(Solid("#c78a1e"), 1.5)),   // оранжевый
+        (new SolidColorBrush(Color.FromArgb(0xB4, 0x4F, 0xC3, 0xF7)), new Pen(Solid("#2b8fc2"), 1.5)),   // голубой
+        (new SolidColorBrush(Color.FromArgb(0xB4, 0xF0, 0x62, 0x92)), new Pen(Solid("#c24568"), 1.5)),   // розовый
+        (new SolidColorBrush(Color.FromArgb(0xB4, 0xFF, 0xD5, 0x4F)), new Pen(Solid("#c7a41e"), 1.5)),   // жёлтый
+        (new SolidColorBrush(Color.FromArgb(0xB4, 0xBA, 0x68, 0xC8)), new Pen(Solid("#8e46a0"), 1.5)),   // сиреневый
+        (new SolidColorBrush(Color.FromArgb(0xB4, 0x26, 0xA6, 0x9A)), new Pen(Solid("#1a7a72"), 1.5)),   // бирюзовый
+        (new SolidColorBrush(Color.FromArgb(0xB4, 0xFF, 0x8A, 0x65)), new Pen(Solid("#c25a3e"), 1.5)),   // коралловый
+        (new SolidColorBrush(Color.FromArgb(0xB4, 0x9F, 0xA8, 0xDA)), new Pen(Solid("#6f79b0"), 1.5)),   // индigo
+        (new SolidColorBrush(Color.FromArgb(0xB4, 0xF4, 0x43, 0x36)), new Pen(Solid("#b52a20"), 1.5)),   // красный
+        (new SolidColorBrush(Color.FromArgb(0xB4, 0xA1, 0x88, 0x7F)), new Pen(Solid("#7a6055"), 1.5)),   // коричневый
+    ];
 
     private const double ApproachMarkerRadiusPx = 10;
     private const double CrossingMarkerRadiusPx = 4;
@@ -82,6 +99,15 @@ internal sealed partial class GameView
 
     private MarkerSet? ComputeMarkerSet(ShipPrediction? prediction, BodySnapshot target, double soiM, MarkerLineKind kind)
     {
+        // Корабль уже на замкнутой орбите вокруг цели (рамка прогноза — само целевое тело):
+        // маркеры «а» и «б» не рисуются (решение заказчика от 12-01-2100) — сближение/пересечение
+        // с орбитой, вокруг которой корабль уже витает, не событие планирования. До чтения кэша:
+        // в этом состоянии кэш всегда пуст.
+        if (prediction is not null && string.Equals(prediction.FrameBodyId, target.Id, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
         var cached = kind switch
         {
             MarkerLineKind.Planned => _protoPlannedMarkers,
@@ -191,6 +217,7 @@ internal sealed partial class GameView
         var frameBody = FindFrameBody(set.Prediction.FrameBodyId);
         var nodes = set.Prediction.Nodes;
         var nowSec = _snapshot?.GameTimeSec ?? 0;
+        var pairIndex = 0;
 
         foreach (var marker in set.Approach)
         {
@@ -209,25 +236,36 @@ internal sealed partial class GameView
             // подписью (динамически значимое сближение, возможен вход в сферу и торможение
             // у перицентра); в пределах дистанции интереса, но вне SOI — уменьшенный «домик»
             // с короткой подписью: якорь планирования встречи, не место торможения.
-            // Парный маркер — на позиции цели в момент сближения; вершины обоих домиков
-            // смотрят друг на друга (стрелка «корабль ⇄ цель»).
+            // Парный маркер — на позиции цели в момент сближения. Ориентация домика — вдоль
+            // своей линии (решение заказчика от 12-01-2100: маркер перпендикулярен линии,
+            // вершина — по направлению движения): у корабля — касательная линии прогноза,
+            // у цели — направление её движения. Цвет пары — из палитры по номеру пары.
             var withinSoi = marker.DistanceM <= soiM;
             var scale = withinSoi ? 1.0 : 0.55;
+            var palette = ApproachPalette[Math.Min(pairIndex, ApproachPalette.Length - 1)];
+            pairIndex++;
+            var shipAngle = LineTangentScreenAngle(nodes, marker.NodeIndex, frameBody);
+            DrawHouseMarker(context, point, shipAngle, scale, palette.Fill, palette.Pen);
             var targetPoint = _camera.WorldToScreen(marker.TargetPositionM);
-            DrawHouseMarker(context, point, Math.Atan2(targetPoint.Y - point.Y, targetPoint.X - point.X), scale);
-            DrawHouseMarker(context, targetPoint, Math.Atan2(point.Y - targetPoint.Y, point.X - targetPoint.X), scale);
+            if (_simulation?.BodyStateAtTime(set.TargetBodyId, marker.TimeSec) is { } targetState
+                && targetState.VelocityMS.LengthSquared > 0)
+            {
+                var targetAhead = _camera.WorldToScreen(marker.TargetPositionM + targetState.VelocityMS);
+                var targetAngle = Math.Atan2(targetAhead.Y - targetPoint.Y, targetAhead.X - targetPoint.X);
+                DrawHouseMarker(context, targetPoint, targetAngle, scale, palette.Fill, palette.Pen);
+            }
 
             if (!withinSoi)
             {
                 // Короткая подпись дальнего якоря: только дистанция и T−.
                 var anchorX = point.X + 8;
-                Text(context, Formatting.Distance(marker.DistanceM), anchorX, point.Y - 22, ApproachMarkerFillBrush, 9);
+                Text(context, Formatting.Distance(marker.DistanceM), anchorX, point.Y - 22, palette.Fill, 9);
                 Text(
                     context,
                     $"T−{Formatting.Duration(marker.TimeSec - nowSec)}",
                     anchorX,
                     point.Y - 9,
-                    ApproachMarkerFillBrush,
+                    palette.Fill,
                     9);
                 continue;
             }
@@ -235,14 +273,14 @@ internal sealed partial class GameView
             // Подпись «а» (три строки): дистанция, относительная скорость, время до сближения.
             var labelX = point.X + ApproachMarkerRadiusPx + 6;
             var labelY = point.Y - 44;
-            Text(context, Formatting.Distance(marker.DistanceM), labelX, labelY, ApproachMarkerFillBrush, 10);
-            Text(context, Formatting.Speed(marker.RelativeSpeedMS), labelX, labelY + 13, ApproachMarkerFillBrush, 10);
+            Text(context, Formatting.Distance(marker.DistanceM), labelX, labelY, palette.Fill, 10);
+            Text(context, Formatting.Speed(marker.RelativeSpeedMS), labelX, labelY + 13, palette.Fill, 10);
             Text(
                 context,
                 $"T−{Formatting.Duration(marker.TimeSec - nowSec)}",
                 labelX,
                 labelY + 26,
-                ApproachMarkerFillBrush,
+                palette.Fill,
                 10);
         }
 
@@ -274,9 +312,15 @@ internal sealed partial class GameView
         }
     }
 
-    /// <summary>«Домик» маркера «а»: квадрат с треугольной вершиной-стрелкой вдоль +X
-    /// (в сторону парного маркера). Локальный размер 16×12, масштаб — для дальнего уровня.</summary>
-    private static void DrawHouseMarker(DrawingContext context, Point center, double angle, double scale)
+    /// <summary>«Домик» маркера «а»: квадрат с треугольной вершиной-стрелкой вдоль заданного
+    /// направления. Локальный размер 16×12, масштаб — для дальнего уровня.</summary>
+    private static void DrawHouseMarker(
+        DrawingContext context,
+        Point center,
+        double angle,
+        double scale,
+        IBrush fill,
+        IPen pen)
     {
         ReadOnlySpan<(double X, double Y)> shape = [(10, 0), (2, -6), (-6, -6), (-6, 6), (2, 6)];
         var cos = Math.Cos(angle) * scale;
@@ -297,7 +341,18 @@ internal sealed partial class GameView
             geo.EndFigure(isClosed: true);
         }
 
-        context.DrawGeometry(ApproachMarkerFillBrush, ApproachMarkerPen, geometry);
+        context.DrawGeometry(fill, pen, geometry);
+    }
+
+    /// <summary>Экранный угол касательной линии прогноза в узле: по соседним узлам;
+    /// на краях — по доступной стороне.</summary>
+    private double LineTangentScreenAngle(IReadOnlyList<ShipPredictionNode> nodes, int index, BodySnapshot? frameBody)
+    {
+        var from = Math.Max(0, index - 1);
+        var to = Math.Min(nodes.Count - 1, index + 1);
+        var a = _camera.WorldToScreen(ForecastNodeWorld(nodes[from], frameBody));
+        var b = _camera.WorldToScreen(ForecastNodeWorld(nodes[to], frameBody));
+        return Math.Atan2(b.Y - a.Y, b.X - a.X);
     }
 
     /// <summary>
