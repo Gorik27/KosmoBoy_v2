@@ -28,6 +28,39 @@ internal sealed record PendingOrder(
 /// <summary>Событие, родившееся внутри шага мира.</summary>
 internal readonly record struct WorldEvent(SideId Side, double TimeSec, SimEventKind Kind, string Message);
 
+/// <summary>
+/// Описание линии прогноза корабля (тикет 110): единый источник якорного состояния, тела
+/// сближения и ключа пересборки для всех шести точек входа — трёх синхронных
+/// (<c>PredictShip</c>, <c>PredictShipBallistic</c>, <c>PredictShipNodePreview</c>) и трёх
+/// снимающих фоновое задание (<c>CaptureShipForecastJob</c>, <c>CaptureBallisticShipForecastJob</c>,
+/// <c>CaptureNodePreviewShipForecastJob</c>). Три вида линии: расчётная — состояние корабля
+/// как есть и поиск сближений; баллистическая — состояние без отложенных приказов и без тела
+/// сближения; предпросмотр узла — состояние без приказов с виртуальным маневром узла
+/// и ключ пересборки (правка параметров узла пересобирает кэш без смены поколения).
+/// </summary>
+internal sealed record ShipForecastLine(
+    SideId Side,
+    string? ApproachBodyId,
+    bool Ballistic,
+    ShipManeuver? PreviewManeuver,
+    string? RebuildKey)
+{
+    /// <summary>Якорное состояние линии из показанного состояния корабля: расчётная берёт
+    /// его как есть, баллистическая и предпросмотр — без отложенных приказов, предпросмотр
+    /// ещё и с инжектированным виртуальным маневром узла.</summary>
+    public ShipState AnchorState(ShipState displayedState) =>
+        PreviewManeuver is not null
+            ? ShipForecastBuilder.StripPlannedOrders(displayedState) with { Maneuver = PreviewManeuver }
+            : Ballistic
+                ? ShipForecastBuilder.StripPlannedOrders(displayedState)
+                : displayedState;
+
+    /// <summary>Тело сближения линии: события сближений — атрибут только расчётной линии,
+    /// у баллистики и предпросмотра нет запланированной траектории сближения.</summary>
+    public EventBody? ForecastApproach(EventBody? approachBody) =>
+        Ballistic || PreviewManeuver is not null ? null : approachBody;
+}
+
 /// <summary>Результат шага мира: состояния и события.</summary>
 internal readonly record struct WorldStep(
     ProbeState? Probe,
@@ -671,9 +704,8 @@ public sealed class Simulation
         Func<double>? wallClockSec = null,
         string? frameBodyId = null) =>
         PredictShipCore(
-            side,
+            new ShipForecastLine(side, ApproachBodyId: null, Ballistic: false, PreviewManeuver: null, RebuildKey: null),
             horizonSec,
-            approachBody: null,
             stepBudget,
             wallClockBudgetSec,
             wallClockSec,
@@ -696,9 +728,8 @@ public sealed class Simulation
     {
         ArgumentNullException.ThrowIfNull(approachBodyId);
         return PredictShipCore(
-            side,
+            new ShipForecastLine(side, approachBodyId, Ballistic: false, PreviewManeuver: null, RebuildKey: null),
             horizonSec,
-            ResolveBody(approachBodyId),
             stepBudget,
             wallClockBudgetSec,
             wallClockSec,
@@ -722,13 +753,11 @@ public sealed class Simulation
         string? frameBodyId = null)
     {
         return PredictShipCore(
-            side,
+            new ShipForecastLine(side, ApproachBodyId: null, Ballistic: true, PreviewManeuver: null, RebuildKey: null),
             horizonSec,
-            approachBody: null,
             stepBudget,
             wallClockBudgetSec,
             wallClockSec,
-            ballistic: true,
             frameBodyId: frameBodyId);
     }
 
@@ -748,16 +777,12 @@ public sealed class Simulation
         string? frameBodyId = null)
     {
         return PredictShipCore(
-            side,
+            new ShipForecastLine(side, ApproachBodyId: null, Ballistic: false, previewManeuver, rebuildKey),
             horizonSec,
-            approachBody: null,
             stepBudget,
             wallClockBudgetSec: null,
             wallClockSec: null,
-            ballistic: false,
-            frameBodyId: frameBodyId,
-            previewManeuver: previewManeuver,
-            rebuildKey: rebuildKey);
+            frameBodyId: frameBodyId);
     }
 
     /// <summary>
@@ -793,41 +818,13 @@ public sealed class Simulation
         double horizonSec,
         string anchorStateHash,
         Func<double>? wallClockSec = null,
-        string? frameBodyId = null)
-    {
-        ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
-
-        if (string.IsNullOrEmpty(anchorStateHash))
-        {
-            throw new ArgumentException("The anchor state hash cannot be empty.", nameof(anchorStateHash));
-        }
-
-        var horizonEndSec = _gameTimeSec + horizonSec;
-        if (!double.IsFinite(horizonEndSec))
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(horizonSec),
-                horizonSec,
-                "The forecast horizon exceeds the representable game time.");
-        }
-
-        var shipIndex = ShipIndexOf(side);
-        return new ShipForecastJob(
-            _shipForecastBuilder,
-            _shipRuntimes[shipIndex].Model,
-            ResolveBody(approachBodyId),
-            side,
-            _shipStates[shipIndex],
-            _gameTimeSec,
-            horizonEndSec,
-            _trajectoryGenerations[SideIndexOf(side)],
+        string? frameBodyId = null) =>
+        CaptureShipForecastJobCore(
+            new ShipForecastLine(side, approachBodyId, Ballistic: false, PreviewManeuver: null, RebuildKey: null),
+            horizonSec,
             anchorStateHash,
-            // Бюджет интерфейсный и в фоне (тикет 56): первый кадр получает префикс линии
-            // сразу, а не после полного прогона на секунды.
-            wallClockBudgetSec: _config.ShipPredictionWallClockBudgetSec,
-            wallClockSec: wallClockSec,
-            frameBody: frameBodyId is null ? null : ResolveBody(frameBodyId));
-    }
+            wallClockSec,
+            frameBodyId);
 
     /// <summary>
     /// Снять задание на фоновую баллистическую линию прогноза (тикет 58): то же, что
@@ -840,39 +837,13 @@ public sealed class Simulation
         double horizonSec,
         string anchorStateHash,
         Func<double>? wallClockSec = null,
-        string? frameBodyId = null)
-    {
-        ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
-
-        if (string.IsNullOrEmpty(anchorStateHash))
-        {
-            throw new ArgumentException("The anchor state hash cannot be empty.", nameof(anchorStateHash));
-        }
-
-        var horizonEndSec = _gameTimeSec + horizonSec;
-        if (!double.IsFinite(horizonEndSec))
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(horizonSec),
-                horizonSec,
-                "The forecast horizon exceeds the representable game time.");
-        }
-
-        var shipIndex = ShipIndexOf(side);
-        return new ShipForecastJob(
-            _shipForecastBuilder,
-            _shipRuntimes[shipIndex].Model,
-            approachBody: null,
-            side,
-            ShipForecastBuilder.StripPlannedOrders(_shipStates[shipIndex]),
-            _gameTimeSec,
-            horizonEndSec,
-            _trajectoryGenerations[SideIndexOf(side)],
+        string? frameBodyId = null) =>
+        CaptureShipForecastJobCore(
+            new ShipForecastLine(side, ApproachBodyId: null, Ballistic: true, PreviewManeuver: null, RebuildKey: null),
+            horizonSec,
             anchorStateHash,
-            wallClockBudgetSec: _config.ShipPredictionWallClockBudgetSec,
-            wallClockSec: wallClockSec,
-            frameBody: frameBodyId is null ? null : ResolveBody(frameBodyId));
-    }
+            wallClockSec,
+            frameBodyId);
 
     /// <summary>
     /// Снять задание на фоновый предпросмотр узла манёвра (тикет 81): состояние корабля без
@@ -889,46 +860,59 @@ public sealed class Simulation
         string anchorStateHash,
         Func<double>? wallClockSec = null,
         string? frameBodyId = null,
+        int? generation = null) =>
+        CaptureShipForecastJobCore(
+            new ShipForecastLine(side, ApproachBodyId: null, Ballistic: false, previewManeuver, rebuildKey),
+            horizonSec,
+            anchorStateHash,
+            wallClockSec,
+            frameBodyId,
+            generation);
+
+    /// <summary>
+    /// Единая точка снятия фонового задания (тикет 110): валидация (сторона, горизонт, непустой
+    /// хеш якоря, непустой ключ пересборки у предпросмотра, представимость времени) и сборка
+    /// ShipForecastJob из одного описания линии <see cref="ShipForecastLine"/>. Бюджет
+    /// интерфейсный и в фоне (тикет 56): первый кадр получает префикс линии сразу, а не после
+    /// полного прогона на секунды.
+    /// </summary>
+    private ShipForecastJob CaptureShipForecastJobCore(
+        ShipForecastLine line,
+        double horizonSec,
+        string anchorStateHash,
+        Func<double>? wallClockSec,
+        string? frameBodyId,
         int? generation = null)
     {
-        ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
+        ValidateForecastArguments(line.Side, horizonSec, nameof(horizonSec));
 
         if (string.IsNullOrEmpty(anchorStateHash))
         {
             throw new ArgumentException("The anchor state hash cannot be empty.", nameof(anchorStateHash));
         }
 
-        if (string.IsNullOrEmpty(rebuildKey))
+        if (line.PreviewManeuver is not null && string.IsNullOrEmpty(line.RebuildKey))
         {
-            throw new ArgumentException("The rebuild key cannot be empty.", nameof(rebuildKey));
+            throw new ArgumentException("The rebuild key cannot be empty.", nameof(line.RebuildKey));
         }
 
-        var horizonEndSec = _gameTimeSec + horizonSec;
-        if (!double.IsFinite(horizonEndSec))
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(horizonSec),
-                horizonSec,
-                "The forecast horizon exceeds the representable game time.");
-        }
+        var horizonEndSec = ForecastHorizonEndSec(line.Side, horizonSec);
 
-        var shipIndex = ShipIndexOf(side);
-        var anchorState = ShipForecastBuilder.StripPlannedOrders(_shipStates[shipIndex])
-            with { Maneuver = previewManeuver };
+        var shipIndex = ShipIndexOf(line.Side);
         return new ShipForecastJob(
             _shipForecastBuilder,
             _shipRuntimes[shipIndex].Model,
-            approachBody: null,
-            side,
-            anchorState,
+            line.ForecastApproach(ResolveBody(line.ApproachBodyId)),
+            line.Side,
+            line.AnchorState(_shipStates[shipIndex]),
             _gameTimeSec,
             horizonEndSec,
-            generation ?? _trajectoryGenerations[SideIndexOf(side)],
+            generation ?? _trajectoryGenerations[SideIndexOf(line.Side)],
             anchorStateHash,
             wallClockBudgetSec: _config.ShipPredictionWallClockBudgetSec,
             wallClockSec: wallClockSec,
             frameBody: frameBodyId is null ? null : ResolveBody(frameBodyId),
-            rebuildKey: rebuildKey);
+            rebuildKey: line.RebuildKey);
     }
 
     /// <summary>
@@ -1010,21 +994,41 @@ public sealed class Simulation
         return _config.ShipPredictionHyperbolicHorizonMaxSec;
     }
 
+    /// <summary>
+    /// Единая валидация горизонта для всех шести точек входа прогноза корабля (тикет 110):
+    /// горизонт неотрицательный и конечный (ValidateForecastArguments) и его конец представим
+    /// игровым временем. Сообщение исключения — прежнее.
+    /// </summary>
+    private double ForecastHorizonEndSec(SideId side, double horizonSec)
+    {
+        var horizonEndSec = _gameTimeSec + horizonSec;
+        if (!double.IsFinite(horizonEndSec))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(horizonSec),
+                horizonSec,
+                "The forecast horizon exceeds the representable game time.");
+        }
+
+        return horizonEndSec;
+    }
+
+    /// <summary>
+    /// Синхронный путь прогноза — тонкий адаптер над конвейером кэша (тикет 110): проверить
+    /// аргументы, разрешить тела, найти или завести кэш по ключу, вызвать конвейер публикации
+    /// (<see cref="ShipForecastCache"/>: скольжение, тело рамки, продление, срезы, сборка).
+    /// </summary>
     private ShipPrediction PredictShipCore(
-        SideId side,
+        ShipForecastLine line,
         double horizonSec,
-        EventBody? approachBody,
         int? stepBudget,
         double? wallClockBudgetSec,
         Func<double>? wallClockSec,
-        bool ballistic = false,
-        string? frameBodyId = null,
-        ShipManeuver? previewManeuver = null,
-        string? rebuildKey = null)
+        string? frameBodyId = null)
     {
-        ValidateForecastArguments(side, horizonSec, nameof(horizonSec));
+        ValidateForecastArguments(line.Side, horizonSec, nameof(horizonSec));
 
-        var shipIndex = ShipIndexOf(side);
+        var shipIndex = ShipIndexOf(line.Side);
 
         if (wallClockBudgetSec is { } budgetSec && (!double.IsFinite(budgetSec) || budgetSec <= 0))
         {
@@ -1041,120 +1045,67 @@ public sealed class Simulation
                 nameof(wallClockSec));
         }
 
-        if (previewManeuver is not null && string.IsNullOrEmpty(rebuildKey))
+        if (line.PreviewManeuver is not null && string.IsNullOrEmpty(line.RebuildKey))
         {
             throw new ArgumentException(
                 "A preview maneuver needs a rebuild key: its edits change the trajectory without a generation bump.",
-                nameof(rebuildKey));
+                nameof(line.RebuildKey));
         }
 
-        var horizonEndSec = _gameTimeSec + horizonSec;
-        if (!double.IsFinite(horizonEndSec))
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(horizonSec),
-                horizonSec,
-                "The forecast horizon exceeds the representable game time.");
-        }
+        var horizonEndSec = ForecastHorizonEndSec(line.Side, horizonSec);
 
-        var sideIndex = SideIndexOf(side);
+        var sideIndex = SideIndexOf(line.Side);
         var runtime = _shipRuntimes[shipIndex];
-        // Баллистическая линия (тикет 58): якорное состояние без отложенных приказов, события
-        // сближений не ищутся — у баллистики нет запланированной траектории сближения.
-        // Предпросмотр узла (тикет 81): якорь без приказов, но с виртуальным маневром узла —
-        // орбита после узла считается тем же предрасчётом.
-        var shipState = previewManeuver is not null
-            ? ShipForecastBuilder.StripPlannedOrders(_shipStates[shipIndex]) with { Maneuver = previewManeuver }
-            : ballistic
-                ? ShipForecastBuilder.StripPlannedOrders(_shipStates[shipIndex])
-                : _shipStates[shipIndex];
-        var forecastApproachBody = ballistic || previewManeuver is not null ? null : approachBody;
-        var cacheKey = (side, forecastApproachBody?.Id, ballistic, previewManeuver is not null);
+        var shipState = line.AnchorState(_shipStates[shipIndex]);
+        var forecastApproachBody = line.ForecastApproach(ResolveBody(line.ApproachBodyId));
+        var cacheKey = (line.Side, forecastApproachBody?.Id, line.Ballistic, line.PreviewManeuver is not null);
         if (!_shipForecastCaches.TryGetValue(cacheKey, out var cache)
-            || !string.Equals(cache.RebuildKey, rebuildKey, StringComparison.Ordinal))
+            || !string.Equals(cache.RebuildKey, line.RebuildKey, StringComparison.Ordinal))
         {
             // Тело рамки (тикет 93): явное тело записывается в кэш при постройке; null —
             // якорное правило (доминирующее тело на момент якоря, без правила энергии).
             cache = _shipForecastBuilder.StartCache(
                 shipState,
                 _gameTimeSec,
-                side,
+                line.Side,
                 forecastApproachBody?.Id,
                 _trajectoryGenerations[sideIndex],
                 frameBodyId);
-            cache.RebuildKey = rebuildKey;
+            cache.RebuildKey = line.RebuildKey;
             _shipForecastCaches[cacheKey] = cache;
         }
 
-        _shipForecastBuilder.Slide(cache, shipState, _gameTimeSec);
+        cache.SlideToAnchor(_shipForecastBuilder, shipState, _gameTimeSec);
 
         // Тело рамки (тикет 93): явное тело перебазирует узлы по эфемеридам; null — якорное
-        // правило (доминирующее тело в точке корабля на момент якоря, без правила энергии),
-        // пересчитываемое на каждый вызов вслед за скольжением якоря. И то и другое —
+        // правило, пересчитываемое на каждый вызов вслед за скольжением якоря. И то и другое —
         // RebaseFrameBody, без переинтегрирования: покрытие и поколение кэша сохраняются.
-        var frameBody = frameBodyId is not null
-            ? _shipForecastBuilder.ResolveFrameBody(frameBodyId)
-            : _shipForecastBuilder.ChooseFrameBody(shipState, _gameTimeSec);
-        _shipForecastBuilder.RebaseFrameBody(cache, frameBody);
+        var frameBody = frameBodyId is not null ? _shipForecastBuilder.ResolveFrameBody(frameBodyId) : null;
+        cache.RebaseFrameTo(_shipForecastBuilder, frameBody, shipState, _gameTimeSec);
 
-        cache.LastHorizonEndGameTimeSec = horizonEndSec;
-        var extended = false;
-        if (cache.CoveredUntilGameTimeSec < horizonEndSec - TimeEpsilon)
-        {
-            _shipForecastBuilder.Extend(
-                cache,
-                runtime.Model,
-                horizonEndSec,
-                forecastApproachBody,
-                stepBudget,
-                wallClockBudgetSec,
-                wallClockSec);
-            extended = true;
-        }
+        var (extended, complete) = cache.ExtendToHorizon(
+            _shipForecastBuilder,
+            runtime.Model,
+            horizonEndSec,
+            forecastApproachBody,
+            stepBudget,
+            wallClockBudgetSec,
+            wallClockSec,
+            _trajectoryGenerations[sideIndex]);
 
-        // Полное покрытие отвечает текущему поколению: хвост после изменения достроен и линия снова
-        // свежая. Неполное — отвечает поколению, при котором покрытие в последний раз было полным:
-        // пока оно отстаёт, хвост после изменения траектории ещё недостроен и помечается «устарел».
-        var complete = cache.CoveredUntilGameTimeSec >= horizonEndSec - TimeEpsilon;
-        if (complete)
-        {
-            cache.CompleteGeneration = _trajectoryGenerations[sideIndex];
-        }
+        var (nodeCount, eventCount) = cache.TrimToHorizon(horizonEndSec);
 
-        // Срез кэша по запрошенному горизонту: укорачивание горизонта (зум) не переинтегрирует
-        // линию, наружные узлы остаются в кэше для возврата к дальнему обзору.
-        var nodeCount = cache.Nodes.Count;
-        while (nodeCount > 1 && cache.Nodes[nodeCount - 1].GameTimeSec > horizonEndSec + TimeEpsilon)
-        {
-            nodeCount--;
-        }
-
-        var eventCount = cache.Events.Count;
-        while (eventCount > 0 && cache.Events[eventCount - 1].GameTimeSec > horizonEndSec + TimeEpsilon)
-        {
-            eventCount--;
-        }
-
-        return new ShipPrediction
-        {
-            AnchorGameTimeSec = _gameTimeSec,
-            AnchorStateHash = ComputeStateHash(ChooseStepSec()),
-            HorizonEndGameTimeSec = horizonEndSec,
-            ComputedUntilGameTimeSec = Math.Min(cache.CoveredUntilGameTimeSec, horizonEndSec),
-            Stop = complete ? PredictionStop.ReachedHorizon : cache.LastStop,
-            StepCount = extended ? cache.LastStepCount : 0,
-            // Срез без копирования: массив из 200 000 узлов на каждый кадр — ~50 МБ мусора
-            // и сборки Gen2 (тикет 42). Снимок живёт один кадр, кэш мутирует только в момент
-            // следующего вызова PredictShip.
-            Nodes = new ShipForecastNodeView(cache.Nodes, nodeCount),
-            // Сегменты с габаритами — для отсечения невидимых блоков в кадре (тикет 56).
-            Segments = PredictionSegment.Build(cache.Nodes, nodeCount),
-            Events = cache.Events.Take(eventCount).ToArray(),
-            ApproachBodyId = forecastApproachBody?.Id,
-            FrameBodyId = cache.FrameBody.Id,
-            Side = side,
-            Generation = complete ? _trajectoryGenerations[sideIndex] : cache.CompleteGeneration,
-        };
+        return cache.AssemblePrediction(
+            _gameTimeSec,
+            ComputeStateHash(ChooseStepSec()),
+            horizonEndSec,
+            line.Side,
+            forecastApproachBody?.Id,
+            _trajectoryGenerations[sideIndex],
+            complete,
+            extended,
+            nodeCount,
+            eventCount);
     }
 
     /// <summary>
@@ -2811,47 +2762,10 @@ public sealed class Simulation
                 continue;
             }
 
-            while (cache.Nodes.Count > 0 && cache.Nodes[^1].GameTimeSec >= changePointGameTimeSec - TimeEpsilon)
-            {
-                cache.Nodes.RemoveAt(cache.Nodes.Count - 1);
-            }
-
-            while (cache.Events.Count > 0 && cache.Events[^1].GameTimeSec >= changePointGameTimeSec - TimeEpsilon)
-            {
-                cache.Events.RemoveAt(cache.Events.Count - 1);
-            }
-
-            if (restartState is { } restart)
-            {
-                // Хвост начинается заново с узла в точке изменения; рамка узла — по правилу
-                // кэша (тикет 82).
-                cache.Nodes.Add(_shipForecastBuilder.BuildNode(cache, restart, changePointGameTimeSec));
-                cache.CoveredUntilGameTimeSec = changePointGameTimeSec;
-            }
-            else if (tailManeuver is { } maneuver && cache.Nodes.Count > 0)
-            {
-                // Берег от последнего узла до начала разворота не изменился; маневр встанет
-                // на последний сохранённый узел, и продление продолжит траекторию оттуда.
-                var last = cache.Nodes[^1];
-                cache.Nodes[^1] = last with { State = last.State with { Maneuver = maneuver } };
-                cache.CoveredUntilGameTimeSec = last.GameTimeSec;
-            }
-            else if (cache.Nodes.Count > 0)
-            {
-                cache.CoveredUntilGameTimeSec = cache.Nodes[^1].GameTimeSec;
-            }
-            else
-            {
-                // Узлов не осталось: следующий прогноз пересоберёт кэш от показанного состояния.
-                cache.CoveredUntilGameTimeSec = double.NegativeInfinity;
-            }
-
-            // Покрытие всё ещё достаёт до запрошенного горизонта — линия целиком отвечает новому
-            // поколению и «устаревшей» не считается.
-            if (cache.CoveredUntilGameTimeSec >= cache.LastHorizonEndGameTimeSec - TimeEpsilon)
-            {
-                cache.CompleteGeneration = generation;
-            }
+            // Конвейер среза хвоста приказом (тикет 110): три исхода — перезапуск от заданного
+            // состояния, хвостовой маневр на последнем сохранённом узле, простое усечение —
+            // и подъём поколения полноты живут в ShipForecastCache.SliceTail.
+            cache.SliceTail(_shipForecastBuilder, changePointGameTimeSec, restartState, tailManeuver, generation);
         }
     }
 

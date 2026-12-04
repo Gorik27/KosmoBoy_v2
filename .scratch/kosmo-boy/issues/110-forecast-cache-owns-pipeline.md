@@ -1,7 +1,7 @@
 # 110. ShipForecastCache — единственный владелец конвейера публикации прогноза (синхронный путь)
 
 Type: task
-Status: open
+Status: resolved
 Blocked by: 109
 
 ## Question
@@ -30,7 +30,50 @@ Blocked by: 109
 
 ## Приёмка
 
-- [ ] Тесты тикета 109 зелёные без правок (в том числе `Known_` — расхождения не изменились); весь набор зелёный.
-- [ ] В `Simulation.cs` поля кэша (`Nodes`, `Events`, `CoveredUntilGameTimeSec`, `CompleteGeneration`, `LastHorizonEndGameTimeSec`) читаются и пишутся только в кэше и его синхронном адаптере; логика скольжения, продления, среза и сборки в `PredictShipCore` и точках входа не осталась. В `ShipForecastJob.cs` — без ограничений до тикета 111.
-- [ ] Headless-кадр фиксированного сценария (файл сценария из `.scratch/shots/`, рецепт `docs/agents/ui-automation.md`) с `--settle-prediction` — синхронный путь — до и после тикета совпадает пиксельно, кроме показаний часов.
-- [ ] Тесты зелёные прямым вызовом `tests\KosmoBoy.Sim.Tests\bin\Debug\net10.0\KosmoBoy.Sim.Tests.exe`; сборка в песочнице с `DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1`, `-nodeReuse:false -m:1`, `-p:NuGetAudit=false`; один коммит; после закрытия — публикация сборки (`scripts\publish.ps1`).
+- [x] Тесты тикета 109 зелёные без правок (в том числе `Known_` — расхождения не изменились); весь набор зелёный.
+- [x] В `Simulation.cs` поля кэша (`Nodes`, `Events`, `CoveredUntilGameTimeSec`, `CompleteGeneration`, `LastHorizonEndGameTimeSec`) читаются и пишутся только в кэше и его синхронном адаптере; логика скольжения, продления, среза и сборки в `PredictShipCore` и точках входа не осталась. В `ShipForecastJob.cs` — без ограничений до тикета 111.
+- [x] Headless-кадр фиксированного сценария (файл сценария из `.scratch/shots/`, рецепт `docs/agents/ui-automation.md`) с `--settle-prediction` — синхронный путь — до и после тикета совпадает пиксельно, кроме показаний часов.
+- [x] Тесты зелёные прямым вызовом `tests\KosmoBoy.Sim.Tests\bin\Debug\net10.0\KosmoBoy.Sim.Tests.exe`; сборка в песочнице с `DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1`, `-nodeReuse:false -m:1`, `-p:NuGetAudit=false`; один коммит; после закрытия — публикация сборки (`scripts\publish.ps1`).
+
+## Answer
+
+### Что сделано
+
+`ShipForecastCache` стал глубоким модулем — единственным владельцем конвейера публикации линии на синхронном пути; `Simulation.PredictShipCore` — тонкий адаптер. Поведение для вызывающих не меняется: тесты тикета 109 зелёные без правок (16 штук, включая `Known_`), весь набор 487/487 (было 477/477 + 10 новых тестов конвейера).
+
+### Дизайн
+
+**Конвейер в кэше** (`src/KosmoBoy.Sim/ShipForecastCache.cs`) — новые методы, каждый закрывает один шаг публикации, строитель (`ShipForecastBuilder`) передаётся вызовом, кэш ссылки на него не хранит:
+
+- `SlideToAnchor(builder, shipState, anchorGameTimeSec)` — скольжение к якорю вызова (прошедшие узлы выбрасываются, тикет 40).
+- `RebaseFrameTo(builder, frameBody, shipState, anchorGameTimeSec)` — назначение тела рамки (тикет 93): явное тело уже разрешено вызывающим через `ResolveFrameBody`, null — якорное правило (`ChooseFrameBody`); пересчёт узлов по эфемеридам без переинтегрирования.
+- `ExtendToHorizon(builder, model, horizonEnd, approachBody, stepBudget, wallClockBudgetSec, wallClockSec, currentGeneration) → (Extended, Complete)` — продление в бюджете плюс учёт поколения полноты: полное покрытие поднимает `CompleteGeneration` до текущего, неполное оставляет поколение последнего полного покрытия («прогноз устарел»).
+- `TrimToHorizon(horizonEnd) → (NodeCount, EventCount)` — срез по горизонту: укорачивание (зум) не переинтегрирует линию, якорь всегда остаётся.
+- `SliceTail(builder, changePoint, restartState, tailManeuver, generation)` — срез хвоста приказом с теми же тремя исходами, что были у `InvalidateShipForecast`: перезапуск от заданного состояния (узел в точке изменения), хвостовой маневр на последнем сохранённом узле, простое усечение; пустой кэш — покрытие «минус бесконечность»; покрытие, достающее до горизонта, поднимает поколение полноты.
+- `AssemblePrediction(anchorTimeSec, anchorStateHash, horizonEnd, side, approachBodyId, currentGeneration, complete, extended, nodeCount, eventCount)` — сборка `ShipPrediction`: узлы видом без копирования (`ShipForecastNodeView`, тикет 42), сегменты с габаритами (тикет 56), поколение публикации по полноте покрытия.
+
+Примитивы интегрирования (`StartCache`/`Slide`/`RebaseFrameBody`/`Extend`/`BuildNode`) остались в `ShipForecastBuilder` — оркестрация теперь только в кэше.
+
+**Одно описание линии для шести точек входа** — `Simulation.ShipForecastLine` (закрытая запись: `Side`, `ApproachBodyId`, `Ballistic`, `PreviewManeuver`, `RebuildKey`) с двумя выводами: `AnchorState(displayedState)` (расчётная — состояние как есть; баллистическая и предпросмотр — без отложенных приказов; предпросмотр ещё и с виртуальным маневром) и `ForecastApproach(approachBody)` (события сближений — атрибут только расчётной линии). Три синхронные точки входа строят запись и зовут `PredictShipCore(line, …)`; три снимающие задание зовут общий `CaptureShipForecastJobCore(line, horizonSec, anchorStateHash, wallClockSec, frameBodyId, generation)` — прежние тела трёх `Capture*` (по три копии валидации и сборки задания) схлопнулись в один метод.
+
+**Валидация в одном месте** — общая `ValidateForecastArguments` плюс новый `ForecastHorizonEndSec(side, horizonSec)` (представимость конца горизонта, сообщение исключения прежнее) для всех шести точек входа; непустой хеш якоря — в `CaptureShipForecastJobCore` (у синхронного пути хеша нет), бюджет часов и ключ пересборки предпросмотра — в соответствующих ядрах, куда они применимы. Сообщения исключений на английском, смысл не изменён.
+
+**Адаптер** `PredictShipCore`: валидация → якорное состояние и тело сближения из описания линии → поиск или завод кэша по ключу `(side, approachBodyId, ballistic, preview)` со сравнением `RebuildKey` (единственное поле кэша, которого адаптер ещё касается) → `SlideToAnchor` → `RebaseFrameTo` → `ExtendToHorizon` → `TrimToHorizon` → `AssemblePrediction`. Поля `Nodes`/`Events`/`CoveredUntilGameTimeSec`/`CompleteGeneration`/`LastHorizonEndGameTimeSec` в `Simulation.cs` больше нигде не читаются и не пишутся. `InvalidateShipForecast` зовёт `cache.SliceTail` для каждого кэша стороны. `ShipForecastJob.cs` (продюсер) не тронут — поля кэша остались `internal`, перевод продюсера и закрытие полей — тикет 111 (схема «сначала расширить — потом сжать»).
+
+### Где TDD
+
+TDD на новом шве: `tests/KosmoBoy.Sim.Tests/ShipForecastCachePipelineTests.cs` (10 тестов) написаны до методов конвейера и падали на отсутствующих членах (красная фаза), затем реализованы (зелёная). Кэш добывается рефлексией из приватного словаря `Simulation._shipForecastCaches` после `PredictShip`, строитель — внутренним свойством `ShipForecastJob.Builder` (тот же экземпляр, что у адаптера). Покрыты: три исхода среза хвоста приказом (+ пустой кэш), подъём и удержание поколения полноты при срезе, срез по горизонту (подсчёт вручную), продление с истёкшими часами (неполное — поколение полноты не тронуто) и полное (поколение стало текущим), сборка прогноза в полном и неполном вариантах. Скользжение и перебаза рамки — тонкие обёртки над примитивами: их поведение уже накрыто характеризационными тестами тикета 109 (паритет линий и поводов пересборки), отдельных тестов не заводилось.
+
+### Проверка
+
+- Сборка: `export DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1 && dotnet build KosmoBoy.sln -nodeReuse:false -m:1 -p:NuGetAudit=false` — 0 ошибок, 0 предупреждений.
+- Тесты: `tests/KosmoBoy.Sim.Tests/bin/Debug/net10.0/KosmoBoy.Sim.Tests.exe` — `Total: 487, Errors: 0, Failed: 0` (до тикета 477/477; тесты 109 без правок).
+- Кадры «до»: `.scratch/shots/baseline-110/settle.png` и `.scratch/shots/baseline-110/live.png` (команды в `.scratch/shots/baseline-110/README.txt`; сценарий `content/scenarios/ship-korvet.json`, приказ `.scratch/shots/burn.json`, `--time 400000 --view helio --mpp 1.13e9`; на кадре расчётная линия с метками сближений и баллистическая дуга). Кадр «после»: `.scratch/shots/after-110/settle.png`, те же аргументы с `--settle-prediction`.
+- Сравнение попиксельно (Pillow, маска часов — верхняя левая панель 420×30): 0 различающихся пикселей всего, 0 внутри маски, 0 снаружи — кадры совпали целиком, включая часы.
+- Обзор кода: скилл `code-review` требует параллельных субагентов, недоступных на глубине делегирования, — выполнен эквивалентный двухосевой обзор (стандарты репозитория по `AGENTS.md` и соответствие Приёмке). Найденное и исправленное: дублирование проверки представимости горизонта в двух ядрах — вынесено в `ForecastHorizonEndSec`. Нарушений стандартов и отступлений от Приёмки не осталось.
+
+### Отступления и что осталось
+
+- `Known_`-расхождения тикета 109 не исправлялись (не входит в тикет) — фиксируются и после рефакторинга.
+- Продюсер продолжает писать в поля кэша напрямую — тикет 111; после его закрытия поля можно сделать приватными.
+- В `CaptureShipForecastJobCore` имя параметра в исключении о пустом ключе пересборки изменилось с `rebuildKey` на `RebuildKey` (сообщение и смысл прежние); публичные сигнатуры `Simulation` не менялись.
