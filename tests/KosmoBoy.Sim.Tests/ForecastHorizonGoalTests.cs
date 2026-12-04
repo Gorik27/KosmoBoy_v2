@@ -118,3 +118,197 @@ public sealed class ForecastHorizonGoalTests
             $"Горизонт {goal:0} с не покрывает узел на {nodeLeadSec:0} с плюс виток.");
     }
 }
+
+/// <summary>
+/// Точка входа политики горизонта (тикет 107): экранная ветка считается внутри, а правило
+/// рамки звезды (тикеты 105, 106) применяется в одном месте — планетно-доминируемый корабль
+/// в гелио-рамке не включает экранную ветку, пока орбита (или орбита после узла) замкнута.
+/// </summary>
+public sealed class ForecastHorizonEntryRuleTests
+{
+    private const double HyperbolicCeilingSec = 20 * 365.25 * 86_400;
+
+    private static ShipSnapshot Ship(string dominantBodyId, double? orbitPeriodSec) => new()
+    {
+        State = new ShipState
+        {
+            Side = new SideId("player"),
+            Motion = new ProbeState(new Vec2(0, 6_678_000), new Vec2(7_730, 0)),
+            AngleRad = 0,
+            AngularVelocityRadPerSec = 0,
+            Tanks = Array.Empty<TankState>(),
+            TankOrder = Array.Empty<int>(),
+            AmmoCount = 0,
+            DecoyCount = 0,
+        },
+        ShipId = "korvet",
+        ShipName = "Корвёт",
+        DefinitionFingerprint = "test",
+        Tanks = Array.Empty<TankSnapshot>(),
+        Performance = new ShipPerformance
+        {
+            WetMassKg = 418_000,
+            DryMassKg = 418_000,
+            AmmoMassKg = 0,
+            DecoyCount = 0,
+            DecoyMassKg = 0,
+            MainPropellantKg = 0,
+            MainPropellantCapacityKg = 0,
+            RcsPropellantKg = 0,
+            RcsPropellantCapacityKg = 0,
+            DeltaVWithJettisonMS = 0,
+            DeltaVWithoutJettisonMS = 0,
+            FullThrustTimeSec = 0,
+            FullThrustAccelerationMPerS2 = 0,
+            ThrustN = 0,
+            MainMassFlowKgPerSec = 0,
+            MomentOfInertiaKgM2 = 0,
+            CurrentThrustN = 0,
+            CurrentAccelerationMPerS2 = 0,
+            RcsTorqueNm = 0,
+            GyroTorqueNm = 0,
+            RcsEnabled = false,
+            RcsMassFlowKgPerSecPerNm = 0,
+            RcsHalfTurnPropellantKg = 0,
+            RcsHalfTurnCount = 0,
+        },
+        DominantBodyId = dominantBodyId,
+        RelativeState = new ProbeState(new Vec2(0, 6_678_000), new Vec2(7_730, 0)),
+        Orbit = new ShipOrbit
+        {
+            BodyId = dominantBodyId,
+            BodyName = dominantBodyId,
+            IsClosed = orbitPeriodSec is not null,
+            SemiMajorAxisM = 6_678_000,
+            Eccentricity = 0,
+            PeriapsisRadiusM = 6_678_000,
+            ApoapsisRadiusM = orbitPeriodSec is not null ? 6_678_000 : null,
+            PeriapsisLongitudeRad = 0,
+            MeanAnomalyRad = 0,
+            PeriodSec = orbitPeriodSec,
+        },
+        SolarOrbit = new ShipOrbit
+        {
+            BodyId = "sun",
+            BodyName = "Солнце",
+            IsClosed = true,
+            SemiMajorAxisM = 1.496e11,
+            Eccentricity = 0,
+            PeriapsisRadiusM = 1.496e11,
+            ApoapsisRadiusM = 1.496e11,
+            PeriapsisLongitudeRad = 0,
+            MeanAnomalyRad = 0,
+            PeriodSec = 365.25 * 86_400,
+        },
+    };
+
+    [Fact]
+    public void Planet_bound_ship_in_solar_frame_excludes_the_screen_branch()
+    {
+        // Гелио-зум дал бы экранной ветке десятки лет (тикет 105): орбита замкнута —
+        // горизонт меряется планетным витком, экранная ветка не входит.
+        const double periodSec = 5_430.92;
+        var goal = ForecastHorizon.HorizonGoalSec(
+            Ship("earth", periodSec),
+            starId: "sun",
+            frameBodyId: "sun",
+            screenSpanM: 1e10, // экранная ветка при скорости 1 м/с была бы 2e10 с
+            relativeSpeedMS: 1,
+            currentPeriodSec: periodSec,
+            plannedPeriodSec: null,
+            plannedHasEstimate: false,
+            hyperbolicCeilingSec: HyperbolicCeilingSec);
+        Assert.Equal(periodSec * 1.05, goal, 6);
+    }
+
+    [Fact]
+    public void Planet_bound_ship_in_solar_frame_with_open_orbit_keeps_the_screen_branch()
+    {
+        // Уход от планеты (тикет 53, дефект A тикета 107): орбита после узла незамкнута —
+        // экранная ветка входит с полом и потолком гиперболы.
+        var goal = ForecastHorizon.HorizonGoalSec(
+            Ship("earth", null),
+            starId: "sun",
+            frameBodyId: "sun",
+            screenSpanM: 2_000,
+            relativeSpeedMS: 1,
+            currentPeriodSec: null,
+            plannedPeriodSec: null,
+            plannedHasEstimate: false,
+            hyperbolicCeilingSec: HyperbolicCeilingSec,
+            extraLeadSec: 3_600);
+        Assert.Equal(2_000 * 2 + 3_600, goal, 6);
+    }
+
+    [Fact]
+    public void Planet_bound_ship_in_solar_frame_with_open_orbit_is_capped_by_the_ceiling()
+    {
+        // Потолок гиперболы — предохранитель расчёта и в точке входа тоже.
+        var goal = ForecastHorizon.HorizonGoalSec(
+            Ship("earth", null),
+            starId: "sun",
+            frameBodyId: "sun",
+            screenSpanM: 1e12,
+            relativeSpeedMS: 1,
+            currentPeriodSec: null,
+            plannedPeriodSec: null,
+            plannedHasEstimate: false,
+            hyperbolicCeilingSec: HyperbolicCeilingSec);
+        Assert.Equal(HyperbolicCeilingSec, goal, 6);
+    }
+
+    [Fact]
+    public void Star_dominant_ship_in_solar_frame_keeps_the_screen_branch()
+    {
+        // Корабль, доминируемый звездой (тикет 101): правило планетного витка не применяется,
+        // экранная ветка входит в гиперболический горизонт.
+        var goal = ForecastHorizon.HorizonGoalSec(
+            Ship("sun", null),
+            starId: "sun",
+            frameBodyId: "sun",
+            screenSpanM: 2_000,
+            relativeSpeedMS: 1,
+            currentPeriodSec: null,
+            plannedPeriodSec: null,
+            plannedHasEstimate: false,
+            hyperbolicCeilingSec: HyperbolicCeilingSec);
+        Assert.Equal(2_000 * 2, goal, 6);
+    }
+
+    [Fact]
+    public void Planet_bound_ship_in_body_frame_keeps_the_screen_branch()
+    {
+        // В рамке тела (планетный вид) экранной веткой меряется не виток: правило только
+        // для гелио-рамки, и при короткой экранной ветке она участвует наравне с витком.
+        const double periodSec = 5_430.92;
+        var goal = ForecastHorizon.HorizonGoalSec(
+            Ship("earth", periodSec),
+            starId: "sun",
+            frameBodyId: "earth",
+            screenSpanM: 1e10,
+            relativeSpeedMS: 1,
+            currentPeriodSec: periodSec,
+            plannedPeriodSec: null,
+            plannedHasEstimate: false,
+            hyperbolicCeilingSec: HyperbolicCeilingSec);
+        Assert.Equal(1e10 * 2, goal, 6);
+    }
+
+    [Fact]
+    public void Escaping_plan_from_a_closed_orbit_reaches_the_ceiling_in_solar_frame()
+    {
+        // Смешанный случай (тикет 104) в гелио-рамке: план есть и уводит на гиперболу —
+        // экранная ветка не входит (орбита замкнута), расчёт продлевается до потолка.
+        var goal = ForecastHorizon.HorizonGoalSec(
+            Ship("earth", 5_430.92),
+            starId: "sun",
+            frameBodyId: "sun",
+            screenSpanM: 1e10,
+            relativeSpeedMS: 1,
+            currentPeriodSec: 5_430.92,
+            plannedPeriodSec: null,
+            plannedHasEstimate: true,
+            hyperbolicCeilingSec: HyperbolicCeilingSec);
+        Assert.Equal(HyperbolicCeilingSec, goal, 6);
+    }
+}

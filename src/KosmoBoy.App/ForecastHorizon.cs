@@ -15,14 +15,22 @@ using KosmoBoy.Sim;
 internal static class ForecastHorizon
 {
     /// <summary>
+    /// Корабль доминируется не звездой и имеет замкнутую орбиту вокруг доминирующего тела
+    /// (тикет 56; в рамке звезды — эпицикл, тикет 105): виток такого корабля меряется
+    /// планетой. Звезда без идентификатора (null) планетой не считается — предикат ложен.
+    /// </summary>
+    /// <param name="ship">Снимок своего корабля с орбитами вокруг доминирующего тела и Солнца.</param>
+    /// <param name="starId">Идентификатор звезды карты; null — звезды нет в картине.</param>
+    public static bool PlanetBound(KosmoBoy.Sim.ShipSnapshot ship, string? starId) =>
+        ship.DominantBodyId != starId && ship.Orbit.PeriodSec is { };
+
+    /// <summary>
     /// Период орбиты, которым замыкается горизонт прогноза; null — замкнутой орбиты нет.
     /// </summary>
     /// <param name="ship">Снимок своего корабля с орбитами вокруг доминирующего тела и Солнца.</param>
     /// <param name="starId">Идентификатор звезды карты; null — звезды нет в картине.</param>
     public static double? ClosedPeriodSec(KosmoBoy.Sim.ShipSnapshot ship, string? starId) =>
-        ship.DominantBodyId != starId && ship.Orbit.PeriodSec is { } planetPeriodSec
-            ? planetPeriodSec
-            : ship.SolarOrbit.PeriodSec;
+        PlanetBound(ship, starId) ? ship.Orbit.PeriodSec : ship.SolarOrbit.PeriodSec;
 
     /// <summary>
     /// Отображаемый горизонт прогноза (тикеты 60, 63). Расчёт остаётся с запасом 1,05 периода,
@@ -86,6 +94,52 @@ internal static class ForecastHorizon
         }
 
         return goalSec + extraLeadSec;
+    }
+
+    /// <summary>
+    /// Точка входа политики горизонта (тикет 107): экранная ветка вычисляется здесь из
+    /// экранного размаха и относительной скорости, а правило рамки звезды (тикеты 105, 106)
+    /// применяется в одном месте — планетно-доминируемый корабль в гелио-рамке меряет виток
+    /// планетой, и экранная ветка (при гелио-зуме — годовая дуга) в расчётный горизонт не
+    /// входит, пока обе линии замыкаются орбитой вокруг планеты. Уход от планеты (горизонт
+    /// узла с незамкнутой орбитой после узла, <paramref name="currentPeriodSec"/> — null)
+    /// идёт прежним путём: линия после узла замыкается по правилам тикетов 53/82.
+    /// </summary>
+    /// <param name="ship">Снимок своего корабля с орбитами вокруг доминирующего тела и Солнца.</param>
+    /// <param name="starId">Идентификатор звезды карты; null — звезды нет в картине.</param>
+    /// <param name="frameBodyId">Тело рамки линии прогноза (по уровню вида, тикет 93).</param>
+    /// <param name="screenSpanM">Экранный размах по большей стороне окна, метры.</param>
+    /// <param name="relativeSpeedMS">Относительная скорость корабля в рамке, м/с.</param>
+    /// <param name="currentPeriodSec">Период текущей орбиты (или орбиты после узла); null — незамкнута.</param>
+    /// <param name="plannedPeriodSec">Период финальной орбиты плана; null — оценки нет.</param>
+    /// <param name="plannedHasEstimate">Есть ли опубликованный план (финальная орбита оценена).</param>
+    /// <param name="hyperbolicCeilingSec">Потолок гиперболы (предохранитель расчёта).</param>
+    /// <param name="extraLeadSec">Время до узла; 0 для баллистики и плановой линии.</param>
+    public static double HorizonGoalSec(
+        KosmoBoy.Sim.ShipSnapshot ship,
+        string? starId,
+        string? frameBodyId,
+        double screenSpanM,
+        double relativeSpeedMS,
+        double? currentPeriodSec,
+        double? plannedPeriodSec,
+        bool plannedHasEstimate,
+        double hyperbolicCeilingSec,
+        double extraLeadSec = 0)
+    {
+        var screenBranchSec = relativeSpeedMS > 1e-6 && screenSpanM > 0
+            ? (screenSpanM * 2) / relativeSpeedMS
+            : 0;
+        var solarPlanetRule = starId is not null
+            && string.Equals(frameBodyId, starId, StringComparison.Ordinal)
+            && PlanetBound(ship, starId);
+        return GoalSec(
+            solarPlanetRule && currentPeriodSec is not null ? 0 : screenBranchSec,
+            currentPeriodSec,
+            plannedPeriodSec,
+            plannedHasEstimate,
+            hyperbolicCeilingSec,
+            extraLeadSec);
     }
 
     /// <summary>Нижний пол горизонта гиперболы, секунды (тикет 101).</summary>

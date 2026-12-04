@@ -1,0 +1,24 @@
+﻿{
+  "format_version": 2,
+  "id": "frame82-entry",
+  "name": "Frame82: apoapsis of stretched orbit",
+  "system": "sol",
+  "epoch_unix_s": 4102444800,
+  "sides": [
+    {
+      "id": "player",
+      "name": "Player",
+      "ship": "korvet",
+      "start": {
+        "around": "earth",
+        "angle_rad": 0,
+        "orbit": {
+          "semi_major_axis_m": 200000000,
+          "eccentricity": 0.5,
+          "periapsis_longitude_rad": 0,
+          "mean_anomaly_rad": 3.141592653589793
+        }
+      }
+    }
+  ]
+}

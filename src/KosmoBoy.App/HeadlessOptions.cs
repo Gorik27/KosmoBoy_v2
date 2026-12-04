@@ -7,7 +7,11 @@ namespace KosmoBoy.App;
 /// <param name="SettlePrediction">
 /// Прогноз считается синхронно до полного горизонта: бюджет 8 мс/кадр отключается.
 /// </param>
-internal sealed record HeadlessOptions(bool SettlePrediction);
+/// <param name="LiveFrames">
+/// Прогноз считается живой асинхронной веткой (тикет 107): N прогонов кадрового обновления
+/// с фоновыми работниками вместо синхронного расчёта.
+/// </param>
+internal sealed record HeadlessOptions(bool SettlePrediction, int LiveFrames = 0);
 
 /// <summary>
 /// Разбор имени вида приказа из данных (snake_case, как в JSON) в <see cref="OrderKind"/>.

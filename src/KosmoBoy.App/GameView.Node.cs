@@ -1379,34 +1379,38 @@ internal sealed partial class GameView
         return Math.Max(60, NodeGoalSec(ctx.PostPeriodSec, leadSec));
     }
 
-    /// <summary>Расчётный горизонт узла через общую формулу (тикет 104).</summary>
-    private double NodeGoalSec(double? postPeriodSec, double leadSec) =>
-        ForecastHorizon.GoalSec(
-            screenBranchSec: ScreenBranchSec(),
-            currentPeriodSec: postPeriodSec,
+    /// <summary>Расчётный горизонт узла через единую точку входа политики горизонта
+    /// <see cref="ForecastHorizon.HorizonGoalSec"/> (тикеты 104, 107): экранная ветка и
+    /// правило рамки звезды (тикеты 105, 106) считаются внутри.</summary>
+    private double NodeGoalSec(double? postPeriodSec, double leadSec)
+    {
+        var starId = Bodies.FirstOrDefault(body => body.IsStar)?.Id;
+        var ceilingSec = HyperbolicCeilingSecForNode();
+        var frameBodyId = ForecastFrameBodyId();
+        if (OwnShip is not { } nodeShip)
+        {
+            // Своего корабля нет: экранной ветки нет, горизонт — время до узла плюс виток.
+            return ForecastHorizon.GoalSec(
+                screenBranchSec: 0,
+                currentPeriodSec: postPeriodSec,
+                plannedPeriodSec: null,
+                plannedHasEstimate: false,
+                hyperbolicCeilingSec: ceilingSec,
+                extraLeadSec: leadSec);
+        }
+
+        var speedMS = RelativeVelocity(nodeShip).Length;
+        return ForecastHorizon.HorizonGoalSec(
+            nodeShip,
+            starId,
+            frameBodyId,
+            ScreenSpanM(),
+            speedMS,
+            postPeriodSec,
             plannedPeriodSec: null,
             plannedHasEstimate: false,
-            hyperbolicCeilingSec: HyperbolicCeilingSecForNode(),
+            hyperbolicCeilingSec: ceilingSec,
             extraLeadSec: leadSec);
-
-    /// <summary>Экранная ветка: время пересечения экрана при текущей скорости (тикет 52).</summary>
-    private double ScreenBranchSec()
-    {
-        if (OwnShip is not { } ship)
-        {
-            return 0;
-        }
-
-        var speedMS = RelativeVelocity(ship).Length;
-        if (speedMS <= 1e-6)
-        {
-            return 0;
-        }
-
-        var viewportWidth = Bounds.Width > 0 ? Bounds.Width : 1280;
-        var viewportHeight = Bounds.Height > 0 ? Bounds.Height : 720;
-        var screenSpanM = Math.Max(viewportWidth, viewportHeight) * _camera.MetersPerPixel;
-        return (screenSpanM * 2) / speedMS;
     }
 
     /// <summary>Потолок гиперболы для узла: тот же предохранитель, что у прогноза корабля.</summary>
@@ -1819,14 +1823,19 @@ internal sealed partial class GameView
 
         // После узла: маркеры орбиты с Δv; на фазах исполнения плана — орбита финального
         // участка численного планового прогноза (тикет 90), поэтому маркеры лежат на
-        // плановой линии. Позиция задаётся телом узла, вид не важен (гелиоцентрический вид
-        // показывает те же маркеры у тела узла).
+        // плановой линии. Элементы орбиты заданы относительно тела узловой рамки
+        // (ctx.Frame.BodyId), поэтому и центр маркеров — это тело (тикет 107, дефект B:
+        // в гелио-виде тело рамки линии — Солнце, планетные радиусы от него ложились
+        // внутрь солнечного диска).
         var post = ctx.PostElements;
         if (post.Kind != NodeOrbitKind.Ellipse || !EccentricityVisible(post.Eccentricity))
         {
             return;
         }
 
+        var postBody = FindFrameBody(ctx.Frame.BodyId);
+        var postCenterM = postBody?.PositionM ?? ctx.FramePositionM;
+        var postBodyRadiusM = postBody?.RadiusM ?? ctx.Frame.BodyRadiusM;
         var postPeriod = ctx.PostPeriodSec ?? post.PeriodSec!.Value;
         var markerStart = Math.Max(ctx.Node.TimeSec, ctx.NowSec) + 1;
         var postEndSec = ballistic.AnchorGameTimeSec
@@ -1834,21 +1843,21 @@ internal sealed partial class GameView
         var periapsisDirection = new Vec2(Math.Cos(post.PeriapsisArgumentRad), Math.Sin(post.PeriapsisArgumentRad));
         DrawApsisMarker(
             context,
-            ctx.FramePositionM + (post.PeriapsisRadiusM * periapsisDirection),
-            ctx.FramePositionM,
+            postCenterM + (post.PeriapsisRadiusM * periapsisDirection),
+            postCenterM,
             PassTime(post.PeriapsisTimeSec, postPeriod, markerStart),
             postEndSec,
             "перицентр",
-            ctx.Frame.BodyRadiusM,
+            postBodyRadiusM,
             NodeApsisPostBrush);
         DrawApsisMarker(
             context,
-            ctx.FramePositionM + (post.ApoapsisRadiusM!.Value * (periapsisDirection * -1)),
-            ctx.FramePositionM,
+            postCenterM + (post.ApoapsisRadiusM!.Value * (periapsisDirection * -1)),
+            postCenterM,
             PassTime(post.PeriapsisTimeSec + (postPeriod / 2), postPeriod, markerStart),
             postEndSec,
             "апоцентр",
-            ctx.Frame.BodyRadiusM,
+            postBodyRadiusM,
             NodeApsisPostBrush);
     }
 

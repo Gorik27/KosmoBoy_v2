@@ -1,0 +1,7 @@
+{
+  "kind": "burn",
+  "arguments": {
+    "preset": "retrograde",
+    "delta_v_m_s": 2500
+  }
+}

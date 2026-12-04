@@ -15,12 +15,15 @@ internal sealed record ScreenshotOptions(
     int Height,
     ViewLevel View,
     double? MetersPerPixel,
-    bool SettlePrediction);
+    bool SettlePrediction,
+    int LiveFrames,
+    string? TargetBodyId = null);
 
 /// <summary>
 /// Разбор командной строки headless-скриншота:
 /// <c>KosmoBoy --screenshot &lt;scenario.json&gt; --out &lt;shot.png&gt; [--time сек] [--order json]
-/// [--node json] [--size WxH] [--view ship|planet|helio] [--mpp м/пкс] [--settle-prediction]</c>.
+/// [--node json] [--size WxH] [--view ship|planet|helio] [--mpp м/пкс] [--settle-prediction]
+/// [--live-frames N]</c>.
 /// </summary>
 internal static class ScreenshotArgs
 {
@@ -44,6 +47,8 @@ internal static class ScreenshotArgs
         var view = ViewLevel.Ship;
         double? metersPerPixel = null;
         var settle = false;
+        var liveFramesCount = 0;
+        string? targetBodyId = null;
 
         var index = 0;
         while (index < args.Count)
@@ -174,6 +179,34 @@ internal static class ScreenshotArgs
                     settle = true;
                     break;
 
+                // Прогноз живой веткой (тикет 107): N кадров асинхронного прогноза вместо
+                // синхронного расчёта — детерминированное воспроизведение живого окна.
+                case "--live-frames":
+                    if (!TryValue(args, ref index, argument, out var liveValue, ref error))
+                    {
+                        return false;
+                    }
+
+                    if (!int.TryParse(liveValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var liveFrames)
+                        || liveFrames < 0)
+                    {
+                        error = $"--live-frames expects a non-negative integer, got '{liveValue}'.";
+                        return false;
+                    }
+
+                    liveFramesCount = liveFrames;
+                    break;
+
+                // Прототип тикета 103: цель маркеров в headless-кадре — тело карты по id.
+                case "--target":
+                    if (!TryValue(args, ref index, argument, out var targetValue, ref error))
+                    {
+                        return false;
+                    }
+
+                    targetBodyId = targetValue;
+                    break;
+
                 default:
                     if (argument.StartsWith("--", StringComparison.Ordinal))
                     {
@@ -206,8 +239,17 @@ internal static class ScreenshotArgs
             return false;
         }
 
+        // Взаимоисключающие режимы прогноза (тикет 107): settle считает синхронно, live-frames —
+        // живой веткой; сочетание молча теряло бы семантику settle.
+        if (settle && liveFramesCount > 0)
+        {
+            error = "--settle-prediction and --live-frames are mutually exclusive.";
+            return false;
+        }
+
         options = new ScreenshotOptions(
-            scenario, output, timeSec, order, node, width, height, view, metersPerPixel, settle);
+            scenario, output, timeSec, order, node, width, height, view, metersPerPixel, settle,
+            liveFramesCount, targetBodyId);
         return true;
     }
 

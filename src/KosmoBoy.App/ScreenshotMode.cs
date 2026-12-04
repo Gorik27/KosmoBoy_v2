@@ -60,7 +60,9 @@ internal static class ScreenshotMode
 
     private static int Render(ScreenshotOptions options)
     {
-        var view = new GameView([options.ScenarioPath], new HeadlessOptions(options.SettlePrediction));
+        var view = new GameView(
+            [options.ScenarioPath],
+            new HeadlessOptions(options.SettlePrediction, options.LiveFrames));
         if (view.HeadlessStartupError is { } startupError)
         {
             Console.Error.WriteLine($"screenshot: {startupError}");
@@ -74,14 +76,45 @@ internal static class ScreenshotMode
         }
 
         // Узел манёвра на кадре (тикет 90): до HeadlessAdvanceTo — как игрок до прогона времени.
+        // Живая ветка прогноза (тикет 107): коммит «в план» требует опубликованной баллистической
+        // линии (иначе узел «вне расчётного горизонта»), а живой прогноз появляется через кадры
+        // фоновой задачи — поэтому живой прогон делится на прогрев до узла и добор после.
+        const int LiveWarmupFrames = 15;
+        if (options.LiveFrames > 0)
+        {
+            view.HeadlessSetView(options.View, options.MetersPerPixel);
+            view.HeadlessSetTargetBody(options.TargetBodyId);
+            view.HeadlessAdvanceTo(options.TimeSec);
+            if (options.MetersPerPixel is { } warmupMpp)
+            {
+                view.HeadlessForceMetersPerPixel(warmupMpp);
+            }
+
+            view.RunLivePredictionFrames(Math.Min(LiveWarmupFrames, options.LiveFrames));
+        }
+
         if (options.Node is { } node && !view.TrySetupHeadlessNode(node, out var nodeError))
         {
             Console.Error.WriteLine($"screenshot: {nodeError}");
             return 2;
         }
 
-        view.HeadlessSetView(options.View, options.MetersPerPixel);
-        view.HeadlessAdvanceTo(options.TimeSec);
+        if (options.LiveFrames == 0)
+        {
+            view.HeadlessSetView(options.View, options.MetersPerPixel);
+            // Прототип тикета 103: цель маркеров на кадре задаётся id тела карты.
+            view.HeadlessSetTargetBody(options.TargetBodyId);
+            view.HeadlessAdvanceTo(options.TimeSec);
+            // Прототип тикета 103: масштаб — после прогона, поверх автоподбора уровня.
+            if (options.MetersPerPixel is { } forcedMpp)
+            {
+                view.HeadlessForceMetersPerPixel(forcedMpp);
+            }
+        }
+        else
+        {
+            view.RunLivePredictionFrames(options.LiveFrames - Math.Min(LiveWarmupFrames, options.LiveFrames));
+        }
 
         var size = new Size(options.Width, options.Height);
         view.Measure(size);
