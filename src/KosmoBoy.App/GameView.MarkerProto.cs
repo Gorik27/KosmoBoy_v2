@@ -188,10 +188,13 @@ internal sealed partial class GameView
             return;
         }
 
-        var hasPlannedOrders = _simulation.HasPlannedOrders(_playerSide);
-        var plannedSet = hasPlannedOrders
-            ? ComputeMarkerSet(_shipPrediction, target, soiM, MarkerLineKind.Planned)
-            : null;
+        // Плановая линия строится «до тела сближения» (approachBodyId) — именно её узлы
+        // содержат сближение, которое показывает панель «События» (дефект с живого кадра:
+        // после завершения манёвра HasPlannedOrders=false, и маркеры по этой линии не
+        // считались, а зум-горизонт баллистической линии был короче сближения). Поэтому
+        // набор плановой линии считается всегда, независимо от наличия незавершённых приказов;
+        // сама линия рисуется по прежним правилам.
+        var plannedSet = ComputeMarkerSet(_shipPrediction, target, soiM, MarkerLineKind.Planned);
         var ballisticSet = ComputeMarkerSet(_shipBallisticPrediction, target, soiM, MarkerLineKind.Ballistic);
         // Пунктир предпросмотра после узла (до подачи «в план»): маркеры — основное назначение
         // линии (решение по тикету 103), горизонт тот же, что рисует пунктир (_nodeDisplayHorizonSec).
