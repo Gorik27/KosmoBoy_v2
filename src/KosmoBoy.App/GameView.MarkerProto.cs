@@ -318,7 +318,9 @@ internal sealed partial class GameView
     }
 
     /// <summary>«Домик» маркера «а»: квадрат с треугольной вершиной-стрелкой вдоль заданного
-    /// направления. Локальный размер 16×12, масштаб — для дальнего уровня.</summary>
+    /// направления. Локальный размер 16×12, масштаб — для дальнего уровня. Остриё касается
+    /// точки маркера (решение заказчика от 12-01-2100): центр фигуры смещён назад по направлению
+    /// на длину острия, чтобы линия проходила по вершине, а не через тело домика.</summary>
     private static void DrawHouseMarker(
         DrawingContext context,
         Point center,
@@ -330,6 +332,8 @@ internal sealed partial class GameView
         ReadOnlySpan<(double X, double Y)> shape = [(10, 0), (2, -6), (-6, -6), (-6, 6), (2, 6)];
         var cos = Math.Cos(angle) * scale;
         var sin = Math.Sin(angle) * scale;
+        // Остриё (10,0) должно лечь на точку маркера — сдвигаем центр фигуры назад.
+        center = new Point(center.X - 10 * cos, center.Y - 10 * sin);
 
         static Point Map(Point c, (double X, double Y) p, double cos, double sin) =>
             new(c.X + p.X * cos - p.Y * sin, c.Y + p.X * sin + p.Y * cos);
