@@ -236,22 +236,27 @@ internal sealed partial class GameView
             // подписью (динамически значимое сближение, возможен вход в сферу и торможение
             // у перицентра); в пределах дистанции интереса, но вне SOI — уменьшенный «домик»
             // с короткой подписью: якорь планирования встречи, не место торможения.
-            // Парный маркер — на позиции цели в момент сближения. Ориентация домика — вдоль
-            // своей линии (решение заказчика от 12-01-2100: маркер перпендикулярен линии,
-            // вершина — по направлению движения): у корабля — касательная линии прогноза,
-            // у цели — направление её движения. Цвет пары — из палитры по номеру пары.
+            // Парный маркер — на позиции цели в момент сближения. Ориентация домика —
+            // перпендикулярно своей линии (решение заказчика от 12-01-2100), сторона
+            // выбирается так, чтобы вершина смотрела на парный маркер пары. Цвет пары —
+            // из палитры по номеру пары.
             var withinSoi = marker.DistanceM <= soiM;
             var scale = withinSoi ? 1.0 : 0.55;
             var palette = ApproachPalette[Math.Min(pairIndex, ApproachPalette.Length - 1)];
             pairIndex++;
-            var shipAngle = LineTangentScreenAngle(nodes, marker.NodeIndex, frameBody);
-            DrawHouseMarker(context, point, shipAngle, scale, palette.Fill, palette.Pen);
             var targetPoint = _camera.WorldToScreen(marker.TargetPositionM);
+            var tangent = LineTangentScreenAngle(nodes, marker.NodeIndex, frameBody);
+            // Вершина домика — вдоль +X локальных координат; ставим её поперёк линии,
+            // в ту из двух сторон нормали, где лежит парный маркер.
+            var toTargetAngle = Math.Atan2(targetPoint.Y - point.Y, targetPoint.X - point.X);
+            var shipAngle = PerpendicularAngle(tangent, toTargetAngle);
+            DrawHouseMarker(context, point, shipAngle, scale, palette.Fill, palette.Pen);
             if (_simulation?.BodyStateAtTime(set.TargetBodyId, marker.TimeSec) is { } targetState
                 && targetState.VelocityMS.LengthSquared > 0)
             {
                 var targetAhead = _camera.WorldToScreen(marker.TargetPositionM + targetState.VelocityMS);
-                var targetAngle = Math.Atan2(targetAhead.Y - targetPoint.Y, targetAhead.X - targetPoint.X);
+                var targetTangent = Math.Atan2(targetAhead.Y - targetPoint.Y, targetAhead.X - targetPoint.X);
+                var targetAngle = PerpendicularAngle(targetTangent, toTargetAngle + Math.PI);
                 DrawHouseMarker(context, targetPoint, targetAngle, scale, palette.Fill, palette.Pen);
             }
 
@@ -353,6 +358,17 @@ internal sealed partial class GameView
         var a = _camera.WorldToScreen(ForecastNodeWorld(nodes[from], frameBody));
         var b = _camera.WorldToScreen(ForecastNodeWorld(nodes[to], frameBody));
         return Math.Atan2(b.Y - a.Y, b.X - a.X);
+    }
+
+    /// <summary>Угол, перпендикулярный касательной (<paramref name="tangent"/> ± π/2),
+    /// из двух сторон выбирается та, что ближе к направлению <paramref name="towards"/>.</summary>
+    private static double PerpendicularAngle(double tangent, double towards)
+    {
+        var left = tangent + Math.PI / 2;
+        var right = tangent - Math.PI / 2;
+        var dLeft = Math.Abs(Math.Atan2(Math.Sin(towards - left), Math.Cos(towards - left)));
+        var dRight = Math.Abs(Math.Atan2(Math.Sin(towards - right), Math.Cos(towards - right)));
+        return dLeft <= dRight ? left : right;
     }
 
     /// <summary>
