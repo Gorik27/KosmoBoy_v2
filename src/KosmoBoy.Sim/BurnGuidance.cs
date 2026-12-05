@@ -82,7 +82,7 @@ internal readonly record struct BurnGuidance(double TargetAngleRad, double Targe
 
     /// <summary>
     /// Общий предикат «корпус выровнен к цели маневра» (тикет 89, п. 5): обе машины фаз —
-    /// мира (<c>Simulation.HandleManeuverBoundaries</c>) и прогноза
+    /// мира (<c>ManeuverTransitions</c>) и прогноза
     /// (<c>ShipForecastBuilder.AdvanceManeuverBoundary</c>) — обязаны спрашивать выравнивание
     /// только через него, расхождение копий недопустимо. Живая цель проверяет и угол, и
     /// угловую скорость относительно направления; застывшая — те же проверки, что до тикета 89.

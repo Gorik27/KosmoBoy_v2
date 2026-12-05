@@ -1982,11 +1982,14 @@ public sealed class Simulation
     }
 
     /// <summary>
-    /// Переходы маневров на границе шага: начало разворота с упреждением, завершение разворота,
-    /// включение двигателя. Возвращает истину, если состояние хотя бы одного маневра изменилось;
-    /// исчерпание ресурса приходит из шага корабля отдельным признаком. Выравнивание спрашивается
-    /// только у общего предиката <see cref="BurnGuidance.IsAlignedToManeuver"/> — у прогноза
-    /// та же машина, расхождение копий недопустимо (тикет 89, п. 5).
+    /// Переходы маневров на границе шага — тонкий слой над машиной фаз
+    /// <see cref="ManeuverTransitions.Advance"/>: решить переходы, напечатать события журнала
+    /// и записать новый маневр. Возвращает истину, если состояние хотя бы одного маневра
+    /// изменилось; исчерпание ресурса приходит из шага корабля отдельным признаком.
+    /// Цель контура ориентации решается по состоянию корабля до переходов: ждущий маневр даёт
+    /// застывшее направление из плана, активный — живое; выравнивание спрашивается только у
+    /// общего предиката <see cref="BurnGuidance.IsAlignedToManeuver"/> — у прогноза тот же
+    /// предикат, расхождение копий недопустимо (тикет 89, п. 5).
     /// </summary>
     private bool HandleManeuverBoundaries()
     {
@@ -2000,64 +2003,17 @@ public sealed class Simulation
                 continue;
             }
 
-            var updated = maneuver;
-            var shipChanged = false;
             var guidance = BurnGuidanceFor(state);
-
-            if (updated.Phase == ManeuverPhase.Waiting
-                && updated.TurnStartTimeSec <= _stepBoundaryTimeSec + TimeEpsilon)
+            var result = ManeuverTransitions.Advance(
+                maneuver, state, _shipRuntimes[index].Model, guidance, _stepBoundaryTimeSec, TimeEpsilon);
+            if (result.Transitions == ManeuverTransition.None)
             {
-                updated = BeginTurn(index, state, updated).Maneuver!;
-                shipChanged = true;
+                continue;
             }
 
-            if (updated.Phase == ManeuverPhase.Turning
-                && BurnGuidance.IsAlignedToManeuver(updated, state, guidance))
-            {
-                // Доворот мог закончиться раньше оценки. Тогда прожиг начинается по готовности,
-                // но не раньше запрошенного времени.
-                updated = updated with
-                {
-                    Phase = ManeuverPhase.Holding,
-                    StartTimeSec = Math.Max(updated.OrderTimeSec, _stepBoundaryTimeSec),
-                };
-                shipChanged = true;
-            }
-
-            if (updated.Kind == ManeuverKind.Burn
-                && updated.StartTimeSec <= _stepBoundaryTimeSec + TimeEpsilon
-                && updated.Phase is ManeuverPhase.Holding or ManeuverPhase.Turning)
-            {
-                if (BurnGuidance.IsAlignedToManeuver(updated, state, guidance))
-                {
-                    updated = updated with { Phase = ManeuverPhase.Burning };
-                    var orientationMode = updated.Preset == DirectionPreset.Fixed
-                        ? "удержание заданного угла"
-                        : "сопровождение направления";
-                    Emit(
-                        SimEventKind.BurnStarted,
-                        state.Side,
-                        null,
-                        $"Двигатель включён: прожиг {updated.DeltaVTargetMS:0.###} м/с, ориентация — {orientationMode}.");
-                    shipChanged = true;
-                }
-                else if (updated.HasDeadline && !updated.WarnedLate)
-                {
-                    updated = updated with { WarnedLate = true };
-                    Emit(
-                        SimEventKind.AutopilotLate,
-                        state.Side,
-                        null,
-                        "Автопилот не успевает довернуть корпус к заданному времени: прожиг начнётся после доворота.");
-                    shipChanged = true;
-                }
-            }
-
-            if (shipChanged)
-            {
-                _stepBoundaryShipStates[index] = state with { Maneuver = updated };
-                anyChanged = true;
-            }
+            EmitManeuverTransitions(state, guidance, result);
+            _stepBoundaryShipStates[index] = state with { Maneuver = result.Maneuver };
+            anyChanged = true;
         }
 
         if (anyChanged)
@@ -2066,6 +2022,58 @@ public sealed class Simulation
         }
 
         return anyChanged;
+    }
+
+    /// <summary>
+    /// События журнала о переходах маневра на границе, в порядке машины фаз: предупреждение
+    /// о плане разворота, начало разворота, включение двигателя, предупреждение о незавершённом
+    /// к времени приказа развороте. Завершение разворота (<c>AttitudeTurnCompleted</c>)
+    /// приходит из шага корабля.
+    /// </summary>
+    private void EmitManeuverTransitions(ShipState state, BurnGuidance guidance, ManeuverTransitionResult result)
+    {
+        var maneuver = result.Maneuver;
+        var transitions = result.Transitions;
+
+        if ((transitions & ManeuverTransition.LateAtTurnStart) != 0)
+        {
+            Emit(
+                SimEventKind.AutopilotLate,
+                state.Side,
+                null,
+                $"Разворот не успевает к {maneuver.OrderTimeSec:0.###} с: прожиг начнётся около {result.PlannedStartTimeSec:0.###} с.");
+        }
+
+        if ((transitions & ManeuverTransition.TurnStarted) != 0 && result.TurnTimeSec > 0)
+        {
+            Emit(
+                SimEventKind.AttitudeTurnStarted,
+                state.Side,
+                null,
+                $"Автопилот начал разворот на {result.TurnTimeSec:0.###} с: цель {guidance.TargetAngleRad:0.######} рад, " +
+                $"угловая скорость {state.AngularVelocityRadPerSec:0.######} рад/с.");
+        }
+
+        if ((transitions & ManeuverTransition.BurnStarted) != 0)
+        {
+            var orientationMode = maneuver.Preset == DirectionPreset.Fixed
+                ? "удержание заданного угла"
+                : "сопровождение направления";
+            Emit(
+                SimEventKind.BurnStarted,
+                state.Side,
+                null,
+                $"Двигатель включён: прожиг {maneuver.DeltaVTargetMS:0.###} м/с, ориентация — {orientationMode}.");
+        }
+
+        if ((transitions & ManeuverTransition.LateAtBurnStart) != 0)
+        {
+            Emit(
+                SimEventKind.AutopilotLate,
+                state.Side,
+                null,
+                "Автопилот не успевает довернуть корпус к заданному времени: прожиг начнётся после доворота.");
+        }
     }
 
     /// <summary>
@@ -2093,7 +2101,7 @@ public sealed class Simulation
         var target = kind == ManeuverKind.Burn && preset != DirectionPreset.Fixed
             ? new BurnGuidance(direction, directionRate)
             : new BurnGuidance(direction, 0);
-        var (turnTimeSec, startTimeSec) = PlanTurn(state, model, target, orderTimeSec);
+        var (turnTimeSec, startTimeSec) = ManeuverTransitions.PlanTurn(state, model, target, orderTimeSec, _stepBoundaryTimeSec);
         var turnStartTimeSec = Math.Max(_stepBoundaryTimeSec, orderTimeSec - turnTimeSec);
 
         return new ShipManeuver
@@ -2114,27 +2122,6 @@ public sealed class Simulation
         };
     }
 
-    /// <summary>
-    /// Время разворота и момент начала прожига при текущей массе. Если разворот не успевает
-    /// к заказу, прожиг начинается позже; для приказа без времени сроком служит «сейчас».
-    /// Цель — пара «угол, угловая скорость» (тикет 89): план обязан учитывать не только доводку
-    /// угла, но и захват угловой скорости направления (ω цели/α) — иначе в ironman план занижен
-    /// и предупреждение AutopilotLate срабатывает ложно.
-    /// </summary>
-    private (double TurnTimeSec, double StartTimeSec) PlanTurn(
-        ShipState state,
-        ShipModel model,
-        BurnGuidance target,
-        double orderTimeSec)
-    {
-        // Та же сумма актуаторов, что в шаге: гиродин + RCS при включённом переключателе (тикет 69).
-        var alphaMaxRadPerS2 = model.AttitudeTorqueNm(state) / model.MomentOfInertiaKgM2(state);
-        var errorRad = ShipDynamics.NormalizeAngle(target.TargetAngleRad - state.AngleRad);
-        var relativeOmegaRadPerSec = state.AngularVelocityRadPerSec - target.TargetAngularVelocityRadPerSec;
-        var turnTimeSec = ShipDynamics.TurnTimeSec(errorRad, relativeOmegaRadPerSec, alphaMaxRadPerS2);
-        return (turnTimeSec, Math.Max(orderTimeSec, _stepBoundaryTimeSec + turnTimeSec));
-    }
-
     /// <summary>Поставить маневр на границу и сразу начать разворот, если его время пришло.</summary>
     private ShipState ApplyManeuverAtBoundary(int shipIndex, ShipManeuver maneuver)
     {
@@ -2143,48 +2130,20 @@ public sealed class Simulation
     }
 
     /// <summary>
-    /// Начать разворот: посчитать время разворота по текущей массе и сдвинуть начало прожига,
-    /// если автопилот не успевает к запрошенному времени. План учитывает захват угловой
-    /// скорости направления (тикет 89): у скоростного прожига корпус к моменту пуска не просто
-    /// довёрнут, а вращается синхронно с направлением тяги.
+    /// Начать разворот через машину фаз (<see cref="ManeuverTransitions.StartTurn"/>): план по
+    /// текущей массе, сдвиг начала прожига, если автопилот не успевает к запрошенному времени,
+    /// и события журнала. Вызывается при постановке маневра на границу (приказ с наступившим
+    /// временем разворота); завершение разворота и начало прожига найдёт ближайший вызов
+    /// <see cref="HandleManeuverBoundaries"/> — тот же проход цикла шагов делает его на этой же
+    /// границе.
     /// </summary>
     private ShipState BeginTurn(int shipIndex, ShipState state, ShipManeuver maneuver)
     {
-        var runtime = _shipRuntimes[shipIndex];
-        var model = runtime.Model;
         var guidance = BurnGuidanceFor(state);
-        var (turnTimeSec, startTimeSec) = PlanTurn(state, model, guidance, maneuver.OrderTimeSec);
-        var warnedLate = maneuver.WarnedLate;
-
-        if (maneuver.HasDeadline && startTimeSec > maneuver.OrderTimeSec + 1e-6 && !warnedLate)
-        {
-            warnedLate = true;
-            Emit(
-                SimEventKind.AutopilotLate,
-                state.Side,
-                null,
-                $"Разворот не успевает к {maneuver.OrderTimeSec:0.###} с: прожиг начнётся около {startTimeSec:0.###} с.");
-        }
-
-        if (turnTimeSec > 0)
-        {
-            Emit(
-                SimEventKind.AttitudeTurnStarted,
-                state.Side,
-                null,
-                $"Автопилот начал разворот на {turnTimeSec:0.###} с: цель {guidance.TargetAngleRad:0.######} рад, " +
-                $"угловая скорость {state.AngularVelocityRadPerSec:0.######} рад/с.");
-        }
-
-        var updated = maneuver with
-        {
-            TurnStartTimeSec = _stepBoundaryTimeSec,
-            StartTimeSec = startTimeSec,
-            Phase = turnTimeSec > 0 ? ManeuverPhase.Turning : ManeuverPhase.Holding,
-            WarnedLate = warnedLate,
-        };
-
-        return state with { Maneuver = updated };
+        var result = ManeuverTransitions.StartTurn(
+            maneuver, state, _shipRuntimes[shipIndex].Model, guidance, _stepBoundaryTimeSec);
+        EmitManeuverTransitions(state, guidance, result);
+        return state with { Maneuver = result.Maneuver };
     }
 
     /// <summary>
@@ -2299,46 +2258,9 @@ public sealed class Simulation
                 continue;
             }
 
-            switch (maneuver.Phase)
-            {
-                case ManeuverPhase.Waiting:
-                    if (maneuver.TurnStartTimeSec > _stepBoundaryTimeSec + TimeEpsilon)
-                    {
-                        next = Math.Min(next, maneuver.TurnStartTimeSec);
-                    }
-
-                    break;
-
-                case ManeuverPhase.Turning:
-                case ManeuverPhase.Holding:
-                    if (maneuver.Kind == ManeuverKind.Burn
-                        && maneuver.StartTimeSec > _stepBoundaryTimeSec + TimeEpsilon)
-                    {
-                        next = Math.Min(next, maneuver.StartTimeSec);
-                    }
-
-                    break;
-
-                case ManeuverPhase.Burning:
-                    var model = _shipRuntimes[index].Model;
-                    var timeToTargetSec = model.BurnTimeForDeltaVMS(state, maneuver.DeltaVRemainingMS, maneuver.Throttle);
-                    if (timeToTargetSec > TimeEpsilon)
-                    {
-                        next = Math.Min(next, _stepBoundaryTimeSec + timeToTargetSec);
-                    }
-
-                    var massFlowKgPerSec = model.MainMassFlowKgPerSecAt(maneuver.Throttle);
-                    if (massFlowKgPerSec > 0)
-                    {
-                        var timeToFuelSec = model.MainPropellantKg(state) / massFlowKgPerSec;
-                        if (timeToFuelSec > TimeEpsilon)
-                        {
-                            next = Math.Min(next, _stepBoundaryTimeSec + timeToFuelSec);
-                        }
-                    }
-
-                    break;
-            }
+            // События маневра — у машины фаз: время разворота, время начала прожига, отсечка по Δv и топливу.
+            next = Math.Min(next, ManeuverTransitions.NextEventSec(
+                maneuver, state, _shipRuntimes[index].Model, _stepBoundaryTimeSec, TimeEpsilon));
         }
 
         // Срок жизни приманки — такое же точное событие, как смена фазы маневра: без него
