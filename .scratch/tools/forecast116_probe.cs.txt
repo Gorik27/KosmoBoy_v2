@@ -1,0 +1,96 @@
+using System.Globalization;
+using KosmoBoy.Sim;
+using Xunit;
+
+namespace KosmoBoy.Sim.Tests;
+
+/// <summary>
+/// Временный зонд тикета 116: снимает дамп планового прогноза (границы шагов, позиции узлов,
+/// фазы маневра) для сценариев тикета 114 — «до» и «после» переключения прогноза на решатель
+/// <see cref="ManeuverTransitions"/>. В коммит не входит: данные улик живут в .scratch/shots/forecast116-*.
+/// Запуск: -class "KosmoBoy.Sim.Tests.Forecast116ProbeTests" FORECAST116_OUT=<каталог>.
+/// </summary>
+public sealed class Forecast116ProbeTests
+{
+    private const double BurnDeltaVMS = 1_000;
+    private const double BurnDeadlineSec = 600;
+
+    private static WorldDefinition KorvetWorld => SandboxScenario.Load("ship-korvet");
+
+    private sealed record Probe(
+        string Name,
+        SimulationConfig? Config,
+        Action<Simulation> Setup,
+        double AnchorSec,
+        double UntilSec);
+
+    private static readonly Probe[] Probes =
+    {
+        new("immediate-prograde", null, s => s.Submit(ShipOrders.Burn(BurnDeltaVMS)), 0, 1_500),
+        new("delayed-prograde", null, s => s.Submit(ShipOrders.Burn(BurnDeltaVMS, atGameTimeSec: BurnDeadlineSec)), 0, 1_500),
+        new("delayed-retrograde", null, s => s.Submit(ShipOrders.Burn(BurnDeltaVMS, atGameTimeSec: BurnDeadlineSec, preset: "retrograde")), 0, 1_400),
+        new("delayed-fixed", null, s => s.Submit(ShipOrders.BurnToDirection(BurnDeltaVMS, 1.0, atGameTimeSec: BurnDeadlineSec)), 0, 1_500),
+        new("ironman-retrograde", new SimulationConfig { AttitudeInertiaDivisor = 1 }, s => s.Submit(ShipOrders.Burn(BurnDeltaVMS, atGameTimeSec: BurnDeadlineSec, preset: "retrograde")), 0, 1_400),
+        new("rcs-on-prograde", null, s => { s.Submit(ShipOrders.RcsToggle()); s.Submit(ShipOrders.Burn(BurnDeltaVMS, atGameTimeSec: BurnDeadlineSec)); }, 0, 1_500),
+        new("late-deadline", null, s => s.Submit(ShipOrders.Burn(BurnDeltaVMS, atGameTimeSec: 10)), 0, 1_500),
+        new("tiny-burn", null, s => s.Submit(ShipOrders.Burn(0.001)), 0, 100),
+        new("cancel-waiting", null, s => { s.Submit(ShipOrders.Burn(BurnDeltaVMS, atGameTimeSec: BurnDeadlineSec)); s.Submit(ShipOrders.CancelManeuver(atGameTimeSec: 300)); }, 0, 1_000),
+        new("cancel-turning", null, s => { s.Submit(ShipOrders.Burn(BurnDeltaVMS, atGameTimeSec: BurnDeadlineSec)); s.Submit(ShipOrders.CancelManeuver(atGameTimeSec: 590)); }, 0, 1_000),
+        new("cancel-burning", null, s => { s.Submit(ShipOrders.Burn(BurnDeltaVMS, atGameTimeSec: BurnDeadlineSec)); s.Submit(ShipOrders.CancelManeuver(atGameTimeSec: 650)); }, 0, 1_000),
+        new("manual-disturbance", null, s => { s.Submit(ShipOrders.Burn(BurnDeltaVMS, atGameTimeSec: BurnDeadlineSec)); s.Submit(ShipOrders.Rotate(1, atGameTimeSec: 620)); s.Submit(ShipOrders.Rotate(0, atGameTimeSec: 625)); }, 0, 1_500),
+        new("jettison", null, s => { s.Submit(ShipOrders.Burn(BurnDeltaVMS, atGameTimeSec: BurnDeadlineSec)); s.Submit(ShipOrders.Jettison(0, atGameTimeSec: 300)); }, 300, 1_500),
+        new("sub-epsilon-cutoff", null, s => s.Submit(ShipOrders.Burn(1e-12)), 0, 100),
+        new("known-direction-rotated", new SimulationConfig { AttitudeInertiaDivisor = 1 }, s => s.Submit(ShipOrders.Burn(BurnDeltaVMS, atGameTimeSec: BurnDeadlineSec)), 0, 1_500),
+        new("known-mass-increased", null, s =>
+        {
+            s.Submit(ShipOrders.Burn(400));
+            SandboxScenario.AdvanceThrough(s, 250);
+            s.Submit(ShipOrders.Burn(BurnDeltaVMS, atGameTimeSec: 900));
+            s.Submit(ShipOrders.Refuel(atGameTimeSec: 300));
+        }, 300, 1_800),
+    };
+
+    [Fact]
+    public void Dump_forecasts_for_all_scenarios()
+    {
+        var outDir = Environment.GetEnvironmentVariable("FORECAST116_OUT")
+            ?? throw new InvalidOperationException("FORECAST116_OUT is not set.");
+        Directory.CreateDirectory(outDir);
+        var culture = CultureInfo.InvariantCulture;
+
+        foreach (var probe in Probes)
+        {
+            var simulation = probe.Config is { } config
+                ? Simulation.Create(KorvetWorld, SandboxScenario.Seed, config)
+                : Simulation.Create(KorvetWorld, SandboxScenario.Seed);
+            simulation.DrainEvents();
+            probe.Setup(simulation);
+            if (probe.AnchorSec > simulation.GameTimeSec)
+            {
+                SandboxScenario.AdvanceThrough(simulation, probe.AnchorSec);
+            }
+
+            simulation.DrainEvents();
+            var forecast = simulation.PredictShip(ShipOrders.Player, probe.UntilSec - probe.AnchorSec);
+
+            var lines = new List<string>
+            {
+                string.Format(culture, "scenario={0} anchor={1:R} horizonEnd={2:R} stop={3} steps={4} nodes={5}",
+                    probe.Name, forecast.AnchorGameTimeSec, forecast.HorizonEndGameTimeSec,
+                    forecast.Stop, forecast.StepCount, forecast.Nodes.Count),
+            };
+            for (var i = 0; i < forecast.Nodes.Count; i++)
+            {
+                var node = forecast.Nodes[i];
+                var m = node.State.Maneuver;
+                lines.Add(string.Format(culture,
+                    "node[{0}] t={1:R} phase={2} start={3:R} turnStart={4:R} late={5} dvLeft={6:R} pos=({7:R}, {8:R})",
+                    i, node.GameTimeSec, m?.Phase.ToString() ?? "-", m?.StartTimeSec ?? -1,
+                    m?.TurnStartTimeSec ?? -1, m?.WarnedLate, m?.DeltaVRemainingMS ?? -1,
+                    node.State.Motion.PositionM.X, node.State.Motion.PositionM.Y));
+            }
+
+            File.WriteAllLines(Path.Combine(outDir, probe.Name + ".txt"), lines);
+        }
+    }
+}

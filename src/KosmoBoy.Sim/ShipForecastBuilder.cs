@@ -2,8 +2,9 @@ namespace KosmoBoy.Sim;
 
 /// <summary>
 /// Прогон прогноза корабля: то же правило шага, что у мира, и та же динамика
-/// <see cref="ShipDynamics"/>. Перед каждым шагом маневр переводится на новую фазу так же, как это
-/// делает мир на границе шага: ожидание → разворот → удержание → прожиг. Поэтому линия прогноза
+/// <see cref="ShipDynamics"/>. Перед каждым шагом маневр переводится на новую фазу тем же
+/// решателем <see cref="ManeuverTransitions"/>, что и в мире на границе шага:
+/// ожидание → разворот → удержание → прожиг. Поэтому линия прогноза
 /// совпадает с траекторией, которой корабль действительно полетит после принятого приказа.
 ///
 /// Прогноз скользящий (тикет 40): <see cref="StartCache"/> создаёт кэш с якорным узлом,
@@ -90,7 +91,7 @@ internal sealed class ShipForecastBuilder
         double? wallClockBudgetSec,
         Func<double>? wallClockSec)
     {
-        if (cache.Nodes.Count == 0 || cache.CoveredUntilGameTimeSec >= horizonEndGameTimeSec - 1e-9)
+        if (cache.Nodes.Count == 0 || cache.CoveredUntilGameTimeSec >= horizonEndGameTimeSec - Simulation.TimeEpsilonValue)
         {
             return;
         }
@@ -163,10 +164,29 @@ internal sealed class ShipForecastBuilder
                 break;
             }
 
-            state = AdvanceManeuverBoundary(state, model, timeSec, LiveGuidance(state, timeSec));
+            // Фазы маневра на границе ведёт тот же решатель, что и мир (ManeuverTransitions, тикет 116):
+            // пересчёт плана в начале разворота, каскад Waiting → Turning → Holding → Burning и правило
+            // моментов событий — общие. Приёмника событий у прогноза нет: из результата берётся только
+            // обновлённая запись ShipManeuver.
+            var guidance = LiveGuidance(state, timeSec);
+            if (state.Maneuver is { } boundaryManeuver)
+            {
+                var transition = ManeuverTransitions.Advance(
+                    boundaryManeuver, state, model, guidance, timeSec, Simulation.TimeEpsilonValue);
+                if (!ReferenceEquals(transition.Maneuver, boundaryManeuver))
+                {
+                    state = state with { Maneuver = transition.Maneuver };
+                }
+            }
 
             var stepSec = Math.Min(_stepRule.Choose(state.Motion.PositionM, timeSec), horizonEndGameTimeSec - timeSec);
-            stepSec = Math.Min(stepSec, NextManeuverEventSec(state, model, timeSec) - timeSec);
+            if (state.Maneuver is { } maneuverForEvent)
+            {
+                stepSec = Math.Min(
+                    stepSec,
+                    ManeuverTransitions.NextEventSec(maneuverForEvent, state, model, timeSec, Simulation.TimeEpsilonValue)
+                    - timeSec);
+            }
 
             if (state.Maneuver is { Phase: ManeuverPhase.Turning }
                 && model.RcsPropellantKg(state) > 0)
@@ -506,57 +526,6 @@ internal sealed class ShipForecastBuilder
     }
 
     /// <summary>
-    /// Перевести маневр на фазу, которая наступает на границе шага. Мир делает то же самое
-    /// в <c>Simulation.HandleManeuverBoundaries</c>; события и предупреждения прогнозу не нужны.
-    /// Выравнивание спрашивается только у общего предиката <see cref="BurnGuidance.IsAlignedToManeuver"/>
-    /// — расхождение копий машин недопустимо (тикет 89, п. 5).
-    /// </summary>
-    private static ShipState AdvanceManeuverBoundary(ShipState state, ShipModel model, double timeSec, BurnGuidance liveGuidance)
-    {
-        if (state.Maneuver is not { } maneuver)
-        {
-            return state;
-        }
-
-        var phase = maneuver.Phase;
-        var startTimeSec = maneuver.StartTimeSec;
-        var changed = false;
-
-        if (phase == ManeuverPhase.Waiting && maneuver.TurnStartTimeSec <= timeSec + 1e-9)
-        {
-            phase = ManeuverPhase.Turning;
-            changed = true;
-        }
-
-        if (phase == ManeuverPhase.Turning
-            && BurnGuidance.IsAlignedToManeuver(maneuver, state, liveGuidance))
-        {
-            phase = ManeuverPhase.Holding;
-            startTimeSec = Math.Max(maneuver.OrderTimeSec, timeSec);
-            changed = true;
-        }
-
-        if (maneuver.Kind == ManeuverKind.Burn
-            && phase is ManeuverPhase.Turning or ManeuverPhase.Holding
-            && startTimeSec <= timeSec + 1e-9
-            && BurnGuidance.IsAlignedToManeuver(maneuver, state, liveGuidance))
-        {
-            phase = ManeuverPhase.Burning;
-            changed = true;
-        }
-
-        if (!changed)
-        {
-            return state;
-        }
-
-        return state with
-        {
-            Maneuver = maneuver with { Phase = phase, StartTimeSec = startTimeSec },
-        };
-    }
-
-    /// <summary>
     /// Живая цель наведения для шага прогноза (тикет 89): угол планетоцентрической скорости
     /// относительно доминирующего тела — по общему с миром правилу <see cref="DominantBodySearch"/>,
     /// без правила ухода на звезду (<c>ChooseFrameBody</c> — рамка рисования, а не наведения:
@@ -568,59 +537,5 @@ internal sealed class ShipForecastBuilder
         var bodyState = DominantBodySearch.Find(
             _system, _ephemeris, _ephemerisOffsetSec, state.Motion.PositionM, timeSec).State;
         return BurnGuidance.Resolve(state.Maneuver, state.Motion, bodyState);
-    }
-
-    /// <summary>Ближайшая смена фазы маневра; дальше шаг дробить незачем. +∞ — событий нет.</summary>
-    private static double NextManeuverEventSec(ShipState state, ShipModel model, double timeSec)
-    {
-        if (state.Maneuver is not { } maneuver)
-        {
-            return double.PositiveInfinity;
-        }
-
-        var next = double.PositiveInfinity;
-        switch (maneuver.Phase)
-        {
-            case ManeuverPhase.Waiting:
-                next = maneuver.TurnStartTimeSec;
-                break;
-
-            case ManeuverPhase.Turning:
-                if (maneuver.Kind == ManeuverKind.Burn)
-                {
-                    next = maneuver.StartTimeSec;
-                }
-
-                break;
-
-            case ManeuverPhase.Holding:
-                if (maneuver.Kind == ManeuverKind.Burn)
-                {
-                    next = maneuver.StartTimeSec;
-                }
-
-                break;
-
-            case ManeuverPhase.Burning:
-                var timeToTargetSec = model.BurnTimeForDeltaVMS(state, maneuver.DeltaVRemainingMS, maneuver.Throttle);
-                if (timeToTargetSec > 0)
-                {
-                    next = timeSec + timeToTargetSec;
-                }
-
-                var massFlowKgPerSec = model.MainMassFlowKgPerSecAt(maneuver.Throttle);
-                if (massFlowKgPerSec > 0)
-                {
-                    var timeToFuelSec = model.MainPropellantKg(state) / massFlowKgPerSec;
-                    if (timeToFuelSec > 0)
-                    {
-                        next = Math.Min(next, timeSec + timeToFuelSec);
-                    }
-                }
-
-                break;
-        }
-
-        return next > timeSec + 1e-9 ? next : double.PositiveInfinity;
     }
 }

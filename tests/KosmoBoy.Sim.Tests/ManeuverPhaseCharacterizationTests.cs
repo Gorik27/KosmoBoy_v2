@@ -6,21 +6,17 @@ using Xunit;
 namespace KosmoBoy.Sim.Tests;
 
 /// <summary>
-/// Характеризационные тесты машины фаз маневра (тикет 114): поведение «как есть» в обеих копиях
-/// машины — мир (<c>Simulation.HandleManeuverBoundaries</c>, <c>Simulation.NextInternalEventTime</c>,
-/// <c>Simulation.BeginTurn</c>) и прогноз (<c>ShipForecastBuilder.AdvanceManeuverBoundary</c>,
-/// <c>ShipForecastBuilder.NextManeuverEventSec</c>) — до их объединения (тикеты 115–116).
-/// Для одного набора манёвров фиксируются: последовательность фаз в мире с моментами переходов
-/// (первая граница, на которой фаза изменилась), <c>StartTimeSec</c> и <c>TurnStartTimeSec</c> после
-/// каждого перехода, моменты событий журнала, остаток Δv при завершении; те же переходы, прочитанные
-/// из узлов планового прогноза (<c>ShipPredictionNode.State.Maneuver</c>); границы шагов мира и
-/// прогноза возле событий манёвра. Тесты с префиксом <c>Known_</c> фиксируют расхождения копий и их границы —
-/// в том числе случаи, где предполагавшееся расхождение не воспроизводится; исправление в тикет не входит,
-/// <c>src/</c> не меняется.
+/// Характеризационные тесты машины фаз маневра (тикеты 114–116): поведение мира и планового прогноза
+/// на общем решателе <c>ManeuverTransitions</c>. Для одного набора манёвров фиксируются: последовательность
+/// фаз в мире с моментами переходов (первая граница, на которой фаза изменилась), <c>StartTimeSec</c> и
+/// <c>TurnStartTimeSec</c> после каждого перехода, моменты событий журнала, остаток Δv при завершении;
+/// те же переходы, прочитанные из узлов планового прогноза (<c>ShipPredictionNode.State.Maneuver</c>);
+/// границы шагов мира и прогноза возле событий манёвра. С тикета 116 прогноз ведёт переходы тем же
+/// решателем, что и мир: моменты переходов прогноза равны мировым, пересчёт плана в начале разворота — общий.
 /// </summary>
 public sealed class ManeuverPhaseCharacterizationTests
 {
-    /// <summary>Допуск времени обеих копий: <c>Simulation.TimeEpsilonValue</c>; в прогнозе тот же литерал 1e-9.</summary>
+    /// <summary>Допуск времени обеих копий: <c>Simulation.TimeEpsilonValue</c>, общий с решателем переходов.</summary>
     private const double TimeEpsilon = Simulation.TimeEpsilonValue;
 
     /// <summary>
@@ -126,7 +122,7 @@ public sealed class ManeuverPhaseCharacterizationTests
     /// граница, от которой читаются мир и прогноз; <paramref name="UntilSec"/> — горизонт обхода мира; <paramref name="CancelSec"/> —
     /// время приказа об отмене, если он есть (паритет копий проверяется до него: прогноз обрывается на отмене);
     /// <paramref name="ForecastHidesBurningPhase"/> — отсечка приходит в тот же шаг, что и зажигание, и ни один узел
-    /// прогноза не несёт фазу Burning (мир показывает её на границе зажигания) — известное расхождение, сценарий
+    /// прогноза не несёт фазу Burning (мир показывает её на границе зажигания) — особенность чтения фаз между узлами, сценарий
     /// выведен из проверки паритета последовательностей фаз.
     /// </summary>
     private sealed record Scenario(
@@ -231,7 +227,7 @@ public sealed class ManeuverPhaseCharacterizationTests
     };
 
     // Прожиг с временем до отсечки меньше TimeEpsilon: события отсечки нет ни в одной копии, из проверок дробления
-    // шага и паритета выведен — см. Known_Cutoff_sub_epsilon_time_to_target_is_not_an_event_in_either_copy.
+    // шага и паритета выведен — см. Cutoff_sub_epsilon_time_to_target_is_not_an_event_in_either_copy.
     private static readonly Scenario SubEpsilonCutoff = new(
         "sub-epsilon-cutoff",
         Config: null,
@@ -240,7 +236,7 @@ public sealed class ManeuverPhaseCharacterizationTests
         UntilSec: 100,
         ForecastHidesBurningPhase: true);
 
-    // Сценарии известного расхождения (пункт 3): пересчёт плана в Waiting → Turning.
+    // Сценарии пересчёта плана в Waiting → Turning (пункт 3, тикет 116: пересчёт общий с миром).
     private static readonly Scenario[] KnownScenarios =
     {
         new(
@@ -286,6 +282,13 @@ public sealed class ManeuverPhaseCharacterizationTests
     /// <summary>Сценарии с читаемой в узлах прогноза последовательностью фаз (пункт 2).</summary>
     public static IEnumerable<object[]> ParityScenarioNames() =>
         Scenarios.Where(scenario => !scenario.ForecastHidesBurningPhase).Select(scenario => new object[] { scenario.Name });
+
+    /// <summary>
+    /// Сценарии с читаемой в узлах прогноза последовательностью фаз, включая пересчёт плана (тикет 116):
+    /// моменты переходов прогноза сравниваются с мировыми в пределах одного шага прогноза.
+    /// </summary>
+    public static IEnumerable<object[]> ForecastStepScenarioNames() =>
+        AllScenarios.Where(scenario => !scenario.ForecastHidesBurningPhase).Select(scenario => new object[] { scenario.Name });
 
     private static Scenario ScenarioOf(string name) => AllScenarios.Single(scenario => scenario.Name == name);
 
@@ -1072,7 +1075,7 @@ public sealed class ManeuverPhaseCharacterizationTests
     public void Forecast_matches_world_transitions_and_step_boundaries(string scenarioName)
     {
         // Сценарии, где отсечка приходит в шаг зажигания и прогноз не показывает фазу Burning (tiny-burn, sub-epsilon-cutoff),
-        // выведены — см. Known_Cutoff_*.
+        // выведены — см. тесты Cutoff_\*.
         var run = Execute(ScenarioOf(scenarioName));
         var untilSec = run.Scenario.CancelSec ?? run.Scenario.UntilSec;
         var pairs = MatchTransitions(run, untilSec);
@@ -1117,6 +1120,45 @@ public sealed class ManeuverPhaseCharacterizationTests
         Assert.DoesNotContain(run.ForecastTransitions, e => e.TimeSec > lastSec + TimeEpsilon && e.TimeSec <= untilSec - TimeEpsilon);
     }
 
+    // Пункт 2 тикета 116. Моменты переходов планового прогноза равны мировым в пределах одного шага прогноза.
+
+    [Theory]
+    [MemberData(nameof(ForecastStepScenarioNames))]
+    public void Forecast_transitions_follow_world_within_one_forecast_step(string scenarioName)
+    {
+        // Сценарии с отсечкой внутри шага зажигания (tiny-burn, sub-epsilon-cutoff) не несут фазу Burning
+        // в узлах — их паритет читается тестами пункта 4.
+        var run = Execute(ScenarioOf(scenarioName));
+        var untilSec = run.Scenario.CancelSec ?? run.Scenario.UntilSec;
+        var pairs = MatchTransitions(run, untilSec);
+        Assert.NotEmpty(pairs);
+        var nodeTimes = ForecastTimes(run);
+
+        for (var p = 0; p < pairs.Count; p++)
+        {
+            var (forecast, world) = pairs[p];
+            // Решатель у копий общий: момент перехода прогноза равен моменту мира до допуска времени.
+            AssertClose(world.TimeSec, forecast.TimeSec, $"Момент перехода {world.PhaseName} в прогнозе и мире");
+            if (p == 0)
+            {
+                // Нулевая пара — состояние якоря (до всяких переходов): предыдущего узла нет, запаздывание не меряется.
+                continue;
+            }
+
+            // Первый узел с новой фазой не раньше момента и не дальше конца шага прогноза, содержащего момент.
+            Assert.True(
+                forecast.LagSec >= -TimeEpsilon,
+                $"Первый узел с фазой {world.PhaseName} ({forecast.FirstNodeSec:R}) раньше момента перехода ({forecast.TimeSec:R}).");
+            var index = IndexOfBoundary(nodeTimes, forecast.FirstNodeSec);
+            Assert.True(index > 0, $"Первый узел с фазой {world.PhaseName} не найден в узлах прогноза.");
+            var containingStepSec = nodeTimes[index] - nodeTimes[index - 1];
+            Assert.True(
+                forecast.LagSec <= containingStepSec + TimeEpsilon,
+                $"Фаза {world.PhaseName} мира на {world.TimeSec:R} показана прогнозом с запаздыванием "
+                + $"{forecast.LagSec:R} с — больше содержащего шага {containingStepSec:R} с.");
+        }
+    }
+
     // Пункт 3. Пересчёт плана в начале разворота.
 
     [Fact]
@@ -1150,12 +1192,12 @@ public sealed class ManeuverPhaseCharacterizationTests
     }
 
     [Fact]
-    public void Known_Replan_at_turn_start_shortens_turn_estimate_but_keeps_StartTimeSec_when_target_rotated()
+    public void Replan_at_turn_start_shortens_turn_estimate_but_keeps_StartTimeSec_when_target_rotated()
     {
         var run = Execute(ScenarioOf("known-direction-rotated"));
         var edges = run.World.Edges;
 
-        // За 422 с ожидания (плановое начало разворота 421.76 с) prograde повернулся: мировая машина переоценивает разворот
+        // За 422 с ожидания (плановое начало разворота 421.76 с) prograde повернулся: машина фаз переоценивает разворот
         // в его начале (174.698 с вместо плановых 178.241 с), но StartTimeSec не двигает — время зажигания остаётся плановым,
         // поздним прожиг не становится.
         var waiting = EdgeOf(edges, ManeuverPhase.Waiting);
@@ -1175,8 +1217,10 @@ public sealed class ManeuverPhaseCharacterizationTests
         Assert.True(estimateSec < BurnDeadlineSec - IronmanTurnStartSec, "Оценка в начале разворота должна учесть повернувшуюся цель.");
         Assert.True(estimateSec > 576.2594188028169 - IronmanTurnStartSec, "Оценка должна остаться осторожнее фактического доворота.");
 
-        // Прогноз плана не пересчитывает: его узлы несут плановые StartTimeSec и TurnStartTimeSec, переходы совпадают по времени
-        // и границам шагов. Расхождение копий здесь — только в тексте события журнала мира (оценка разворота), не в состоянии.
+        // Прогноз пересчитывает план тем же решателем: переходы совпадают по времени и границам шагов,
+        // StartTimeSec и предупреждения в обеих копиях одинаковы. Пересчитанная оценка разворота в состоянии
+        // маневра не живёт — она видна только в тексте события журнала мира, поэтому в узлах прогноза план
+        // неотличим от планового: StartTimeSec остаётся 600 с.
         var pairs = MatchTransitions(run, run.Scenario.UntilSec);
         Assert.Equal(5, pairs.Count);
         foreach (var (forecast, world) in pairs)
@@ -1184,6 +1228,7 @@ public sealed class ManeuverPhaseCharacterizationTests
             AssertClose(world.TimeSec, forecast.TimeSec, "Момент перехода");
             AssertClose(600, forecast.StartTimeSec!.Value, "StartTimeSec прогноза");
             AssertClose(600, world.StartTimeSec!.Value, "StartTimeSec мира");
+            Assert.Equal(world.WarnedLate, forecast.WarnedLate);
         }
 
         AssertNear(
@@ -1193,7 +1238,7 @@ public sealed class ManeuverPhaseCharacterizationTests
     }
 
     [Fact]
-    public void Known_Replan_at_turn_start_moves_StartTimeSec_in_world_only_when_mass_increased()
+    public void Replan_at_turn_start_moves_StartTimeSec_when_mass_increased()
     {
         var run = Execute(ScenarioOf("known-mass-increased"));
         var edges = run.World.Edges;
@@ -1206,7 +1251,7 @@ public sealed class ManeuverPhaseCharacterizationTests
             ManeuverPhase.Completed);
         Assert.All(edges, e => Assert.NotNull(e.Maneuver));
 
-        // Мир: после пополнения баков (масса выше плановой) доворот длиннее плана — StartTimeSec сдвинут на 0.279 с позже
+        // После пополнения баков (масса выше плановой) доворот длиннее плана — StartTimeSec сдвинут на 0.279 с позже
         // дедлайна 900 с, поздний прожиг предупреждён; при выравнивании StartTimeSec вернулся к дедлайну, зажигание в 900 с.
         var waiting = EdgeOf(edges, ManeuverPhase.Waiting);
         AssertClose(889.4292524082728, waiting.TurnStartTimeSec!.Value, "плановое начало разворота");
@@ -1229,12 +1274,12 @@ public sealed class ManeuverPhaseCharacterizationTests
         AssertClose(889.4292524082728, turnStarted.GameTimeSec, "AttitudeTurnStarted");
         Assert.Equal(10.85, ParseDouble(TurnEstimateRegex, turnStarted.Message), 3);
 
-        // Прогноз плана не пересчитывает: StartTimeSec остаётся плановым 900 с, предупреждения нет.
+        // Прогноз пересчитывает план по текущему (потяжелевшему) состоянию тем же решателем: StartTimeSec в Turning
+        // сдвинут так же, предупреждение о позднем прожиге появляется и в узлах прогноза.
         var forecastTurning = Assert.Single(run.ForecastTransitions, e => e.Phase == ManeuverPhase.Turning);
         AssertClose(889.4292524082728, forecastTurning.TimeSec, "момент перехода прогноза");
-        AssertClose(900, forecastTurning.StartTimeSec!.Value, "StartTimeSec прогноза в Turning");
-        Assert.False(forecastTurning.WarnedLate);
-        Assert.DoesNotContain(run.ForecastTransitions, e => e.WarnedLate == true);
+        AssertClose(900.2793985396945, forecastTurning.StartTimeSec!.Value, "StartTimeSec прогноза в Turning");
+        Assert.True(forecastTurning.WarnedLate, "Прогноз должен предупредить о позднем прожиге вместе с миром.");
 
         // Переходы по времени и границы шагов возле сдвинутого StartTimeSec (900.279 с) совпадают: Holding успел вернуть
         // StartTimeSec к дедлайну раньше, чем квантовые шаги дошли до него — ни в одной копии 900.279 с не стало границей.
@@ -1248,13 +1293,13 @@ public sealed class ManeuverPhaseCharacterizationTests
         AssertClose(900, worldTimes[^1], "ближайшая граница после сдвинутого StartTimeSec");
     }
 
-    // Пункт 4. Дробление шага на отсечке: допуск события в двух копиях.
+    // Пункт 4. Дробление шага на отсечке: общий допуск времени.
 
     [Fact]
-    public void Known_Cutoff_tiny_burn_step_is_split_identically_in_both_copies()
+    public void Cutoff_tiny_burn_step_is_split_identically_in_both_copies()
     {
         // Прожиг 0.001 м/с меньше минимального импульса шага: время до отсечки 4.2e-4 с больше TimeEpsilon, поэтому
-        // шаг 13.3 → 30.587 с разрезан отсечкой в обеих копиях — расхождения литералов допуска здесь нет.
+        // шаг 13.3 → 30.587 с разрезан отсечкой в обеих копиях — обе читают отсечку общим решателем с допуском мира.
         var run = Execute(ScenarioOf("tiny-burn"));
         var (worldCompleted, forecastCompleted) = AssertCutoffAgrees(run);
         Assert.Equal(0.000417599976845, worldCompleted.TimeSec - ImmediateIgnitionSec, 9);
@@ -1265,11 +1310,12 @@ public sealed class ManeuverPhaseCharacterizationTests
     }
 
     [Fact]
-    public void Known_Cutoff_sub_epsilon_time_to_target_is_not_an_event_in_either_copy()
+    public void Cutoff_sub_epsilon_time_to_target_is_not_an_event_in_either_copy()
     {
-        // Прожиг 1e-12 м/с: время до отсечки ≈ 4e-16 с меньше TimeEpsilon — ни мир (`> TimeEpsilon`), ни прогноз (`> 0`,
-        // но с фильтром `next > timeSec + 1e-9`) не режут шаг 13.3 → 30.587 с; обе копии завершают маневр на конце
-        // естественного шага. Расхождение литералов через публичный интерфейс не воспроизводится.
+        // Прожиг 1e-12 м/с: время до отсечки ≈ 4e-16 с не больше TimeEpsilon — общий guard решателя `> TimeEpsilon`
+        // не отдаёт такого события ни миру, ни прогнозу: шаг 13.3 → 30.587 с не режется, обе копии завершают маневр
+        // на конце естественного шага. Единый допуск обеих копий проверен на единственном наблюдаемом через
+        // публичный интерфейс различии литералов (граница (0, TimeEpsilon]).
         var run = Execute(ScenarioOf("sub-epsilon-cutoff"));
         var (worldCompleted, _) = AssertCutoffAgrees(run);
         AssertClose(
@@ -1286,8 +1332,8 @@ public sealed class ManeuverPhaseCharacterizationTests
 
     /// <summary>
     /// Общий итог прожига, отсекаемого в шаг зажигания (tiny-burn, sub-epsilon-cutoff). Обе копии квантуют отсечку одним
-    /// MinimumStepSec: момент Completed совпадает, событие журнала отсечки — на границе зажигания. Читаемое расхождение
-    /// копий: мир показывает фазу Burning на границе зажигания, а прогноз ставит Completed внутри того же шага, и ни один
+    /// MinimumStepSec: момент Completed совпадает, событие журнала отсечки — на границе зажигания. Особенность чтения
+    /// прогноза: мир показывает фазу Burning на границе зажигания, а прогноз ставит Completed внутри того же шага, и ни один
     /// узел фазы Burning не несёт. Возвращает границы Completed мира и прогноза.
     /// </summary>
     private static (Edge World, Edge Forecast) AssertCutoffAgrees(Run run)
@@ -1607,7 +1653,7 @@ public sealed class ManeuverPhaseCharacterizationTests
     }
 
     /// <summary>
-    /// Переходы, прочитанные из узлов прогноза. Переходы фаз выставляет <c>AdvanceManeuverBoundary</c>
+    /// Переходы, прочитанные из узлов прогноза. Переходы фаз решатель <c>ManeuverTransitions</c> выставляет
     /// на времени узла-предшественника — сам узел в момент перехода несёт ещё старую фазу, поэтому
     /// моментом служит время предыдущего узла, а первым носителем — первый узел с новой фазой.
     /// <c>Completed</c> ставится внутри шага (<c>ShipDynamics.StepBurn</c>): его момент — время самого узла.
