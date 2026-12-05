@@ -1,0 +1,12 @@
+2026-12-05 18:38:55.697 | game=- | [startup] primary log directory failed: System.UnauthorizedAccessException: Access to the path 'C:\Users\Georgiy\AppData\Local\KosmoBoy\logs\log-20261205-183855-637.txt' is denied.
+   at Microsoft.Win32.SafeHandles.SafeFileHandle.CreateFile(String fullPath, FileMode mode, FileAccess access, FileShare share, FileOptions options)
+   at Microsoft.Win32.SafeHandles.SafeFileHandle.Open(String fullPath, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.Strategies.OSFileStreamStrategy..ctor(String path, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.Strategies.FileStreamHelpers.ChooseStrategyCore(String path, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.StreamWriter.ValidateArgsAndOpenPath(String path, Boolean append, Int32 bufferSize)
+   at System.IO.StreamWriter..ctor(String path, Boolean append)
+   at KosmoBoy.Diagnostics.DiagnosticsLog.TryOpen(String directory, Int64 maxTotalBytes) in C:\Users\Georgiy\dsh_workspace\KosmoBoy\.scratch\wt-010c45e\src\KosmoBoy.Shared\DiagnosticsLog.cs:line 142
+2026-12-05 18:38:55.697 | game=- | [startup] version=0.1.0+010c45e6511236b618752ec0de5853b2ac995737 scenario=content/scenarios/detection-approach.json seed=1 until=1000000 base=C:\Users\Georgiy\dsh_workspace\KosmoBoy\.scratch\wt-010c45e\src\KosmoBoy.Cli\bin\Debug\net10.0\
+2026-12-05 18:38:56.045 | game=0.25 | [advance] duration_ms=33.9 steps=1 stop=Detection
+2026-12-05 18:41:23.545 | game=1000000 | [advance] duration_ms=147499.8 steps=3999999 stop=ReachedTarget
+2026-12-05 18:41:23.545 | game=1000000 | [advance] WARNING: slow frame 147500 ms (> 1000 ms)

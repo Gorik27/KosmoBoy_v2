@@ -1,0 +1,2 @@
+2026-12-05 17:31:14.160 | game=- | [startup] version=0.1.0+4958530cc259e929e91789cb9796f6d1a631f4f3 scenario=content\scenarios\event-perihelion.json seed=1 until=3600 base=C:\Users\Georgiy\dsh_workspace\KosmoBoy\src\KosmoBoy.Cli\bin\Debug\net10.0\
+2026-12-05 17:31:14.217 | game=3600 | [advance] duration_ms=5.5 steps=0 stop=ReachedTarget

@@ -1,0 +1,4 @@
+2026-12-05 17:27:26.630 | game=- | [startup] version=0.1.0+4958530cc259e929e91789cb9796f6d1a631f4f3 scenario=content\scenarios\detection-approach.json seed=1 until=1000000 base=C:\Users\Georgiy\dsh_workspace\KosmoBoy\src\KosmoBoy.Cli\bin\Debug\net10.0\
+2026-12-05 17:27:26.837 | game=0.25 | [advance] duration_ms=17.6 steps=1 stop=Detection
+2026-12-05 17:31:13.723 | game=1000000 | [advance] duration_ms=226885.6 steps=3999999 stop=ReachedTarget
+2026-12-05 17:31:13.723 | game=1000000 | [advance] WARNING: slow frame 226886 ms (> 1000 ms)

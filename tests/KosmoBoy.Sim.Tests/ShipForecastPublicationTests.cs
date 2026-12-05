@@ -525,4 +525,58 @@ public sealed class ShipForecastPublicationTests
         Assert.Equal(PredictionStop.ReachedHorizon, complete.Stop);
         Assert.Equal(PlayerGeneration(simulation), complete.Generation);
     }
+
+    /// <summary>
+    /// Паритет путей на плановом манёвре (тикет 117, пункт 2): фоновый путь
+    /// (ShipForecastProducer.Produce) и синхронный (Simulation.PredictShip) на одном и том же
+    /// мире с отложенным прожигом публикуют одну линию целиком (AssertSameLine) и одну и ту же
+    /// таблицу переходов фаз манёвра в узлах — «момент → фаза», от Waiting до Completed.
+    /// </summary>
+    [Fact]
+    public void Background_line_matches_sync_on_maneuver_phase_transitions_for_a_planned_maneuver()
+    {
+        var simulation = CircularEarthOrbit();
+        const double HorizonSec = 2 * HourSec;
+        simulation.Submit(ShipOrders.Burn(1_000, atGameTimeSec: 600));
+        simulation.AdvanceTo(120);
+
+        var background = new ShipForecastProducer().Produce(CaptureJob(simulation, "earth", HorizonSec));
+        var sync = simulation.PredictShip(ShipOrders.Player, HorizonSec, "earth");
+
+        AssertSameLine(sync, background);
+
+        var backgroundTransitions = ManeuverPhaseTransitions(background);
+        Assert.Equal(ManeuverPhaseTransitions(sync), backgroundTransitions);
+        Assert.Equal(
+            new[]
+            {
+                ManeuverPhase.Waiting,
+                ManeuverPhase.Turning,
+                ManeuverPhase.Holding,
+                ManeuverPhase.Burning,
+                ManeuverPhase.Completed,
+            },
+            backgroundTransitions.Select(transition => transition.Phase).ToArray());
+    }
+
+    /// <summary>Таблица «момент → фаза» по узлам линии: первый узел каждой смены фазы маневра
+    /// (то же чтение, что в тестах тикетов 114 и 116); узлы без маневра в таблицу не входят.</summary>
+    private static List<(double TimeSec, ManeuverPhase Phase)> ManeuverPhaseTransitions(ShipPrediction line)
+    {
+        var transitions = new List<(double TimeSec, ManeuverPhase Phase)>();
+        ManeuverPhase? previous = null;
+        foreach (var node in line.Nodes)
+        {
+            var phase = node.State.Maneuver?.Phase;
+            if (phase is null || phase == previous)
+            {
+                continue;
+            }
+
+            transitions.Add((node.GameTimeSec, phase.Value));
+            previous = phase;
+        }
+
+        return transitions;
+    }
 }

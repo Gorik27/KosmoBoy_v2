@@ -1,0 +1,4 @@
+2026-12-05 17:25:55.826 | game=- | [startup] version=0.1.0+4958530cc259e929e91789cb9796f6d1a631f4f3 scenario=content\scenarios\ship-korvet.json seed=1 until=10000000 base=C:\Users\Georgiy\dsh_workspace\KosmoBoy\src\KosmoBoy.Cli\bin\Debug\net10.0\
+2026-12-05 17:25:56.039 | game=3600 | [advance] duration_ms=28.2 steps=288 stop=Order
+2026-12-05 17:25:56.051 | game=6440.762 | [advance] duration_ms=12.4 steps=102 stop=Resource
+2026-12-05 17:25:56.062 | game=10000000 | [advance] duration_ms=10.8 steps=485 stop=ReachedTarget

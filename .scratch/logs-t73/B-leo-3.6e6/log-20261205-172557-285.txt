@@ -1,0 +1,3 @@
+2026-12-05 17:25:57.296 | game=- | [startup] version=0.1.0+4958530cc259e929e91789cb9796f6d1a631f4f3 scenario=content\scenarios\orbit-earth-low.json seed=1 until=3600000 base=C:\Users\Georgiy\dsh_workspace\KosmoBoy\src\KosmoBoy.Cli\bin\Debug\net10.0\
+2026-12-05 17:25:59.593 | game=3600000 | [advance] duration_ms=2227.5 steps=208247 stop=ReachedTarget
+2026-12-05 17:25:59.593 | game=3600000 | [advance] WARNING: slow frame 2228 ms (> 1000 ms)
