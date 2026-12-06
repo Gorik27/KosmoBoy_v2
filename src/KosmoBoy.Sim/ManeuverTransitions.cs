@@ -82,12 +82,29 @@ internal static class ManeuverTransitions
         double orderTimeSec,
         double boundaryTimeSec)
     {
+        var turnTimeSec = TurnTimeToTarget(state, model, target.TargetAngleRad, target.TargetAngularVelocityRadPerSec);
+        return (turnTimeSec, Math.Max(orderTimeSec, boundaryTimeSec + turnTimeSec));
+    }
+
+    /// <summary>
+    /// Единая оценка времени разворота корпуса к цели контура ориентации, с (тикет 119): та же,
+    /// что в плане автопилота, — её берёт и редактор узла через <c>Simulation.EstimateTurnTimeSec</c>.
+    /// Входы: состояние корабля (угол и угловая скорость корпуса), характеристики корабля
+    /// (эффективный момент инерции с делителем режима, сумма моментов актуаторов — гиродин и RCS
+    /// по правилу модели: переключатель включён и бак непуст), цель — пара «угол, угловая скорость».
+    /// Ошибка угла нормируется <see cref="ShipDynamics.NormalizeAngle"/>, разворот — короткой дугой.
+    /// </summary>
+    internal static double TurnTimeToTarget(
+        ShipState state,
+        ShipModel model,
+        double targetAngleRad,
+        double targetAngularVelocityRadPerSec)
+    {
         // Та же сумма актуаторов, что в шаге: гиродин + RCS при включённом переключателе (тикет 69).
         var alphaMaxRadPerS2 = model.AttitudeTorqueNm(state) / model.MomentOfInertiaKgM2(state);
-        var errorRad = ShipDynamics.NormalizeAngle(target.TargetAngleRad - state.AngleRad);
-        var relativeOmegaRadPerSec = state.AngularVelocityRadPerSec - target.TargetAngularVelocityRadPerSec;
-        var turnTimeSec = ShipDynamics.TurnTimeSec(errorRad, relativeOmegaRadPerSec, alphaMaxRadPerS2);
-        return (turnTimeSec, Math.Max(orderTimeSec, boundaryTimeSec + turnTimeSec));
+        var errorRad = ShipDynamics.NormalizeAngle(targetAngleRad - state.AngleRad);
+        var relativeOmegaRadPerSec = state.AngularVelocityRadPerSec - targetAngularVelocityRadPerSec;
+        return ShipDynamics.TurnTimeSec(errorRad, relativeOmegaRadPerSec, alphaMaxRadPerS2);
     }
 
     /// <summary>

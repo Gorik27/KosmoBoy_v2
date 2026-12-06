@@ -260,22 +260,6 @@ public sealed class ManeuverNodeMathTests
     }
 
     [Fact]
-    public void Turn_duration_matches_bang_bang_formula_with_margin()
-    {
-        // 90° при α = 7.8e-5 рад/с²: 2·sqrt((π/2)/α) + 30 ≈ 313.82 c.
-        Assert.Equal(313.82, ManeuverNodeMath.TurnDurationSec(Math.PI / 2, 7.8e-5), 2);
-        // Направление разворота не меняет длительность.
-        Assert.Equal(
-            ManeuverNodeMath.TurnDurationSec(Math.PI / 2, 7.8e-5),
-            ManeuverNodeMath.TurnDurationSec(-Math.PI / 2, 7.8e-5), 9);
-        // Угол больше π нормируется по короткой дуге.
-        Assert.Equal(
-            ManeuverNodeMath.TurnDurationSec(Math.PI / 2, 7.8e-5),
-            ManeuverNodeMath.TurnDurationSec(-1.5 * Math.PI, 7.8e-5), 9);
-        Assert.Equal(ManeuverNodeMath.TurnMarginSec, ManeuverNodeMath.TurnDurationSec(0, 7.8e-5), 9);
-    }
-
-    [Fact]
     public void Angle_norms_wrap_into_expected_ranges()
     {
         Assert.Equal(0, ManeuverNodeMath.Norm2Pi(2 * Math.PI), 12);

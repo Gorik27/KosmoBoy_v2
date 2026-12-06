@@ -182,7 +182,9 @@ internal sealed partial class GameView
         }
 
         // Направление Δv в точке узла — от скорости относительно доминирующего тела;
-        // время разворота корпуса — по формуле прототипа 49 (2·sqrt(|Δθ|/α) + запас 30 с).
+        // время разворота корпуса — та же оценка ядра, что в плане автопилота (тикет 119):
+        // _simulation.EstimateTurnTimeSec по цели контура ориентации, собранной правилом
+        // наведения ядра; приложение моменты и инерцию не собирает.
         var dvWorld = ManeuverNodeMath.DvVector(frame.RelativeVelocityMS, node.DvAlongMS, node.DvPerpMS);
         // Орбита ПОСЛЕ узла: до подачи плана — импульс от скорости с прибавленной Δv
         // (пунктир предпросмотра). После «в план» на фазах исполнения (тикет 90, Д2/Д3/Д5)
@@ -244,13 +246,31 @@ internal sealed partial class GameView
         var editable = !_snapshot.Ended && (!_nodeInPlan || maneuver is { Phase: ManeuverPhase.Waiting });
 
         var turnDurationSec = 0.0;
-        if (dvWorld.LengthSquared > 0 && OwnShip is { } ship)
+        if (dvWorld.LengthSquared > 0 && OwnShip is { } ship && _simulation is not null)
         {
-            var alphaRadPerS2 = (ship.Performance.GyroTorqueNm
-                + (ship.State.RcsEnabled ? ship.Performance.RcsTorqueNm : 0))
-                / Math.Max(1e-9, ship.Performance.MomentOfInertiaKgM2);
-            var deltaAngleRad = ManeuverNodeMath.NormPi(Math.Atan2(dvWorld.Y, dvWorld.X) - ship.State.AngleRad);
-            turnDurationSec = ManeuverNodeMath.TurnDurationSec(deltaAngleRad, alphaRadPerS2);
+            // Цель контура ориентации для узла — правилом наведения ядра: пресет
+            // (prograde/retrograde) — угол относительной скорости в точке узла и угловая
+            // скорость поворота этого направления, как в BurnGuidance.Live; фиксированный
+            // угол — угол вектора Δv без вращения.
+            if (ManeuverNodeMath.NodeIsPreset(node.DvPerpMS))
+            {
+                var velocityMS = frame.RelativeVelocityMS;
+                var angleRad = Math.Atan2(velocityMS.Y, velocityMS.X);
+                if (node.DvAlongMS < 0)
+                {
+                    angleRad += Math.PI;
+                }
+
+                var radiusSquared = frame.RelativePositionM.LengthSquared;
+                var omegaRadPerSec = radiusSquared > 0
+                    ? frame.RelativePositionM.Cross(velocityMS) / radiusSquared
+                    : 0;
+                turnDurationSec = _simulation.EstimateTurnTimeSec(_playerSide, angleRad, omegaRadPerSec);
+            }
+            else
+            {
+                turnDurationSec = _simulation.EstimateTurnTimeSec(_playerSide, Math.Atan2(dvWorld.Y, dvWorld.X), 0);
+            }
         }
 
         NodeBurnPlan? plan = null;

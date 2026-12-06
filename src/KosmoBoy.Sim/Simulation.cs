@@ -803,6 +803,26 @@ public sealed class Simulation
                && ShipForecastBuilder.HasPlannedOrders(_shipStates[shipIndex]);
     }
 
+    /// <summary>
+    /// Единая оценка времени разворота корпуса к цели контура ориентации, с (тикет 119): тот же
+    /// план автопилота, что решает <c>ManeuverTransitions.PlanTurn</c>, — её берёт редактор узла
+    /// для предупреждения «не успеть» и момента начала доворота в плане и предпросмотре. Цель —
+    /// пара «угол, угловая скорость» контура ориентации; состояние корабля и характеристики
+    /// (моменты актуаторов, инерция с делителем режима) читаются с борта. Нет момента — +∞;
+    /// корпус в мёртвой зоне — 0.
+    /// </summary>
+    public double EstimateTurnTimeSec(SideId side, double targetAngleRad, double targetAngularVelocityRadPerSec)
+    {
+        ValidateForecastArguments(side);
+        if (!TryGetShipIndex(side, out var shipIndex) || _shipStates[shipIndex].Destroyed)
+        {
+            return double.PositiveInfinity;
+        }
+
+        return ManeuverTransitions.TurnTimeToTarget(
+            _shipStates[shipIndex], _shipRuntimes[shipIndex].Model, targetAngleRad, targetAngularVelocityRadPerSec);
+    }
+
     /// <summary>Снять задание на фоновый прогноз корабля (тикет 52): входы прогноза фиксируются разом
     /// на вызывающем потоке (потоке интерфейса), а сам интеграл считается вне кадрового цикла —
     /// задание передаётся <see cref="ShipForecastProducer.Produce"/>. Поведение расчёта то же,

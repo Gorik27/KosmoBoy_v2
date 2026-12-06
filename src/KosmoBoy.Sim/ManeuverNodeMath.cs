@@ -76,8 +76,11 @@ public sealed record NodeBurnPlan(
 /// </summary>
 public static class ManeuverNodeMath
 {
-    /// <summary>Запас времени на доворот корпуса, с: добавляется к времени разгона-торможения.</summary>
-    public const double TurnMarginSec = 30;
+    /// <summary>Порог пресета узла: |Δv поперёк| ниже него — план по/против скорости (правило единое для <see cref="BuildOrders"/>, ручек узла и цели контура ориентации редактора).</summary>
+    public const double PresetPerpThresholdMS = 0.5;
+
+    /// <summary>Узел — пресет по/против скорости (правило то же, что в <see cref="BuildOrders"/>).</summary>
+    public static bool NodeIsPreset(double dvPerpMS) => Math.Abs(dvPerpMS) < PresetPerpThresholdMS;
 
     /// <summary>Нормировка угла в [0; 2π).</summary>
     public static double Norm2Pi(double angleRad)
@@ -336,7 +339,7 @@ public static class ManeuverNodeMath
         }
 
         var dirRad = Math.Atan2(dv.Y, dv.X);
-        var isPreset = Math.Abs(dvPerpMS) < 0.5;
+        var isPreset = NodeIsPreset(dvPerpMS);
         return new NodeBurnPlan(
             DeltaVMS: Math.Round(mag * 10) / 10,
             IsPreset: isPreset,
@@ -362,15 +365,5 @@ public static class ManeuverNodeMath
         var dvx = ((vCirc - vt) * tx) - (vr * rx);
         var dvy = ((vCirc - vt) * ty) - (vr * ry);
         return ToAlongPerp(velocityMS, new Vec2(dvx, dvy));
-    }
-
-    /// <summary>
-    /// Время доворота «разгон-торможение» на угол <paramref name="deltaThetaRad"/> с запасом
-    /// <see cref="TurnMarginSec"/>, с. <paramref name="alphaRadPerSec2"/> — угловое ускорение корпуса.
-    /// </summary>
-    public static double TurnDurationSec(double deltaThetaRad, double alphaRadPerSec2)
-    {
-        var d = Math.Abs(NormPi(deltaThetaRad));
-        return (2 * Math.Sqrt(d / alphaRadPerSec2)) + TurnMarginSec;
     }
 }
