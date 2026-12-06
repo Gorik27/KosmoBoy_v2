@@ -100,8 +100,18 @@ internal sealed class ForecastFrameBody
         return ship?.DominantBodyId is { } dominantId ? FindBody(bodies, dominantId) : null;
     }
 
-    private static BodySnapshot? FindBody(IReadOnlyList<BodySnapshot> bodies, string bodyId)
+    /// <summary>
+    /// Единственный в приложении поиск «идентификатор тела → снимок тела в текущем мире»
+    /// (тикет 123): и рамка линии прогноза, и доминирующее тело для стрелки скорости
+    /// берутся отсюда.
+    /// </summary>
+    public static BodySnapshot? FindBody(IReadOnlyList<BodySnapshot> bodies, string? bodyId)
     {
+        if (bodyId is null)
+        {
+            return null;
+        }
+
         foreach (var body in bodies)
         {
             if (string.Equals(body.Id, bodyId, StringComparison.Ordinal))

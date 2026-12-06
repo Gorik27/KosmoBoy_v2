@@ -7,15 +7,16 @@ namespace KosmoBoy.Sim;
 /// а не только баллистику. Относительное положение нужно интерфейсу, чтобы рисовать линию
 /// прогноза вокруг маркера тела рамки, а не в гелиоцентрической системе.
 ///
-/// Тело рамки едино для всей линии (тикет 93): <see cref="FrameBodyId"/> называет тело,
-/// относительно которого посчитано <see cref="RelativePositionM"/> этого узла. null — рамка ещё
-/// не назначена (якорь до выравнивания), читатели считают такой узел рамкой линии.
+/// Относительное положение задано в теле рамки линии (тикет 123: рамка — свойство линии,
+/// узел её не хранит): тело называется <see cref="ShipPrediction.FrameBodyId"/>.
+///
+/// Тело рамки едино для всей линии (тикет 93): <see cref="ShipPrediction.FrameBodyId"/> называет
+/// тело, относительно которого посчитано <see cref="RelativePositionM"/> каждого узла.
 /// </summary>
 public readonly record struct ShipPredictionNode(
     double GameTimeSec,
     ShipState State,
-    Vec2 RelativePositionM,
-    string? FrameBodyId = null);
+    Vec2 RelativePositionM);
 
 /// <summary>
 /// Непрерывный блок узлов прогноза с габаритом в относительных координатах тела рамки (тикет 56)

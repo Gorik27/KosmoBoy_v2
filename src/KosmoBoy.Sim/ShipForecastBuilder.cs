@@ -135,8 +135,7 @@ internal sealed class ShipForecastBuilder
             cache.Nodes.Add(new ShipPredictionNode(
                 nodeTimeSec,
                 nodeState,
-                RelativePosition(nodeState.Motion.PositionM, frameBody, nodeTimeSec),
-                frameBody.Id));
+                RelativePosition(nodeState.Motion.PositionM, frameBody, nodeTimeSec)));
         }
 
         while (horizonEndGameTimeSec - timeSec > 0)
@@ -412,7 +411,6 @@ internal sealed class ShipForecastBuilder
             var node = cache.Nodes[index];
             cache.Nodes[index] = node with
             {
-                FrameBodyId = frameBody.Id,
                 RelativePositionM = RelativePosition(node.State.Motion.PositionM, frameBody, node.GameTimeSec),
             };
         }
@@ -429,8 +427,7 @@ internal sealed class ShipForecastBuilder
         return new ShipPredictionNode(
             timeSec,
             state,
-            RelativePosition(state.Motion.PositionM, cache.FrameBody, timeSec),
-            cache.FrameBody.Id);
+            RelativePosition(state.Motion.PositionM, cache.FrameBody, timeSec));
     }
 
     /// <summary>

@@ -6,8 +6,9 @@ namespace KosmoBoy.Sim.Tests;
 /// Характеризационные тесты тела рамки прогноза (тикет 121): контракт «одна линия — одна
 /// рамка» с согласованностью относительных положений. Для шести точек входа (три синхронных:
 /// PredictShip, PredictShipBallistic, PredictShipNodePreview и три фоновых через
-/// ShipForecastProducer.Produce) проверяется, что FrameBodyId каждого узла равен рамке линии,
-/// а node.State.Motion.PositionM − node.RelativePositionM совпадает с положением тела рамки
+/// ShipForecastProducer.Produce) проверяется, что рамка — свойство линии (тикет 123: узел
+/// рамки не несёт), а node.State.Motion.PositionM − node.RelativePositionM совпадает с
+/// положением тела рамки линии
 /// в момент узла (Simulation.BodyStateAtTime; звезда неподвижна в начале координат).
 /// </summary>
 public sealed class ShipForecastFrameRelativeTests
@@ -52,11 +53,11 @@ public sealed class ShipForecastFrameRelativeTests
             ? Vec2.Zero
             : simulation.BodyStateAtTime(frameBodyId, nodeTimeSec)!.Value.PositionM;
 
-    /// <summary>Проверить линию: рамка единая, относительные положения согласованы с телом рамки.</summary>
+    /// <summary>Проверить линию: относительные положения согласованы с телом рамки линии
+    /// (тикет 123: узел рамку не хранит — она называется FrameBodyId линии).</summary>
     private static void AssertFrameConsistency(Simulation simulation, ShipPrediction prediction)
     {
         Assert.True(prediction.Nodes.Count > 0, "Линия без узлов.");
-        Assert.All(prediction.Nodes, node => Assert.Equal(prediction.FrameBodyId, node.FrameBodyId));
 
         foreach (var node in prediction.Nodes)
         {
@@ -121,7 +122,6 @@ public sealed class ShipForecastFrameRelativeTests
         // Звезда неподвижна в начале координат: относительные положения — мировые.
         Assert.All(prediction.Nodes, node =>
         {
-            Assert.Equal("sun", node.FrameBodyId);
             Assert.Equal(
                 node.State.Motion.PositionM.X, node.RelativePositionM.X, ConsistencyToleranceM);
             Assert.Equal(
@@ -231,7 +231,6 @@ public sealed class ShipForecastFrameRelativeTests
                 implied.DistanceTo(FrameBodyPositionAt(simulation, "sun", after.GameTimeSec))
                 <= ConsistencyToleranceM,
                 $"Узел {index}: относительное положение не согласовано с новой рамкой.");
-            Assert.Equal("sun", after.FrameBodyId);
         }
     }
 

@@ -1066,8 +1066,7 @@ public sealed class ShipPredictionTests
                 nodes.Add(new ShipPredictionNode(
                     t,
                     state,
-                    new Vec2(radiusM * Math.Cos(angle), radiusM * Math.Sin(angle)),
-                    "sun"));
+                    new Vec2(radiusM * Math.Cos(angle), radiusM * Math.Sin(angle))));
             }
 
             return nodes;
@@ -1090,8 +1089,7 @@ public sealed class ShipPredictionTests
             spiral.Add(new ShipPredictionNode(
                 t,
                 state,
-                new Vec2(radius * Math.Cos(angle), radius * Math.Sin(angle)),
-                "sun"));
+                new Vec2(radius * Math.Cos(angle), radius * Math.Sin(angle))));
         }
 
         Assert.Null(ForecastHorizon.RevolutionPeriodSecFromAnchor(spiral, 0));

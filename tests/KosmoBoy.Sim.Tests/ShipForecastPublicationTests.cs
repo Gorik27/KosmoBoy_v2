@@ -96,7 +96,6 @@ public sealed class ShipForecastPublicationTests
             var a = expected.Nodes[index];
             var b = actual.Nodes[index];
             Assert.Equal(a.GameTimeSec, b.GameTimeSec, 6);
-            Assert.Equal(a.FrameBodyId, b.FrameBodyId);
             Assert.True(
                 a.State.Motion.PositionM.DistanceTo(b.State.Motion.PositionM) <= 1e-6,
                 $"Узел {index}: позиции разошлись на {a.State.Motion.PositionM.DistanceTo(b.State.Motion.PositionM)} м.");

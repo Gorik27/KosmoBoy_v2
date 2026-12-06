@@ -2605,12 +2605,10 @@ internal sealed partial class GameView : Control
                 ? PlannedPredictionPen
                 : PredictionPen;
 
-        // Рамка едина для всей линии (тикет 93): каждый сегмент рисуется в теле рамки прогноза.
+        // Рамка едина для всей линии (тикет 93): сегмент рисуется в теле рамки прогноза.
         // Конвенция уровня вида — ForecastFollowsEphemeris (гелиовид: абсолютные позиции,
-        // дуга следует за планетой).
-        BodySnapshot? FrameBodyOf(string? frameBodyId) => frameBodyId is null
-            ? null
-            : Bodies.FirstOrDefault(body => string.Equals(body.Id, frameBodyId, StringComparison.Ordinal));
+        // дуга следует за планетой). Поиск тела — единственный, в модуле ForecastFrameBody.
+        var frameBody = ForecastFrameBody.FindBody(Bodies, prediction.FrameBodyId);
 
         // Прореживание накопленным экранным расстоянием (тикет 52): узел рисуется, когда
         // отошёл от последнего нарисованного не меньше чем на ~1,5 px экрана. Шаг по номерам
@@ -2647,9 +2645,9 @@ internal sealed partial class GameView : Control
         var visibleMinY = _camera.CenterM.Y - halfHeightM - marginM;
         var visibleMaxY = _camera.CenterM.Y + halfHeightM + marginM;
 
-        var firstFrameBody = FrameBodyOf(nodes[0].FrameBodyId ?? prediction.FrameBodyId);
+        var firstFrameBody = frameBody;
         var lastScreen = _camera.WorldToScreen(ForecastNodeWorld(nodes[0], firstFrameBody));
-        var segmentFrameBody = FrameBodyOf(prediction.FrameBodyId);
+        var segmentFrameBody = frameBody;
         foreach (var segment in prediction.Segments)
         {
             Vec2 min, max;
@@ -2691,7 +2689,7 @@ internal sealed partial class GameView : Control
             }
         }
 
-        var lastNodeFrameBody = FrameBodyOf(nodes[lastIndex].FrameBodyId ?? prediction.FrameBodyId);
+        var lastNodeFrameBody = frameBody;
         var finalScreen = _camera.WorldToScreen(ForecastNodeWorld(nodes[lastIndex], lastNodeFrameBody));
         if (!IsFarOutside(lastScreen) || !IsFarOutside(finalScreen))
         {
@@ -2723,7 +2721,7 @@ internal sealed partial class GameView : Control
             }
             if (impactIndex >= 0 && impactIndex <= lastIndex)
             {
-                var impactFrameBody = FrameBodyOf(nodes[impactIndex].FrameBodyId ?? prediction.FrameBodyId);
+                var impactFrameBody = frameBody;
                 var impactPoint = _camera.WorldToScreen(ForecastNodeWorld(nodes[impactIndex], impactFrameBody));
                 if (IsInside(impactPoint, 20))
                 {

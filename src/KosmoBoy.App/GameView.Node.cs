@@ -153,7 +153,7 @@ internal sealed partial class GameView
             return null;
         }
 
-        var anchorFrameBody = FindFrameBody(ballistic.FrameBodyId);
+        var anchorFrameBody = ForecastFrameBody.FindBody(Bodies, ballistic.FrameBodyId);
         if (anchorFrameBody is null)
         {
             return null;
@@ -163,13 +163,12 @@ internal sealed partial class GameView
         // привязанный к текущей точке узла, до самой отсечки (тикет 81).
         var projectedTimeSec = Math.Max(node.TimeSec, ballistic.Nodes[0].GameTimeSec);
         if (!TryProjectTimeOnForecast(
-                ballistic, projectedTimeSec, out var relPos, out var worldPos, out var worldVel, out var drawFrameId))
+                ballistic, projectedTimeSec, out var relPos, out var worldPos, out var worldVel))
         {
             return null;
         }
 
-        // Точка рисуется в рамке своего сегмента (тикет 82); вне сегментов — в якорной рамке.
-        var frameBody = FindFrameBody(drawFrameId) ?? anchorFrameBody;
+        // Точка рисуется в рамке линии — единой для всей линии (тикет 93).
 
         NodeFrameInfo frame;
         try
@@ -291,9 +290,9 @@ internal sealed partial class GameView
             _snapshot.GameTimeSec,
             _nodeInPlan,
             editable,
-            ForecastFollowsEphemeris ? Vec2.Zero : frameBody.PositionM,
-            ForecastFollowsEphemeris ? relPos : frameBody.PositionM + relPos,
-            _camera.WorldToScreen(ForecastFollowsEphemeris ? relPos : frameBody.PositionM + relPos),
+            ForecastFollowsEphemeris ? Vec2.Zero : anchorFrameBody.PositionM,
+            ForecastFollowsEphemeris ? relPos : anchorFrameBody.PositionM + relPos,
+            _camera.WorldToScreen(ForecastFollowsEphemeris ? relPos : anchorFrameBody.PositionM + relPos),
             frame,
             postElements,
             postPeriodSec,
@@ -302,43 +301,21 @@ internal sealed partial class GameView
             anchorPeriodSec);
     }
 
-    private BodySnapshot? FindFrameBody(string? frameBodyId)
-    {
-        if (frameBodyId is null)
-        {
-            return null;
-        }
-
-        foreach (var body in Bodies)
-        {
-            if (string.Equals(body.Id, frameBodyId, StringComparison.Ordinal))
-            {
-                return body;
-            }
-        }
-
-        return null;
-    }
-
-    /// <summary>Снимок тела по идентификатору (в том числе доминирующего — для маркеров апсид).</summary>
-
     /// <summary>
     /// Точка прогноза в момент <paramref name="timeSec"/>: относительная позиция для отрисовки
-    /// (рамка берётся из сегмента, содержащего момент, — тикет 82), мировые позиция и скорость
-    /// для математики узла. Интерполяция внутри одного сегмента не пересекает смену рамки.
+    /// и мировые позиция и скорость для математики узла. Рамка одна на всю линию (тикет 93),
+    /// поэтому интерполяция не пересекает смену рамки.
     /// </summary>
     private bool TryProjectTimeOnForecast(
         ShipPrediction prediction,
         double timeSec,
         out Vec2 relativePosition,
         out Vec2 worldPosition,
-        out Vec2 worldVelocity,
-        out string? frameBodyId)
+        out Vec2 worldVelocity)
     {
         relativePosition = Vec2.Zero;
         worldPosition = Vec2.Zero;
         worldVelocity = Vec2.Zero;
-        frameBodyId = null;
         var nodes = prediction.Nodes;
         var first = nodes[0];
         var last = nodes[^1];
@@ -347,8 +324,8 @@ internal sealed partial class GameView
             return false;
         }
 
-        // Сегмент с моментом: граница смены рамки — общая точка соседних сегментов, поэтому
-        // момент на стыке попадает в любой из них; интерполяция внутри одного сегмента.
+        // Сегмент с моментом: рамка одна на всю линию (тикет 93), границы сегментов —
+        // только потолок числа узлов; интерполяция внутри одного сегмента.
         foreach (var segment in prediction.Segments)
         {
             var segmentEnd = segment.StartIndex + segment.NodeCount - 1;
@@ -386,7 +363,6 @@ internal sealed partial class GameView
             var bState = b.State.Motion;
             worldPosition = aState.PositionM + ((bState.PositionM - aState.PositionM) * t);
             worldVelocity = aState.VelocityMS + ((bState.VelocityMS - aState.VelocityMS) * t);
-            frameBodyId = a.FrameBodyId ?? prediction.FrameBodyId;
             return true;
         }
 
@@ -419,7 +395,6 @@ internal sealed partial class GameView
         var bMotion = bNode.State.Motion;
         worldPosition = aMotion.PositionM + ((bMotion.PositionM - aMotion.PositionM) * fraction);
         worldVelocity = aMotion.VelocityMS + ((bMotion.VelocityMS - aMotion.VelocityMS) * fraction);
-        frameBodyId = aNode.FrameBodyId ?? prediction.FrameBodyId;
         return true;
     }
 
@@ -439,13 +414,11 @@ internal sealed partial class GameView
         double tolerancePx,
         out double timeSec,
         out Vec2 relativePosition,
-        out string? frameBodyId,
         double? minTimeSec = null,
         double? maxTimeSec = null)
     {
         timeSec = 0;
         relativePosition = Vec2.Zero;
-        frameBodyId = null;
 
         var lastIndex = ForecastHorizon.LastDrawableNodeIndex(
             prediction.Nodes,
@@ -470,9 +443,8 @@ internal sealed partial class GameView
         var bestDistance = tolerancePx;
         var bestTime = 0.0;
         var bestRelative = Vec2.Zero;
-        var bestFrameBodyId = prediction.FrameBodyId;
         var found = false;
-        var segmentFrameBody = FindFrameBody(prediction.FrameBodyId);
+        var segmentFrameBody = ForecastFrameBody.FindBody(Bodies, prediction.FrameBodyId);
 
         var halfWidthM = Bounds.Width * 0.5 * _camera.MetersPerPixel;
         var halfHeightM = Bounds.Height * 0.5 * _camera.MetersPerPixel;
@@ -540,7 +512,6 @@ internal sealed partial class GameView
                             + ((b.State.Motion.PositionM - a.State.Motion.PositionM) * timeFraction)
                         : a.RelativePositionM
                             + ((b.RelativePositionM - a.RelativePositionM) * timeFraction);
-                    bestFrameBodyId = a.FrameBodyId ?? prediction.FrameBodyId;
                     found = true;
                 }
             }
@@ -553,7 +524,6 @@ internal sealed partial class GameView
 
         timeSec = bestTime;
         relativePosition = bestRelative;
-        frameBodyId = bestFrameBodyId;
         return true;
     }
 
@@ -603,7 +573,7 @@ internal sealed partial class GameView
         {
             // Постановка: клик рядом с баллистической линией ставит узел (тикет 81).
             if (_shipBallisticPrediction is { } ballistic
-                && TryProjectPointerOnForecastLine(ballistic, point, NodeLineHitPx, out var timeSec, out _, out _))
+                && TryProjectPointerOnForecastLine(ballistic, point, NodeLineHitPx, out var timeSec, out _))
             {
                 CreateNodeAt(timeSec);
                 return true;
@@ -644,7 +614,7 @@ internal sealed partial class GameView
 
         // Узел один на корабль: попытка поставить второй отклоняется баннером (тикет 81).
         if (_shipBallisticPrediction is { } existingPrediction
-            && TryProjectPointerOnForecastLine(existingPrediction, point, NodeLineHitPx, out _, out _, out _))
+            && TryProjectPointerOnForecastLine(existingPrediction, point, NodeLineHitPx, out _, out _))
         {
             ShowNodeBanner("У корабля уже есть узел: правьте текущий — второй не ставится.");
             return true;
@@ -774,7 +744,6 @@ internal sealed partial class GameView
                         3 * NodeLineHitPx,
                         out var windowTimeSec,
                         out _,
-                        out _,
                         minTimeSec: draggedNode.TimeSec - halfWindow,
                         maxTimeSec: draggedNode.TimeSec + halfWindow))
                 {
@@ -782,7 +751,7 @@ internal sealed partial class GameView
                 }
             }
             else if (_shipBallisticPrediction is { } fallbackPrediction
-                && TryProjectPointerOnForecastLine(fallbackPrediction, point, 3 * NodeLineHitPx, out var timeSec, out _, out _))
+                && TryProjectPointerOnForecastLine(fallbackPrediction, point, 3 * NodeLineHitPx, out var timeSec, out _))
             {
                 SetNodeTimeFromDrag(ctx, timeSec);
             }
@@ -1552,7 +1521,7 @@ internal sealed partial class GameView
         if (!_nodePointerOverMap
             || _showHelp
             || _shipBallisticPrediction is not { } ballistic
-            || !TryProjectPointerOnForecastLine(ballistic, _nodePointer, NodeLineHitPx, out var timeSec, out var relPos, out var ghostFrameId))
+            || !TryProjectPointerOnForecastLine(ballistic, _nodePointer, NodeLineHitPx, out var timeSec, out var relPos))
         {
             return;
         }
@@ -1560,16 +1529,16 @@ internal sealed partial class GameView
         // Призрак сидит на той же сетке экранного масштаба, что встанет узел по клику
         // (тикет 96): преобразование единое — снап плюс зажим упреждения из CreateNodeAt.
         var (snappedTimeSec, _) = QuantizeNodePlacementTimeSec(timeSec);
-        if (TryProjectTimeOnForecast(ballistic, snappedTimeSec, out var snappedRelPos, out _, out _, out var snappedFrameId))
+        if (TryProjectTimeOnForecast(ballistic, snappedTimeSec, out var snappedRelPos, out _, out _))
         {
             timeSec = snappedTimeSec;
             relPos = snappedRelPos;
-            ghostFrameId = snappedFrameId ?? ghostFrameId;
         }
 
-        // Призрак рисуется в конвенции уровня вида (тикет 82): на гелиовиде relPos уже
-        // абсолютная позиция, на планетном/корабельном — относительно тела рамки «сейчас».
-        var ghostFrameBody = FindFrameBody(ghostFrameId) ?? FindFrameBody(ballistic.FrameBodyId);
+        // Призрак рисуется в конвенции уровня вида (тикет 82) в рамке линии (тикет 93):
+        // на гелиовиде relPos уже абсолютная позиция, на планетном/корабельном —
+        // относительно тела рамки «сейчас».
+        var ghostFrameBody = ForecastFrameBody.FindBody(Bodies, ballistic.FrameBodyId);
         if (ghostFrameBody is null)
         {
             return;
@@ -1755,7 +1724,7 @@ internal sealed partial class GameView
 
         // Рамка едина для всей линии (тикет 93): позиция узла — по конвенции уровня вида
         // (ForecastNodeWorld).
-        var frameBody = FindFrameBody(preview.FrameBodyId);
+        var frameBody = ForecastFrameBody.FindBody(Bodies, preview.FrameBodyId);
         foreach (var segment in preview.Segments)
         {
             var start = segment.StartIndex == 0 ? 0 : segment.StartIndex;
@@ -1797,7 +1766,7 @@ internal sealed partial class GameView
         // совпадать с телом рамки прогноза (гелиоцентрический вид) — берём его снимок напрямую.
         if (ship.Orbit is { IsClosed: true } orbit
             && EccentricityVisible(orbit.Eccentricity)
-            && FindFrameBody(ship.DominantBodyId) is { } dominant)
+            && ForecastFrameBody.FindBody(Bodies, ship.DominantBodyId) is { } dominant)
         {
             var periapsisAngle = orbit.PeriapsisLongitudeRad;
             var apoapsisAngle = periapsisAngle + Math.PI;
@@ -1853,7 +1822,7 @@ internal sealed partial class GameView
             return;
         }
 
-        var postBody = FindFrameBody(ctx.Frame.BodyId);
+        var postBody = ForecastFrameBody.FindBody(Bodies, ctx.Frame.BodyId);
         var postCenterM = postBody?.PositionM ?? ctx.FramePositionM;
         var postBodyRadiusM = postBody?.RadiusM ?? ctx.Frame.BodyRadiusM;
         var postPeriod = ctx.PostPeriodSec ?? post.PeriodSec!.Value;

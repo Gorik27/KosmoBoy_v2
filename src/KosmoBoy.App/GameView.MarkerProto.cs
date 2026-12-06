@@ -383,12 +383,12 @@ internal sealed partial class GameView
         context.DrawGeometry(fill, pen, geometry);
     }
 
-    /// <summary>Позиция узла прогноза в конвенции уровня вида, в рамке самого узла:
-    /// у линии прогноза рамка меняется по сегментам (Земля → Солнце), маркер обязан
-    /// следовать рамке своего узла, а не рамке уровня прогноза.</summary>
+    /// <summary>Позиция узла прогноза в конвенции уровня вида, в рамке линии прогноза:
+    /// рамка одна на всю линию (тикет 93; тикет 123: узел рамку не хранит), все маркеры
+    /// линии следуют телу рамки прогноза.</summary>
     private Vec2 MarkerNodeWorld(MarkerSet set, ShipPredictionNode node)
     {
-        var frame = FindFrameBody(node.FrameBodyId ?? set.Prediction.FrameBodyId);
+        var frame = ForecastFrameBody.FindBody(Bodies, set.Prediction.FrameBodyId);
         return ForecastNodeWorld(node, frame);
     }
 
@@ -405,7 +405,7 @@ internal sealed partial class GameView
             return targetAbs;
         }
 
-        var frame = FindFrameBody(node.FrameBodyId ?? set.Prediction.FrameBodyId);
+        var frame = ForecastFrameBody.FindBody(Bodies, set.Prediction.FrameBodyId);
         if (frame is null || _simulation?.BodyStateAtTime(frame.Id, timeSec) is not { } frameAt)
         {
             return null;
@@ -414,8 +414,8 @@ internal sealed partial class GameView
         return frame.PositionM + (targetAbs - frameAt.PositionM);
     }
 
-    /// <summary>Экранный угол касательной линии прогноза в узле: по соседним узлам, каждый —
-    /// в своей рамке; на краях — по доступной стороне.</summary>
+    /// <summary>Экранный угол касательной линии прогноза в узле: по соседним узлам,
+    /// каждый — в рамке линии (тикет 93: одна рамка на линию); на краях — по доступной стороне.</summary>
     private double LineTangentScreenAngle(MarkerSet set, int index)
     {
         var nodes = set.Prediction.Nodes;

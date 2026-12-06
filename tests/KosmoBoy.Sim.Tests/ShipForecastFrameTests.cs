@@ -47,7 +47,6 @@ public sealed class ShipForecastFrameTests
         // Рамка — Земля на момент якоря; энергетическое правило ухода рамку не меняет:
         // вся линия, включая межпланетный участок, остаётся в системе Земли.
         Assert.Equal("earth", prediction.FrameBodyId);
-        Assert.All(prediction.Nodes, node => Assert.Equal("earth", node.FrameBodyId));
         Assert.Equal(PredictionStop.ReachedHorizon, prediction.Stop);
     }
 
@@ -64,9 +63,7 @@ public sealed class ShipForecastFrameTests
         // Уход из доминирования Земли рамку не меняет: обе линии целиком в Земле —
         // ни смены рамки на звезду, ни стыковых узлов.
         Assert.Equal("earth", computed.FrameBodyId);
-        Assert.All(computed.Nodes, node => Assert.Equal("earth", node.FrameBodyId));
         Assert.Equal("earth", ballistic.FrameBodyId);
-        Assert.All(ballistic.Nodes, node => Assert.Equal("earth", node.FrameBodyId));
         Assert.Equal(PredictionStop.ReachedHorizon, computed.Stop);
     }
 
@@ -81,7 +78,6 @@ public sealed class ShipForecastFrameTests
         // Гелио-рамка держит звезду на всей линии: виток вытянутой орбиты меняет
         // доминирование Земля ↔ Солнце несколько раз — рамку это не двигает.
         Assert.Equal("sun", prediction.FrameBodyId);
-        Assert.All(prediction.Nodes, node => Assert.Equal("sun", node.FrameBodyId));
         Assert.Equal(PredictionStop.ReachedHorizon, prediction.Stop);
     }
 
@@ -95,7 +91,7 @@ public sealed class ShipForecastFrameTests
 
         // На границе доминирования (Земля → Солнце внутри горизонта) линия остаётся
         // единым рядом в одной рамке: стыковых узлов и смены сегментов по рамке нет.
-        Assert.All(prediction.Nodes, node => Assert.Equal("earth", node.FrameBodyId));
+        Assert.Equal("earth", prediction.FrameBodyId);
         Assert.All(prediction.Segments, segment => Assert.True(segment.NodeCount > 0));
     }
 
@@ -123,7 +119,6 @@ public sealed class ShipForecastFrameTests
             Assert.Equal(before.GameTimeSec, after.GameTimeSec, 9);
             Assert.Equal(before.PositionM.X, after.State.Motion.PositionM.X, 6);
             Assert.Equal(before.PositionM.Y, after.State.Motion.PositionM.Y, 6);
-            Assert.Equal("sun", after.FrameBodyId);
         }
 
         // Перебазирование реально: последний узел Земли и Солнца — разные точки отсчёта
