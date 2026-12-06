@@ -68,6 +68,23 @@ internal static class LevelFitMath
     }
 
     /// <summary>
+    /// Тело рамки обеих линий прогноза по уровню вида (тикет 93; вынесено из
+    /// <c>GameView.UpdateForecastFrameBody</c> в тикете 121): корабельный уровень — ближайшее
+    /// к кораблю тело карты (<see cref="NearestBody"/>, включая звезду), планетный —
+    /// доминирующее тело корабля, гелиоцентрический — звезда системы. Без своего корабля
+    /// корабельный уровень сохраняет прежнее значение; планетный без корабля и гелиоцентрический
+    /// без звезды — null. Функция чистая: читает только переданный снимок, ничего не хранит.
+    /// </summary>
+    public static string? ForecastFrameBodyId(ViewLevel level, IReadOnlyList<BodySnapshot> bodies, ShipSnapshot? ship, string? previousBodyId) =>
+        level switch
+        {
+            ViewLevel.Ship when ship is not null => NearestBody(bodies, ship.State.Motion.PositionM)?.Id,
+            ViewLevel.Planet => ship?.DominantBodyId,
+            ViewLevel.Heliocentric => bodies.FirstOrDefault(body => body.IsStar)?.Id,
+            _ => previousBodyId,
+        };
+
+    /// <summary>
     /// Радиус кадра планетного уровня: замкнутая орбита корабля относительно якоря — вся орбита
     /// (эллипс целиком лежит в круге радиуса апоцентра вокруг фокуса), иначе гиперболический
     /// пролёт или орбита вокруг другого тела — якорь в центре, корабль в кадре с запасом 50 %.

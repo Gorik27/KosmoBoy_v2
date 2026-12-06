@@ -1536,15 +1536,7 @@ internal sealed partial class GameView : Control
     /// </summary>
     private void UpdateForecastFrameBody(ViewLevel level)
     {
-        var ship = OwnShip;
-        _forecastFrameBodyId = level switch
-        {
-            ViewLevel.Ship when ship is not null =>
-                LevelFitMath.NearestBody(Bodies, ship.State.Motion.PositionM)?.Id,
-            ViewLevel.Planet => ship?.DominantBodyId,
-            ViewLevel.Heliocentric => Bodies.FirstOrDefault(body => body.IsStar)?.Id,
-            _ => _forecastFrameBodyId,
-        };
+        _forecastFrameBodyId = LevelFitMath.ForecastFrameBodyId(level, Bodies, OwnShip, _forecastFrameBodyId);
     }
 
     /// <summary>
