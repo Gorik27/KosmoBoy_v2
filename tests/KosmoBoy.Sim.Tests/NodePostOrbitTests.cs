@@ -282,4 +282,31 @@ public sealed class NodePostOrbitTests
         Assert.False(KosmoBoyApp::KosmoBoy.App.NodePostOrbit.NeedsHorizonExtension(afterBurn),
             "После отсечки продление горизонта не останавливается.");
     }
+
+    [Fact]
+    public void Horizon_extension_never_lowers_the_goal()
+    {
+        // Тикет 120: продление (удвоение с полом и потолком) не должно понижать задание
+        // горизонта. На солнечной орбите цель от периода витка (~130 млн с) больше потолка
+        // продления (10 суток), и прежняя формула Math.Min(…, cap) обрезала горизонт до
+        // потолка — линия прогноза пропадала после добавления маневра в план.
+        const double FloorSec = 7_200;
+        const double CapSec = 864_000;
+
+        // Цель больше потолка: продление оставляет её без изменения.
+        Assert.Equal(130_000_000,
+            KosmoBoyApp::KosmoBoy.App.ForecastHorizon.ExtendGoalSec(130_000_000, FloorSec, CapSec));
+
+        // Цель внутри диапазона: удвоение.
+        Assert.Equal(20_000,
+            KosmoBoyApp::KosmoBoy.App.ForecastHorizon.ExtendGoalSec(10_000, FloorSec, CapSec));
+
+        // Цель ниже пола: поднимается до пола.
+        Assert.Equal(FloorSec,
+            KosmoBoyApp::KosmoBoy.App.ForecastHorizon.ExtendGoalSec(1_000, FloorSec, CapSec));
+
+        // Удвоение упирается в потолок: ровно потолок.
+        Assert.Equal(CapSec,
+            KosmoBoyApp::KosmoBoy.App.ForecastHorizon.ExtendGoalSec(600_000, FloorSec, CapSec));
+    }
 }

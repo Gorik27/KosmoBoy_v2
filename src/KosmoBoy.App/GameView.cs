@@ -1246,7 +1246,7 @@ internal sealed partial class GameView : Control
                     var lastNode = iteration.Nodes[^1];
                     if (NodePostOrbit.NeedsHorizonExtension(iteration))
                     {
-                        goal = Math.Min(Math.Max(goal * 2, ExtensionFloorSec), ExtensionCapSec);
+                        goal = ForecastHorizon.ExtendGoalSec(goal, ExtensionFloorSec, ExtensionCapSec);
                         ComputeForecasts(goal);
                         continue;
                     }
@@ -1320,7 +1320,7 @@ internal sealed partial class GameView : Control
                     && published.Nodes.Count > 0
                     && NodePostOrbit.NeedsHorizonExtension(published))
                 {
-                    goal = Math.Min(Math.Max(goal * 2, ExtensionFloorSec), ExtensionCapSec);
+                    goal = ForecastHorizon.ExtendGoalSec(goal, ExtensionFloorSec, ExtensionCapSec);
                 }
 
                 // Живое окно (тикет 52): интеграл вынесен из кадрового цикла. Здесь только
