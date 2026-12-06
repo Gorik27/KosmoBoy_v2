@@ -1406,7 +1406,7 @@ internal sealed partial class GameView
     {
         var starId = Bodies.FirstOrDefault(body => body.IsStar)?.Id;
         var ceilingSec = HyperbolicCeilingSecForNode();
-        var frameBodyId = ForecastFrameBodyId();
+        var frameBodyId = _forecastFrame.CoreFrameBodyId(Bodies, OwnShip);
         if (OwnShip is not { } nodeShip)
         {
             // Своего корабля нет: экранной ветки нет, горизонт — время до узла плюс виток.
@@ -1469,7 +1469,7 @@ internal sealed partial class GameView
             previewGoalSec,
             previewManeuver,
             NodeRebuildKey,
-            frameBodyId: ForecastFrameBodyId());
+            frameBodyId: _forecastFrame.CoreFrameBodyId(Bodies, OwnShip));
     }
 
     /// <summary>Живая ветка: предпросмотр узла считается в отдельном фоновом работнике.</summary>
@@ -1513,7 +1513,7 @@ internal sealed partial class GameView
             previewManeuver,
             NodeRebuildKey,
             anchorStateHash,
-            frameBodyId: ForecastFrameBodyId(),
+            frameBodyId: _forecastFrame.CoreFrameBodyId(Bodies, OwnShip),
             generation: _nodeRevision));
     }
 
