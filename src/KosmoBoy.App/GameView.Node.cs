@@ -28,7 +28,6 @@ internal sealed partial class GameView
     private const double NodeMissRemovePx = 60;
     private const double NodeButtonsOffsetXPx = 52;
     private const double NodeButtonsOffsetYPx = -44;
-    private const double NodeMinLeadSec = 60;
     private const double NodeDvLimitMS = 10_000;
     private const double NodeDvTotalLimitMS = 20_000;
     private const double NodeDvStepMS = 5;
@@ -608,14 +607,17 @@ internal sealed partial class GameView
         if (ctx.AnchorPeriodSec <= 0)
         {
             timeSec = SnapNodeTimeToScreenGrid(timeSec, 0);
-            SetNodeTimeAbsolute(Math.Max(ctx.NowSec + NodeMinLeadSec, timeSec));
+            SetNodeTimeAbsolute(Math.Max(ctx.NowSec + NodeMoment.MinLeadSec, timeSec));
             return;
         }
 
-        var revolutionStart = ctx.NowSec + (node.Revolutions * ctx.AnchorPeriodSec);
-        timeSec = SnapNodeTimeToScreenGrid(timeSec, revolutionStart);
-        var fraction = Math.Clamp(timeSec - revolutionStart, NodeMinLeadSec, ctx.AnchorPeriodSec - NodeMinLeadSec);
-        _node = node with { TimeSec = revolutionStart + fraction };
+        timeSec = NodeMoment.DragMoment(
+            timeSec,
+            ctx.NowSec,
+            ctx.AnchorPeriodSec,
+            node.Revolutions,
+            _shipBallisticPrediction is { } prediction ? NodeTimeStepSecAt(prediction, timeSec) : 0);
+        _node = node with { TimeSec = timeSec };
         BumpNodeRevision();
     }
 
@@ -626,6 +628,7 @@ internal sealed partial class GameView
             return;
         }
 
+        var lastDrawableMomentSec = double.PositiveInfinity;
         if (_shipBallisticPrediction is { } ballistic)
         {
             var lastIndex = ForecastHorizon.LastDrawableNodeIndex(
@@ -634,11 +637,11 @@ internal sealed partial class GameView
                 _forecastDisplayHorizonSec ?? double.PositiveInfinity);
             if (lastIndex >= 0)
             {
-                timeSec = Math.Min(timeSec, ballistic.Nodes[lastIndex].GameTimeSec - NodeMinLeadSec);
+                lastDrawableMomentSec = ballistic.Nodes[lastIndex].GameTimeSec;
             }
         }
 
-        _node = node with { TimeSec = Math.Max(timeSec, 0) };
+        _node = node with { TimeSec = NodeMoment.ClampToDrawable(timeSec, lastDrawableMomentSec) };
         BumpNodeRevision();
     }
 
@@ -650,16 +653,14 @@ internal sealed partial class GameView
     private (double TimeSec, int Revolutions) QuantizeNodePlacementTimeSec(double timeSec)
     {
         var now = _snapshot?.GameTimeSec ?? 0;
-        timeSec = SnapNodeTimeToScreenGrid(timeSec, _shipBallisticPrediction?.AnchorGameTimeSec ?? 0);
         var period = OwnShip?.Orbit is { IsClosed: true, PeriodSec: { } p } ? p : 0;
-        if (period > 0)
-        {
-            var revolutions = Math.Max(0, (int)Math.Floor((timeSec - now) / period));
-            var fraction = Math.Clamp(timeSec - (now + (revolutions * period)), NodeMinLeadSec, period - NodeMinLeadSec);
-            return (now + (revolutions * period) + fraction, revolutions);
-        }
-
-        return (now + Math.Max(NodeMinLeadSec, timeSec - now), 0);
+        var placement = NodeMoment.QuantizePlacement(
+            timeSec,
+            now,
+            period,
+            _shipBallisticPrediction is { } prediction ? NodeTimeStepSecAt(prediction, timeSec) : 0,
+            _shipBallisticPrediction?.AnchorGameTimeSec ?? 0);
+        return (placement.TimeSec, placement.Revolutions);
     }
 
     private void CreateNodeAt(double timeSec)
@@ -713,15 +714,12 @@ internal sealed partial class GameView
             return;
         }
 
-        var revolutions = Math.Max(0, node.Revolutions + delta);
-        var fraction = Math.Clamp(
-            node.TimeSec - (ctx.NowSec + (node.Revolutions * ctx.AnchorPeriodSec)),
-            NodeMinLeadSec,
-            ctx.AnchorPeriodSec - NodeMinLeadSec);
+        var revolutions = NodeMoment.ShiftRevolutions(node.Revolutions, delta);
+        var fraction = NodeMoment.FractionWithin(node.TimeSec, ctx.NowSec, ctx.AnchorPeriodSec, node.Revolutions);
         _node = node with
         {
             Revolutions = revolutions,
-            TimeSec = ctx.NowSec + (revolutions * ctx.AnchorPeriodSec) + fraction,
+            TimeSec = NodeMoment.Compose(ctx.NowSec, ctx.AnchorPeriodSec, revolutions, fraction),
         };
         BumpNodeRevision();
     }
@@ -1727,11 +1725,9 @@ internal sealed partial class GameView
 
                 // Ползунок момента: та же семантика, что перетаскивание узла по линии.
                 var period = ctx.AnchorPeriodSec;
-                var fraction = Math.Clamp(
-                    ((ctx.Node.TimeSec - (ctx.NowSec + (ctx.Node.Revolutions * period)) - NodeMinLeadSec)
-                        / (period - (2 * NodeMinLeadSec))),
-                    0,
-                    1);
+                var fraction = NodeMoment.FractionToSlider(
+                    NodeMoment.FractionWithin(ctx.Node.TimeSec, ctx.NowSec, period, ctx.Node.Revolutions),
+                    period);
                 Text(context, "момент в витке", cursor.X, cursor.Y + 3, MutedBrush, 10);
                 var sliderRect = DrawNodeSlider(context, cursor, fraction, left: cursor.X + 88, right: rect.Right - 12);
                 _nodeSliderRects["time"] = sliderRect;
@@ -1912,9 +1908,8 @@ internal sealed partial class GameView
             if (ctx.AnchorPeriodSec > 0 && _node is { } timeNode)
             {
                 var period = ctx.AnchorPeriodSec;
-                var revolutionStart = ctx.NowSec + (timeNode.Revolutions * period);
-                var fractionSec = NodeMinLeadSec + (fraction * (period - (2 * NodeMinLeadSec)));
-                _node = timeNode with { TimeSec = revolutionStart + fractionSec };
+                var fractionSec = NodeMoment.SliderToFraction(fraction, period);
+                _node = timeNode with { TimeSec = NodeMoment.Compose(ctx.NowSec, period, timeNode.Revolutions, fractionSec) };
                 BumpNodeRevision();
             }
 

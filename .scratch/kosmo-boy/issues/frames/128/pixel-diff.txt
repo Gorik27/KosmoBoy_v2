@@ -1,0 +1,7 @@
+after/p1_click_place.png: differing_pixels=3646 of 1 272 984 (0.286 %) bbox=(11, 42, 1407, 642)
+after/d1_drag_to_ship.png: differing_pixels=3663 of 1 272 984 (0.288 %) bbox=(11, 42, 1407, 642)
+after/d2_drag_to_end.png: differing_pixels=3663 of 1 272 984 (0.288 %) bbox=(11, 42, 1407, 642)
+after/b1_plus_rev.png: differing_pixels=3752 of 1 272 984 (0.295 %) bbox=(11, 42, 1407, 642)
+after/b2_minus.png: differing_pixels=3663 of 1 272 984 (0.288 %) bbox=(11, 42, 1407, 642)
+after/s1_slider_right.png: differing_pixels=3304 of 1 272 984 (0.260 %) bbox=(11, 42, 1407, 642)
+after/s2_slider_left.png: differing_pixels=3206 of 1 272 984 (0.252 %) bbox=(11, 42, 1407, 642)
