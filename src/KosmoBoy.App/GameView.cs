@@ -1510,8 +1510,9 @@ internal sealed partial class GameView : Control
         {
             // Доминирующее тело — точка отсчёта панели «Навигация» и подсказок; камеру оно
             // не двигает. Тело рамки прогноза с тикета 59 выбирается по уровню вида
-            // (ForecastFrameBodyId). Якорь планетного уровня — ближайшая планета,
-            // за сменой якоря следит UpdatePlanetAnchor (тикет 44).
+            // (ForecastFrameBodyId). Якорь планетного уровня — ближайшая планета, и с тикета
+            // 132 он же — тело рамки планетного уровня; за сменой якоря следит
+            // UpdatePlanetAnchor (тикеты 44, 132).
             _dominantHint = $"Доминирующее тело сменилось: {previous.Name} → {dominant.Name}. Камера не двигается.";
             _dominantHintUntil = now + 7;
         }
@@ -1918,11 +1919,10 @@ internal sealed partial class GameView : Control
     }
 
     /// <summary>
-    /// Якорь планетного уровня (тикет 44) — ближайшая к кораблю планета: тело карты без IsStar
-    /// с минимальным расстоянием центр–центр; при равенстве — меньший Id. Планет нет
-    /// (one-star) — звезда. Не путать с доминирующим телом: оно ведёт панель «Навигация»
-    /// и подсказки; тело рамки прогноза с тикета 59 — тоже доминирующее тело корабля,
-    /// а не этот якорь.
+    /// Якорь планетного уровня (тикет 44): <see cref="SnapshotBodySearch.PlanetAnchor"/> —
+    /// ближайшая к кораблю планета, планет нет — звезда (one-star). Не путать с доминирующим
+    /// телом: оно ведёт панель «Навигация» и подсказки. С тикета 132 этот же якорь — тело
+    /// рамки прогноза планетного уровня, и правило тела рамки берёт якорь из той же функции.
     /// </summary>
     private BodySnapshot? PlanetAnchor()
     {
@@ -1932,13 +1932,13 @@ internal sealed partial class GameView : Control
         }
 
         var shipPosition = ship.State.Motion.PositionM;
-        return SnapshotBodySearch.NearestPlanet(Bodies, shipPosition)
-            ?? SnapshotBodySearch.Star(Bodies);
+        return SnapshotBodySearch.PlanetAnchor(Bodies, shipPosition);
     }
 
     /// <summary>
     /// Смена якоря планетного уровня без смены уровня: тот же перенос камеры с автоподбором
-    /// масштаба и подсказкой (тикет 44). Ближайшая планета считается от корабля каждый кадр.
+    /// масштаба и подсказкой (тикет 44). Ближайшая планета считается от корабля каждый кадр;
+    /// с тикета 132 смена якоря меняет и тело рамки прогноза планетного уровня.
     /// </summary>
     private void UpdatePlanetAnchor(double now)
     {
@@ -1954,6 +1954,10 @@ internal sealed partial class GameView : Control
             _dominantHint = $"Ближайшая планета сменилась: {previousName} → {anchor.Name}.";
             _dominantHintUntil = now + 7;
             BeginLevelTransition();
+            // Тело рамки прогноза планетного уровня — тот же якорь (тикет 132): смена
+            // якоря перебазирует линии вместе с камерой. На корабельном и гелиоцентрическом
+            // уровнях рамка по-прежнему фиксируется на входе (ветка не выполняется).
+            _forecastFrame.EnterLevel(ViewLevel.Planet, Bodies, OwnShip);
         }
 
         _planetAnchorId = anchor.Id;

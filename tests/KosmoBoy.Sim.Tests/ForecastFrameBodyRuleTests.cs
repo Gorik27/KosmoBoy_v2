@@ -142,14 +142,26 @@ public sealed class ForecastFrameBodyRuleTests
     // ——— планетный уровень ———
 
     [Fact]
-    public void Planet_level_takes_the_dominant_body_even_when_another_is_closer()
+    public void Planet_level_takes_the_planet_anchor_even_when_dominant_body_differs()
     {
         var ship = Ship(2e6, 0, dominantBodyId: "far");
 
         var bodyId = LevelFitMath.ForecastFrameBodyId(
-            ViewLevel.Planet, Bodies(), ship, previousBodyId: "near");
+            ViewLevel.Planet, Bodies(), ship, previousBodyId: "far");
 
-        Assert.Equal("far", bodyId);
+        // Тикет 132: тело рамки планетного уровня — якорь планетного уровня, а не
+        // доминирующее тело: рамка совпадает с якорем камеры (ближайшая планета).
+        Assert.Equal("near", bodyId);
+    }
+
+    [Fact]
+    public void Planet_level_without_planets_takes_the_star()
+    {
+        List<BodySnapshot> bodies = [Body("sun", 0, 0, isStar: true)];
+        var ship = Ship(2e6, 0, dominantBodyId: "sun");
+
+        Assert.Equal("sun", LevelFitMath.ForecastFrameBodyId(
+            ViewLevel.Planet, bodies, ship, previousBodyId: "sun"));
     }
 
     [Fact]

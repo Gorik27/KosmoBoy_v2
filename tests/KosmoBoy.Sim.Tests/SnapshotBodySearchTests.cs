@@ -88,6 +88,38 @@ public sealed class SnapshotBodySearchTests
         Assert.Null(SnapshotBodySearch.NearestPlanet([], Vec2.Zero));
     }
 
+    // ——— якорь планетного уровня (тикет 132) ———
+
+    [Fact]
+    public void PlanetAnchor_takes_the_nearest_planet_and_falls_back_to_the_star()
+    {
+        var bodies = new List<BodySnapshot>
+        {
+            Body("star", 0, 0, isStar: true),
+            Body("far", 1e9, 0),
+            Body("near", 1e6, 0),
+        };
+
+        Assert.Equal("near", SnapshotBodySearch.PlanetAnchor(bodies, new Vec2(2e6, 0))!.Id);
+
+        // Планет нет — звезда.
+        var oneStar = new List<BodySnapshot> { Body("star", 0, 0, isStar: true) };
+        Assert.Equal("star", SnapshotBodySearch.PlanetAnchor(oneStar, Vec2.Zero)!.Id);
+
+        // Ни планет, ни звезды — null.
+        Assert.Null(SnapshotBodySearch.PlanetAnchor([], Vec2.Zero));
+    }
+
+    [Fact]
+    public void PlanetAnchor_breaks_tie_by_smaller_id_in_both_list_orders()
+    {
+        var forward = new List<BodySnapshot> { Body("beta", -1e6, 0), Body("alpha", 1e6, 0) };
+        var backward = new List<BodySnapshot> { Body("alpha", 1e6, 0), Body("beta", -1e6, 0) };
+
+        Assert.Equal("alpha", SnapshotBodySearch.PlanetAnchor(forward, Vec2.Zero)!.Id);
+        Assert.Equal("alpha", SnapshotBodySearch.PlanetAnchor(backward, Vec2.Zero)!.Id);
+    }
+
     // ——— звезда ———
 
     [Fact]

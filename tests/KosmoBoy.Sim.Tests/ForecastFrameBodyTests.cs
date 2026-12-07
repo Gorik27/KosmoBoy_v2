@@ -132,9 +132,9 @@ public sealed class ForecastFrameBodyTests
         frame.EnterLevel(ViewLevel.Ship, Bodies, Ship(90, 0, "a"));
         Assert.Equal("a", frame.CoreFrameBodyId(Bodies, Ship(90, 0, "a")));
 
-        // Планетный — доминирующее тело.
+        // Планетный — якорь планетного уровня: ближайшая планета (тикет 132), не «b».
         frame.EnterLevel(ViewLevel.Planet, Bodies, Ship(90, 0, "b"));
-        Assert.Equal("b", frame.CoreFrameBodyId(Bodies, Ship(90, 0, "b")));
+        Assert.Equal("a", frame.CoreFrameBodyId(Bodies, Ship(90, 0, "b")));
 
         // Гелиоцентрический — звезда.
         frame.EnterLevel(ViewLevel.Heliocentric, Bodies, Ship(90, 0, "a"));
@@ -188,7 +188,7 @@ public sealed class ForecastFrameBodyTests
         Assert.Null(frame.CoreFrameBodyId(Bodies, Ship(90, 0, "b")));
 
         frame.EnterLevel(ViewLevel.Planet, Bodies, Ship(90, 0, "b"));
-        Assert.Equal("b", frame.CoreFrameBodyId(Bodies, Ship(90, 0, "b")));
+        Assert.Equal("a", frame.CoreFrameBodyId(Bodies, Ship(90, 0, "b")));
     }
 
     [Fact]
@@ -234,8 +234,34 @@ public sealed class ForecastFrameBodyTests
         Assert.Null(frame.VelocityFrameBody(Bodies, ship: null));
 
         // Корабль появился: обе операции дают одно и то же тело. Планетный уровень —
-        // доминирующее тело корабля; запрос, применивший правило, фиксирует тело.
-        Assert.Equal("b", frame.CoreFrameBodyId(Bodies, Ship(90, 0, "b")));
-        Assert.Equal("b", frame.VelocityFrameBody(Bodies, Ship(90, 0, "b"))?.Id);
+        // якорь планетного уровня (тикет 132): ближайшая планета; запрос, применивший
+        // правило, фиксирует тело.
+        Assert.Equal("a", frame.CoreFrameBodyId(Bodies, Ship(90, 0, "b")));
+        Assert.Equal("a", frame.VelocityFrameBody(Bodies, Ship(90, 0, "b"))?.Id);
+    }
+
+    [Fact]
+    public void PlanetLevel_AnchorChange_ReentersAndFollowsTheAnchor()
+    {
+        var frame = new ForecastFrameBody();
+        frame.EnterLevel(ViewLevel.Planet, Bodies, Ship(90, 0, "b"));
+        Assert.Equal("a", frame.CoreFrameBodyId(Bodies, Ship(90, 0, "b")));
+
+        // Якорь сменился (GameView.UpdatePlanetAnchor вызывает EnterLevel снова, тикет 132):
+        // тело рамки следует за якорем — теперь ближайшая планета «b».
+        frame.EnterLevel(ViewLevel.Planet, Bodies, Ship(290, 0, "a"));
+        Assert.Equal("b", frame.CoreFrameBodyId(Bodies, Ship(290, 0, "a")));
+    }
+
+    [Fact]
+    public void ShipLevel_NearestBodyChange_KeepsTheFixedFrameBody()
+    {
+        var frame = new ForecastFrameBody();
+        frame.EnterLevel(ViewLevel.Ship, Bodies, Ship(90, 0, "a"));
+        Assert.Equal("a", frame.CoreFrameBodyId(Bodies, Ship(90, 0, "a")));
+
+        // На корабельном уровне рамка фиксируется на входе: смена ближайшего тела
+        // без повторного входа её не двигает.
+        Assert.Equal("a", frame.CoreFrameBodyId(Bodies, Ship(290, 0, "b")));
     }
 }

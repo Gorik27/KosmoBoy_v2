@@ -96,6 +96,38 @@ public sealed class ShipForecastFrameTests
     }
 
     [Fact]
+    public void Star_to_planet_rebase_keeps_the_same_world_node_positions()
+    {
+        // Тикет 132: смена якоря планетного уровня меняет тело рамки «звезда → планета».
+        // Перебаза узлов по эфемеридам даёт те же мировые положения.
+        var simulation = StretchedEarthOrbit();
+        const double HorizonSec = 600_000;
+
+        var sun = simulation.PredictShip(ShipOrders.Player, HorizonSec, frameBodyId: "sun");
+        // Узлы кэша перебаза мутирует на месте: копия до второго запроса.
+        var sunNodes = sun.Nodes
+            .Select(node => (node.GameTimeSec, node.State.Motion.PositionM, node.RelativePositionM))
+            .ToList();
+
+        var earth = simulation.PredictShip(ShipOrders.Player, HorizonSec, frameBodyId: "earth");
+
+        Assert.Equal("earth", earth.FrameBodyId);
+        Assert.Equal(sunNodes.Count, earth.Nodes.Count);
+        for (var index = 0; index < earth.Nodes.Count; index++)
+        {
+            var before = sunNodes[index];
+            var after = earth.Nodes[index];
+            Assert.Equal(before.GameTimeSec, after.GameTimeSec, 9);
+            Assert.Equal(before.PositionM.X, after.State.Motion.PositionM.X, 6);
+            Assert.Equal(before.PositionM.Y, after.State.Motion.PositionM.Y, 6);
+        }
+
+        // Перебаза реальна: планета движется относительно звезды, относительные
+        // положения узлов различаются.
+        Assert.NotEqual(sunNodes[^1].RelativePositionM, earth.Nodes[^1].RelativePositionM);
+    }
+
+    [Fact]
     public void Frame_change_rebases_nodes_without_reintegration()
     {
         var simulation = StretchedEarthOrbit();

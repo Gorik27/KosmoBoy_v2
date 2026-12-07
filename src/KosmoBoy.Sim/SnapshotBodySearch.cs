@@ -25,6 +25,15 @@ public static class SnapshotBodySearch
     public static BodySnapshot? NearestPlanet(IReadOnlyList<BodySnapshot> bodies, Vec2 positionM) =>
         Nearest(bodies, positionM, skipStars: true);
 
+    /// <summary>
+    /// Якорь планетного уровня (тикет 132): ближайшая планета <see cref="NearestPlanet"/>;
+    /// планет нет — звезда <see cref="Star"/>; нет ни планет, ни звезды — null. Одна функция
+    /// и для камеры планетного уровня, и для правила тела рамки прогноза: второй записи
+    /// «ближайшая планета или звезда» в приложении не остаётся.
+    /// </summary>
+    public static BodySnapshot? PlanetAnchor(IReadOnlyList<BodySnapshot> bodies, Vec2 positionM) =>
+        NearestPlanet(bodies, positionM) ?? Star(bodies);
+
     /// <summary>Звезда списка (<see cref="BodySnapshot.IsStar"/>); звезды нет — null.</summary>
     public static BodySnapshot? Star(IReadOnlyList<BodySnapshot> bodies)
     {

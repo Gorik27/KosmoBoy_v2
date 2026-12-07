@@ -18,16 +18,18 @@ internal static class LevelFitMath
     /// <c>GameView</c> в тикете 121, с тикета 122 правило вызывается модулем
     /// <see cref="ForecastFrameBody"/>): корабельный уровень — ближайшее
     /// к кораблю тело карты (<see cref="SnapshotBodySearch.NearestBody"/>, включая звезду),
-    /// планетный — доминирующее тело корабля, гелиоцентрический — звезда системы. Без своего
-    /// корабля корабельный уровень сохраняет прежнее значение; планетный без корабля и
-    /// гелиоцентрический без звезды — null. Функция чистая: читает только переданный снимок,
-    /// ничего не хранит.
+    /// планетный — якорь планетного уровня (<see cref="SnapshotBodySearch.PlanetAnchor"/>:
+    /// ближайшая планета, планет нет — звезда; тикет 132), гелиоцентрический — звезда
+    /// системы. Без своего корабля корабельный уровень сохраняет прежнее значение;
+    /// планетный без корабля и гелиоцентрический без звезды — null. Функция чистая:
+    /// читает только переданный снимок, ничего не хранит.
     /// </summary>
     public static string? ForecastFrameBodyId(ViewLevel level, IReadOnlyList<BodySnapshot> bodies, ShipSnapshot? ship, string? previousBodyId) =>
         level switch
         {
             ViewLevel.Ship when ship is not null => SnapshotBodySearch.NearestBody(bodies, ship.State.Motion.PositionM)?.Id,
-            ViewLevel.Planet => ship?.DominantBodyId,
+            ViewLevel.Planet when ship is not null => SnapshotBodySearch.PlanetAnchor(bodies, ship.State.Motion.PositionM)?.Id,
+            ViewLevel.Planet => null,
             ViewLevel.Heliocentric => SnapshotBodySearch.Star(bodies)?.Id,
             _ => previousBodyId,
         };
