@@ -14,74 +14,21 @@ internal static class LevelFitMath
     public const double OrbitFitMargin = 0.3;
 
     /// <summary>
-    /// Ближайшая планета: тело карты без <see cref="BodySnapshot.IsStar"/> с минимальным
-    /// расстоянием центр–центр до корабля; при равенстве — тело с меньшим Id. Планет нет — null
-    /// (якорь планетного уровня тогда звезда).
-    /// </summary>
-    public static BodySnapshot? NearestPlanet(IReadOnlyList<BodySnapshot> bodies, Vec2 shipPositionM)
-    {
-        BodySnapshot? best = null;
-        var bestDistance = double.PositiveInfinity;
-        foreach (var body in bodies)
-        {
-            if (body.IsStar)
-            {
-                continue;
-            }
-
-            var distance = body.PositionM.DistanceTo(shipPositionM);
-            if (distance < bestDistance
-                || (distance == bestDistance && best is not null && string.CompareOrdinal(body.Id, best.Id) < 0))
-            {
-                bestDistance = distance;
-                best = body;
-            }
-        }
-
-        return best;
-    }
-
-    /// <summary>
-    /// Ближайшее тело карты — любое, включая звезду: масштаб корабельного уровня вкладывает его
-    /// в кадр целиком (астероиды и луны попадут сюда автоматически, когда появятся).
-    /// </summary>
-    public static BodySnapshot? NearestBody(IReadOnlyList<BodySnapshot> bodies, Vec2 shipPositionM)
-    {
-        BodySnapshot? best = null;
-        var bestDistance = double.PositiveInfinity;
-        foreach (var body in bodies)
-        {
-            var distance = body.PositionM.DistanceTo(shipPositionM);
-            if (distance < bestDistance
-                // При равных расстояниях выбирается тело с меньшим Id (тикет 93):
-                // выбор детерминирован, не зависит от порядка тел в списке.
-                || (distance == bestDistance
-                    && best is not null
-                    && string.CompareOrdinal(body.Id, best.Id) < 0))
-            {
-                bestDistance = distance;
-                best = body;
-            }
-        }
-
-        return best;
-    }
-
-    /// <summary>
     /// Тело рамки обеих линий прогноза по уровню вида (тикет 93; вынесено из
     /// <c>GameView</c> в тикете 121, с тикета 122 правило вызывается модулем
     /// <see cref="ForecastFrameBody"/>): корабельный уровень — ближайшее
-    /// к кораблю тело карты (<see cref="NearestBody"/>, включая звезду), планетный —
-    /// доминирующее тело корабля, гелиоцентрический — звезда системы. Без своего корабля
-    /// корабельный уровень сохраняет прежнее значение; планетный без корабля и гелиоцентрический
-    /// без звезды — null. Функция чистая: читает только переданный снимок, ничего не хранит.
+    /// к кораблю тело карты (<see cref="SnapshotBodySearch.NearestBody"/>, включая звезду),
+    /// планетный — доминирующее тело корабля, гелиоцентрический — звезда системы. Без своего
+    /// корабля корабельный уровень сохраняет прежнее значение; планетный без корабля и
+    /// гелиоцентрический без звезды — null. Функция чистая: читает только переданный снимок,
+    /// ничего не хранит.
     /// </summary>
     public static string? ForecastFrameBodyId(ViewLevel level, IReadOnlyList<BodySnapshot> bodies, ShipSnapshot? ship, string? previousBodyId) =>
         level switch
         {
-            ViewLevel.Ship when ship is not null => NearestBody(bodies, ship.State.Motion.PositionM)?.Id,
+            ViewLevel.Ship when ship is not null => SnapshotBodySearch.NearestBody(bodies, ship.State.Motion.PositionM)?.Id,
             ViewLevel.Planet => ship?.DominantBodyId,
-            ViewLevel.Heliocentric => bodies.FirstOrDefault(body => body.IsStar)?.Id,
+            ViewLevel.Heliocentric => SnapshotBodySearch.Star(bodies)?.Id,
             _ => previousBodyId,
         };
 

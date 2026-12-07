@@ -1,0 +1,1 @@
+screenshot: .scratch/shots/frames-125-before/target-settle-helio.png (1400x860, t=400000 s) in 1.9 s

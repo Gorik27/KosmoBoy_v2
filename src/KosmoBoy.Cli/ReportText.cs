@@ -79,7 +79,7 @@ internal static class ReportText
                 .Append(Seconds(probe.VelocityMS.X)).Append(", ")
                 .Append(Seconds(probe.VelocityMS.Y)).Append(") м/с\n");
 
-            var nearest = NearestBody(snapshot, probe);
+            var nearest = SnapshotBodySearch.NearestBody(snapshot.Bodies, probe.PositionM);
             if (nearest is { } body)
             {
                 text.Append("  Ближайшее тело: ").Append(body.Id).Append(" — ")
@@ -382,24 +382,6 @@ internal static class ReportText
         return magnitude is > 0 and < 1e-4
             ? value.ToString("0.###e+0", CultureInfo.InvariantCulture)
             : value.ToString("0.######", CultureInfo.InvariantCulture);
-    }
-
-    private static BodySnapshot? NearestBody(WorldSnapshot snapshot, ProbeState probe)
-    {
-        BodySnapshot? nearest = null;
-        var nearestDistance = double.PositiveInfinity;
-
-        foreach (var body in snapshot.Bodies)
-        {
-            var distance = body.PositionM.DistanceTo(probe.PositionM);
-            if (distance < nearestDistance)
-            {
-                nearestDistance = distance;
-                nearest = body;
-            }
-        }
-
-        return nearest;
     }
 
     private static string Seconds(double value) =>

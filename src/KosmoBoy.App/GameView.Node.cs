@@ -153,7 +153,7 @@ internal sealed partial class GameView
             return null;
         }
 
-        var anchorFrameBody = ForecastFrameBody.FindBody(Bodies, ballistic.FrameBodyId);
+        var anchorFrameBody = SnapshotBodySearch.ById(Bodies, ballistic.FrameBodyId);
         if (anchorFrameBody is null)
         {
             return null;
@@ -444,7 +444,7 @@ internal sealed partial class GameView
         var bestTime = 0.0;
         var bestRelative = Vec2.Zero;
         var found = false;
-        var segmentFrameBody = ForecastFrameBody.FindBody(Bodies, prediction.FrameBodyId);
+        var segmentFrameBody = SnapshotBodySearch.ById(Bodies, prediction.FrameBodyId);
 
         var halfWidthM = Bounds.Width * 0.5 * _camera.MetersPerPixel;
         var halfHeightM = Bounds.Height * 0.5 * _camera.MetersPerPixel;
@@ -1373,7 +1373,7 @@ internal sealed partial class GameView
     /// правило рамки звезды (тикеты 105, 106) считаются внутри.</summary>
     private double NodeGoalSec(double? postPeriodSec, double leadSec)
     {
-        var starId = Bodies.FirstOrDefault(body => body.IsStar)?.Id;
+        var starId = SnapshotBodySearch.Star(Bodies)?.Id;
         var ceilingSec = HyperbolicCeilingSecForNode();
         var frameBodyId = _forecastFrame.CoreFrameBodyId(Bodies, OwnShip);
         if (OwnShip is not { } nodeShip)
@@ -1538,7 +1538,7 @@ internal sealed partial class GameView
         // Призрак рисуется в конвенции уровня вида (тикет 82) в рамке линии (тикет 93):
         // на гелиовиде relPos уже абсолютная позиция, на планетном/корабельном —
         // относительно тела рамки «сейчас».
-        var ghostFrameBody = ForecastFrameBody.FindBody(Bodies, ballistic.FrameBodyId);
+        var ghostFrameBody = SnapshotBodySearch.ById(Bodies, ballistic.FrameBodyId);
         if (ghostFrameBody is null)
         {
             return;
@@ -1724,7 +1724,7 @@ internal sealed partial class GameView
 
         // Рамка едина для всей линии (тикет 93): позиция узла — по конвенции уровня вида
         // (ForecastNodeWorld).
-        var frameBody = ForecastFrameBody.FindBody(Bodies, preview.FrameBodyId);
+        var frameBody = SnapshotBodySearch.ById(Bodies, preview.FrameBodyId);
         foreach (var segment in preview.Segments)
         {
             var start = segment.StartIndex == 0 ? 0 : segment.StartIndex;
@@ -1766,7 +1766,7 @@ internal sealed partial class GameView
         // совпадать с телом рамки прогноза (гелиоцентрический вид) — берём его снимок напрямую.
         if (ship.Orbit is { IsClosed: true } orbit
             && EccentricityVisible(orbit.Eccentricity)
-            && ForecastFrameBody.FindBody(Bodies, ship.DominantBodyId) is { } dominant)
+            && SnapshotBodySearch.ById(Bodies, ship.DominantBodyId) is { } dominant)
         {
             var periapsisAngle = orbit.PeriapsisLongitudeRad;
             var apoapsisAngle = periapsisAngle + Math.PI;
@@ -1822,7 +1822,7 @@ internal sealed partial class GameView
             return;
         }
 
-        var postBody = ForecastFrameBody.FindBody(Bodies, ctx.Frame.BodyId);
+        var postBody = SnapshotBodySearch.ById(Bodies, ctx.Frame.BodyId);
         var postCenterM = postBody?.PositionM ?? ctx.FramePositionM;
         var postBodyRadiusM = postBody?.RadiusM ?? ctx.Frame.BodyRadiusM;
         var postPeriod = ctx.PostPeriodSec ?? post.PeriodSec!.Value;

@@ -78,7 +78,7 @@ internal sealed partial class GameView
             return null;
         }
 
-        var star = bodies.FirstOrDefault(body => body.IsStar);
+        var star = SnapshotBodySearch.Star(bodies);
         if (star is null || star.MassKg <= 0)
         {
             return null;
@@ -388,7 +388,7 @@ internal sealed partial class GameView
     /// линии следуют телу рамки прогноза.</summary>
     private Vec2 MarkerNodeWorld(MarkerSet set, ShipPredictionNode node)
     {
-        var frame = ForecastFrameBody.FindBody(Bodies, set.Prediction.FrameBodyId);
+        var frame = SnapshotBodySearch.ById(Bodies, set.Prediction.FrameBodyId);
         return ForecastNodeWorld(node, frame);
     }
 
@@ -405,7 +405,7 @@ internal sealed partial class GameView
             return targetAbs;
         }
 
-        var frame = ForecastFrameBody.FindBody(Bodies, set.Prediction.FrameBodyId);
+        var frame = SnapshotBodySearch.ById(Bodies, set.Prediction.FrameBodyId);
         if (frame is null || _simulation?.BodyStateAtTime(frame.Id, timeSec) is not { } frameAt)
         {
             return null;

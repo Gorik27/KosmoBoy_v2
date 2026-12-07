@@ -1064,7 +1064,7 @@ internal sealed partial class GameView : Control
         // эллипсом (тикет 53). Незамкнутая орбита — гипербола: расчётный горизонт дотягивается
         // до края экрана (экранная ветка) с предохранителем-потолком, отображаемого горизонта
         // нет — линия рисуется целиком.
-        var starId = Bodies.FirstOrDefault(body => body.IsStar)?.Id;
+        var starId = SnapshotBodySearch.Star(Bodies)?.Id;
         var frameBodyId = _forecastFrame.CoreFrameBodyId(Bodies, OwnShip);
         var solarFrame = starId is not null && frameBodyId == starId;
         var planetBound = ForecastHorizon.PlanetBound(ship, starId);
@@ -1771,13 +1771,10 @@ internal sealed partial class GameView : Control
             }
         }
 
-        if (_targetBodyId is null || Bodies.All(body => body.Id != _targetBodyId))
+        if (_targetBodyId is null || SnapshotBodySearch.ById(Bodies, _targetBodyId) is null)
         {
             var position = ship.State.Motion.PositionM;
-            _targetBodyId = (Bodies
-                                 .Where(body => !body.IsStar)
-                                 .OrderBy(body => body.PositionM.DistanceTo(position))
-                                 .FirstOrDefault()
+            _targetBodyId = (SnapshotBodySearch.NearestPlanet(Bodies, position)
                              ?? Bodies.FirstOrDefault())
                 ?.Id;
         }
@@ -1909,7 +1906,7 @@ internal sealed partial class GameView : Control
         {
             ViewLevel.Ship => _observation.OwnShip?.State.Motion.PositionM,
             ViewLevel.Planet => PlanetAnchor()?.PositionM ?? _dominantBody?.PositionM,
-            ViewLevel.Heliocentric => Bodies.FirstOrDefault(body => body.IsStar)?.PositionM ?? Vec2.Zero,
+            ViewLevel.Heliocentric => SnapshotBodySearch.Star(Bodies)?.PositionM ?? Vec2.Zero,
             _ => null,
         };
     }
@@ -1929,8 +1926,8 @@ internal sealed partial class GameView : Control
         }
 
         var shipPosition = ship.State.Motion.PositionM;
-        return LevelFitMath.NearestPlanet(Bodies, shipPosition)
-            ?? Bodies.FirstOrDefault(body => body.IsStar);
+        return SnapshotBodySearch.NearestPlanet(Bodies, shipPosition)
+            ?? SnapshotBodySearch.Star(Bodies);
     }
 
     /// <summary>
@@ -1947,9 +1944,7 @@ internal sealed partial class GameView : Control
         if (_planetAnchorId is { } previousId
             && !string.Equals(previousId, anchor.Id, StringComparison.Ordinal))
         {
-            var previousName = Bodies.FirstOrDefault(
-                    body => string.Equals(body.Id, previousId, StringComparison.Ordinal))
-                ?.Name ?? previousId;
+            var previousName = SnapshotBodySearch.ById(Bodies, previousId)?.Name ?? previousId;
             _dominantHint = $"Ближайшая планета сменилась: {previousName} → {anchor.Name}.";
             _dominantHintUntil = now + 7;
             BeginLevelTransition();
@@ -2038,7 +2033,7 @@ internal sealed partial class GameView : Control
             case ViewLevel.Ship:
             {
                 // Ближайшее тело — любое, включая звезду; цель-трек ближе тела побеждает.
-                var nearest = LevelFitMath.NearestBody(Bodies, shipPosition);
+                var nearest = SnapshotBodySearch.NearestBody(Bodies, shipPosition);
                 if (nearest is null)
                 {
                     return (shipPosition, _camera.MetersPerPixel);
@@ -2064,7 +2059,7 @@ internal sealed partial class GameView : Control
 
             case ViewLevel.Heliocentric:
             {
-                var star = Bodies.FirstOrDefault(body => body.IsStar);
+                var star = SnapshotBodySearch.Star(Bodies);
                 if (star is null)
                 {
                     return (Vec2.Zero, _camera.MetersPerPixel);
@@ -2087,7 +2082,7 @@ internal sealed partial class GameView : Control
             return;
         }
 
-        var star = Bodies.FirstOrDefault(body => body.IsStar);
+        var star = SnapshotBodySearch.Star(Bodies);
         var center = star?.PositionM ?? Vec2.Zero;
         var radius = Bodies
             .Where(body => !body.IsStar)
@@ -2136,8 +2131,7 @@ internal sealed partial class GameView : Control
 
     /// <summary>Цель — тело карты: только когда ручной целью выбран не трек.</summary>
     private BodySnapshot? TargetBody() => _targetTrackId is null
-        ? Bodies.FirstOrDefault(body =>
-            string.Equals(body.Id, _targetBodyId, StringComparison.Ordinal))
+        ? SnapshotBodySearch.ById(Bodies, _targetBodyId)
         : null;
 
     private void CycleOrientation()
@@ -2607,8 +2601,8 @@ internal sealed partial class GameView : Control
 
         // Рамка едина для всей линии (тикет 93): сегмент рисуется в теле рамки прогноза.
         // Конвенция уровня вида — ForecastFollowsEphemeris (гелиовид: абсолютные позиции,
-        // дуга следует за планетой). Поиск тела — единственный, в модуле ForecastFrameBody.
-        var frameBody = ForecastFrameBody.FindBody(Bodies, prediction.FrameBodyId);
+        // дуга следует за планетой). Поиск тела снимка по идентификатору — в ядре (тикет 125).
+        var frameBody = SnapshotBodySearch.ById(Bodies, prediction.FrameBodyId);
 
         // Прореживание накопленным экранным расстоянием (тикет 52): узел рисуется, когда
         // отошёл от последнего нарисованного не меньше чем на ~1,5 px экрана. Шаг по номерам

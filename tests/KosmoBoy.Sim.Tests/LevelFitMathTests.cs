@@ -40,57 +40,7 @@ public sealed class LevelFitMathTests
 
     // ——— якорь планетного уровня ———
 
-    [Fact]
-    public void NearestPlanet_skips_the_star_and_takes_closest_body()
-    {
-        var bodies = new List<BodySnapshot>
-        {
-            Body("star", 0, 0, isStar: true),
-            Body("far", 1e9, 0),
-            Body("near", 1e6, 0),
-        };
-
-        var planet = LevelFitMath.NearestPlanet(bodies, new Vec2(2e6, 0));
-
-        Assert.Equal("near", planet!.Id);
-    }
-
-    [Fact]
-    public void NearestPlanet_breaks_tie_by_smaller_id()
-    {
-        var bodies = new List<BodySnapshot>
-        {
-            Body("beta", -1e6, 0),
-            Body("alpha", 1e6, 0),
-        };
-
-        var planet = LevelFitMath.NearestPlanet(bodies, Vec2.Zero);
-
-        Assert.Equal("alpha", planet!.Id);
-    }
-
-    [Fact]
-    public void NearestPlanet_without_planets_returns_null()
-    {
-        var bodies = new List<BodySnapshot> { Body("star", 0, 0, isStar: true) };
-
-        Assert.Null(LevelFitMath.NearestPlanet(bodies, Vec2.Zero));
-        Assert.Null(LevelFitMath.NearestPlanet([], Vec2.Zero));
-    }
-
-    [Fact]
-    public void NearestBody_includes_the_star()
-    {
-        var bodies = new List<BodySnapshot>
-        {
-            Body("planet", 1e9, 0),
-            Body("star", 0, 0, isStar: true),
-        };
-
-        var body = LevelFitMath.NearestBody(bodies, new Vec2(1, 0));
-
-        Assert.Equal("star", body!.Id);
-    }
+    // Четыре теста NearestPlanet/NearestBody переехали в SnapshotBodySearchTests (тикет 125).
 
     // ——— радиус кадра ———
 

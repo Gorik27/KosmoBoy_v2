@@ -287,8 +287,7 @@ internal sealed partial class GameView
             PanelHeader(context, rect, "Корабль потерян", cursor);
 
             PanelLine(context, cursor, $"Корабль {ship.ShipName} уничтожен", DangerBrush, bold: true);
-            var bodyName = Bodies.FirstOrDefault(body =>
-                    string.Equals(body.Id, ship.State.DestroyedByBodyId, StringComparison.Ordinal))?.Name
+            var bodyName = SnapshotBodySearch.ById(Bodies, ship.State.DestroyedByBodyId)?.Name
                 ?? ship.State.DestroyedByBodyId
                 ?? "?";
             PanelLine(context, cursor, $"Причина: столкновение с {InstrumentalCase(bodyName)}", TextBrush);

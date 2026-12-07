@@ -90,36 +90,13 @@ internal sealed class ForecastFrameBody
         var frameBodyId = CoreFrameBodyId(bodies, ship);
         if (frameBodyId is not null)
         {
-            var fixedBody = FindBody(bodies, frameBodyId);
+            var fixedBody = SnapshotBodySearch.ById(bodies, frameBodyId);
             if (fixedBody is not null)
             {
                 return fixedBody;
             }
         }
 
-        return ship?.DominantBodyId is { } dominantId ? FindBody(bodies, dominantId) : null;
-    }
-
-    /// <summary>
-    /// Единственный в приложении поиск «идентификатор тела → снимок тела в текущем мире»
-    /// (тикет 123): и рамка линии прогноза, и доминирующее тело для стрелки скорости
-    /// берутся отсюда.
-    /// </summary>
-    public static BodySnapshot? FindBody(IReadOnlyList<BodySnapshot> bodies, string? bodyId)
-    {
-        if (bodyId is null)
-        {
-            return null;
-        }
-
-        foreach (var body in bodies)
-        {
-            if (string.Equals(body.Id, bodyId, StringComparison.Ordinal))
-            {
-                return body;
-            }
-        }
-
-        return null;
+        return ship?.DominantBodyId is { } dominantId ? SnapshotBodySearch.ById(bodies, dominantId) : null;
     }
 }
