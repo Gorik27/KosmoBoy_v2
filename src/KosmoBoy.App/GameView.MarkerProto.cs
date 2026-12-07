@@ -389,7 +389,7 @@ internal sealed partial class GameView
     private Vec2 MarkerNodeWorld(MarkerSet set, ShipPredictionNode node)
     {
         var frame = SnapshotBodySearch.ById(Bodies, set.Prediction.FrameBodyId);
-        return ForecastNodeWorld(node, frame);
+        return ForecastLineGeometry.NodeWorld(node, frame, ForecastFollowsEphemeris);
     }
 
     private Point MarkerNodeScreenPoint(MarkerSet set, ShipPredictionNode node) =>

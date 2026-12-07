@@ -1530,16 +1530,6 @@ internal sealed partial class GameView : Control
     private bool ForecastFollowsEphemeris => _level == ViewLevel.Heliocentric;
 
     /// <summary>
-    /// Экранная (мировая) позиция узла прогноза по конвенции уровня вида
-    /// (<see cref="ForecastFollowsEphemeris"/>): гелиовид — абсолютная позиция узла,
-    /// планетный и корабельный — тело рамки «сейчас» + относительное положение.
-    /// </summary>
-    private Vec2 ForecastNodeWorld(ShipPredictionNode node, BodySnapshot? frameBody) =>
-        ForecastFollowsEphemeris || frameBody is null
-            ? node.State.Motion.PositionM
-            : frameBody.PositionM + node.RelativePositionM;
-
-    /// <summary>
     /// Уровень вида — это система отсчёта, а не подпись: камера следует за своим якорем
     /// (кораблём, доминирующим телом или звездой), сохраняя ручную панораму как смещение.
     /// </summary>
@@ -2653,7 +2643,7 @@ internal sealed partial class GameView : Control
         var visibleMaxY = _camera.CenterM.Y + halfHeightM + marginM;
 
         var firstFrameBody = frameBody;
-        var lastScreen = _camera.WorldToScreen(ForecastNodeWorld(nodes[0], firstFrameBody));
+        var lastScreen = _camera.WorldToScreen(ForecastLineGeometry.NodeWorld(nodes[0], firstFrameBody, ForecastFollowsEphemeris));
         var segmentFrameBody = frameBody;
         foreach (var segment in prediction.Segments)
         {
@@ -2679,7 +2669,7 @@ internal sealed partial class GameView : Control
             var end = Math.Min(segment.StartIndex + segment.NodeCount, lastIndex + 1);
             for (var index = start; index < end; index++)
             {
-                var currentScreen = _camera.WorldToScreen(ForecastNodeWorld(nodes[index], segmentFrameBody));
+                var currentScreen = _camera.WorldToScreen(ForecastLineGeometry.NodeWorld(nodes[index], segmentFrameBody, ForecastFollowsEphemeris));
                 var dxPx = currentScreen.X - lastScreen.X;
                 var dyPx = currentScreen.Y - lastScreen.Y;
                 if (dxPx * dxPx + dyPx * dyPx < thinningPx * thinningPx)
@@ -2697,7 +2687,7 @@ internal sealed partial class GameView : Control
         }
 
         var lastNodeFrameBody = frameBody;
-        var finalScreen = _camera.WorldToScreen(ForecastNodeWorld(nodes[lastIndex], lastNodeFrameBody));
+        var finalScreen = _camera.WorldToScreen(ForecastLineGeometry.NodeWorld(nodes[lastIndex], lastNodeFrameBody, ForecastFollowsEphemeris));
         if (!IsFarOutside(lastScreen) || !IsFarOutside(finalScreen))
         {
             context.DrawLine(pen, lastScreen, finalScreen);
@@ -2729,7 +2719,7 @@ internal sealed partial class GameView : Control
             if (impactIndex >= 0 && impactIndex <= lastIndex)
             {
                 var impactFrameBody = frameBody;
-                var impactPoint = _camera.WorldToScreen(ForecastNodeWorld(nodes[impactIndex], impactFrameBody));
+                var impactPoint = _camera.WorldToScreen(ForecastLineGeometry.NodeWorld(nodes[impactIndex], impactFrameBody, ForecastFollowsEphemeris));
                 if (IsInside(impactPoint, 20))
                 {
                     var outlinePen = planned ? ImpactPlannedPen : ImpactBallisticPen;

@@ -1,0 +1,8 @@
+after/g1_ship_ghost.png: differing_pixels=7522 bbox=(8, 127, 1408, 797)
+after/g2_planet_ghost.png: differing_pixels=2054 bbox=(19, 290, 1325, 644)
+after/g3_helio_ghost.png: differing_pixels=4678 bbox=(117, 33, 1115, 864)
+after/m1_markers.png: differing_pixels=4678 bbox=(117, 33, 1115, 864)
+after/p1_click_place.png: differing_pixels=2477 bbox=(19, 290, 1325, 644)
+after/d1_drag_along.png: differing_pixels=2480 bbox=(19, 290, 1325, 644)
+after/v1_preview_line.png: differing_pixels=3392 bbox=(19, 234, 1325, 726)
+after/d2_drag_revolution.png: differing_pixels=3543 bbox=(19, 190, 1325, 681)
