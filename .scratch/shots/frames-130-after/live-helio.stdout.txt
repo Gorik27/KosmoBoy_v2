@@ -1,0 +1,1 @@
+screenshot: .scratch/shots/frames-130-after/live-helio.png (1400x860, t=400000 s) in 3.5 s

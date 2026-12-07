@@ -1,0 +1,1 @@
+screenshot: .scratch/shots/frames-130-before/orbit-earth-helio.png (1400x860, t=1000 s) in 0.9 s

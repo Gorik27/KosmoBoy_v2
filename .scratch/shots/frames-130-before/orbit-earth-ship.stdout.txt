@@ -1,0 +1,1 @@
+screenshot: .scratch/shots/frames-130-before/orbit-earth-ship.png (1400x860, t=1000 s) in 19.6 s

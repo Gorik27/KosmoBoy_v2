@@ -99,11 +99,11 @@ internal sealed partial class GameView
 
     private MarkerSet? ComputeMarkerSet(ShipPrediction? prediction, BodySnapshot target, double soiM, MarkerLineKind kind)
     {
-        // Корабль уже на замкнутой орбите вокруг цели (рамка прогноза — само целевое тело):
+        // Корабль уже витает вокруг цели (доминирующее тело корабля — цель):
         // маркеры «а» и «б» не рисуются (решение заказчика от 12-01-2100) — сближение/пересечение
         // с орбитой, вокруг которой корабль уже витает, не событие планирования. До чтения кэша:
         // в этом состоянии кэш всегда пуст.
-        if (prediction is not null && string.Equals(prediction.FrameBodyId, target.Id, StringComparison.Ordinal))
+        if (string.Equals(OwnShip?.DominantBodyId, target.Id, StringComparison.Ordinal))
         {
             return null;
         }
