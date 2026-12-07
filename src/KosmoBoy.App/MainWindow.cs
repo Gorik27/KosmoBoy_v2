@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Platform;
 
 namespace KosmoBoy.App;
 
@@ -13,6 +14,8 @@ internal sealed class MainWindow : Window
     public MainWindow(IReadOnlyList<string> args)
     {
         Title = "KosmoBoy — карта";
+        // Иконка окна и панели задач (тикет 131).
+        Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://KosmoBoy/Assets/kosmoboy.ico")));
         Width = 1400;
         Height = 860;
         MinWidth = 960;

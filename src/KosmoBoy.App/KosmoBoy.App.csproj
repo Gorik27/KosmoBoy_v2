@@ -8,7 +8,14 @@
     <AssemblyTitle>KosmoBoy — симулятор космического боя</AssemblyTitle>
     <!-- Манифест: asInvoker и учёт DPI (PerMonitorV2). -->
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Иконка вшивается в ресурсы .exe: проводник и ярлык (тикет 131). -->
+    <ApplicationIcon>Assets\kosmoboy.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Иконка окна и панели задач (тикет 131). -->
+    <AvaloniaResource Include="Assets/kosmoboy.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Avalonia" />
