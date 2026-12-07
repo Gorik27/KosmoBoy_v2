@@ -243,7 +243,7 @@ public sealed class ShipForecastFrameRelativeTests
 
         var exception = Assert.Throws<ArgumentException>(() =>
             simulation.PredictShip(ShipOrders.Player, HourSec, frameBodyId: "nope"));
-        Assert.StartsWith("Forecast frame body not found", exception.Message);
+        Assert.StartsWith("Unknown body id 'nope' in system", exception.Message);
     }
 
     // ——— null у шести точек входа — якорное правило ———

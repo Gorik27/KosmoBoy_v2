@@ -21,29 +21,25 @@ internal sealed class ShipForecastBuilder
 {
     private readonly StepRule _stepRule;
     private readonly GravityField _field;
-    private readonly StarSystemDefinition _system;
-    private readonly IEphemeris _ephemeris;
-    private readonly double _ephemerisOffsetSec;
+    private readonly BodyCatalog _catalog;
     private readonly Func<EventBody, double, BodyState> _bodyStateAt;
     private readonly SimulationConfig _config;
 
     public ShipForecastBuilder(
         StepRule stepRule,
         GravityField field,
-        StarSystemDefinition system,
-        IEphemeris ephemeris,
-        double ephemerisOffsetSec,
-        Func<EventBody, double, BodyState> bodyStateAt,
+        BodyCatalog catalog,
         SimulationConfig config)
     {
         _stepRule = stepRule;
         _field = field;
-        _system = system;
-        _ephemeris = ephemeris;
-        _ephemerisOffsetSec = ephemerisOffsetSec;
-        _bodyStateAt = bodyStateAt;
+        _catalog = catalog;
+        _bodyStateAt = catalog.StateAt;
         _config = config;
     }
+
+    /// <summary>Каталог тел карты, полученный от мира (тикет 124) — для тестов ядра.</summary>
+    internal BodyCatalog Catalog => _catalog;
 
     /// <summary>
     /// Создать кэш прогноза с якорным узлом в текущем показанном состоянии. Дальше хвост доращивает
@@ -62,7 +58,7 @@ internal sealed class ShipForecastBuilder
     {
         var frameBody = frameBodyId is null
             ? ChooseFrameBody(startState, anchorGameTimeSec)
-            : ResolveFrameBody(frameBodyId);
+            : _catalog.Require(frameBodyId);
         var cache = new ShipForecastCache(side, approachBodyId, frameBody, generation);
         cache.SetCoverage(anchorGameTimeSec);
         cache.Nodes.Add(BuildNode(cache, startState, anchorGameTimeSec));
@@ -462,33 +458,8 @@ internal sealed class ShipForecastBuilder
     /// </summary>
     internal EventBody ChooseFrameBody(ShipState shipState, double gameTimeSec)
     {
-        var found = DominantBodySearch.Find(
-            _system, _ephemeris, _ephemerisOffsetSec, shipState.Motion.PositionM, gameTimeSec);
+        var found = _catalog.DominantBodyAt(shipState.Motion.PositionM, gameTimeSec);
         return new EventBody(found.Id, found.Name, found.EphemerisIndex);
-    }
-
-    /// <summary>
-    /// Тело рамки по идентификатору: звезда или тело карты системы. Неизвестный идентификатор —
-    /// ошибка аргумента (тикет 93: явное тело рамки обязано существовать).
-    /// </summary>
-    internal EventBody ResolveFrameBody(string frameBodyId)
-    {
-        var star = _system.Star;
-        if (string.Equals(star.Id, frameBodyId, StringComparison.Ordinal))
-        {
-            return new EventBody(star.Id, star.Name, EphemerisIndex: null);
-        }
-
-        for (var index = 0; index < _system.Bodies.Count; index++)
-        {
-            var definition = _system.Bodies[index];
-            if (string.Equals(definition.Id, frameBodyId, StringComparison.Ordinal))
-            {
-                return new EventBody(definition.Id, definition.Name, index);
-            }
-        }
-
-        throw new ArgumentException($"Forecast frame body not found: {frameBodyId}.");
     }
 
     /// <summary>Положение узла в системе отсчёта тела рамки на время этого узла.</summary>
@@ -502,20 +473,18 @@ internal sealed class ShipForecastBuilder
     /// </summary>
     private EventBody? ImpactAt(Vec2 positionM, double gameTimeSec)
     {
-        var star = _system.Star;
-        if (positionM.Length < star.RadiusM)
+        var star = _catalog.StarBody;
+        if (positionM.Length < _catalog.RadiusM(star))
         {
-            return new EventBody(star.Id, star.Name, EphemerisIndex: null);
+            return star;
         }
 
-        var ephemerisTime = gameTimeSec + _ephemerisOffsetSec;
-        for (var index = 0; index < _system.Bodies.Count; index++)
+        foreach (var body in _catalog.Bodies)
         {
-            var definition = _system.Bodies[index];
-            var distanceM = (positionM - _ephemeris.StateAt(index, ephemerisTime).PositionM).Length;
-            if (distanceM < definition.RadiusM)
+            var distanceM = (positionM - _catalog.StateAt(body, gameTimeSec).PositionM).Length;
+            if (distanceM < _catalog.RadiusM(body))
             {
-                return new EventBody(definition.Id, definition.Name, index);
+                return body;
             }
         }
 
@@ -531,8 +500,7 @@ internal sealed class ShipForecastBuilder
     /// </summary>
     private BurnGuidance LiveGuidance(ShipState state, double timeSec)
     {
-        var bodyState = DominantBodySearch.Find(
-            _system, _ephemeris, _ephemerisOffsetSec, state.Motion.PositionM, timeSec).State;
+        var bodyState = _catalog.DominantBodyAt(state.Motion.PositionM, timeSec).State;
         return BurnGuidance.Resolve(state.Maneuver, state.Motion, bodyState);
     }
 }

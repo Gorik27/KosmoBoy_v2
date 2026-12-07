@@ -117,6 +117,7 @@ public sealed class Simulation
     private readonly GravityField _field;
     private readonly StepRule _stepRule;
     private readonly ForecastBuilder _forecastBuilder;
+    private readonly BodyCatalog _bodyCatalog;
     private readonly ShipForecastBuilder _shipForecastBuilder;
     private readonly SensorSystem _sensors;
     private readonly SimulationConfig _config;
@@ -203,14 +204,12 @@ public sealed class Simulation
             config.Kappa,
             config.MaxStepSec,
             config.MinimumStepSec);
-        _forecastBuilder = new ForecastBuilder(_stepRule, _field, BodyStateAt, config);
+        _bodyCatalog = new BodyCatalog(_system, _ephemeris, _ephemerisOffsetSec);
+        _forecastBuilder = new ForecastBuilder(_stepRule, _field, _bodyCatalog.StateAt, config);
         _shipForecastBuilder = new ShipForecastBuilder(
             _stepRule,
             _field,
-            _system,
-            _ephemeris,
-            _ephemerisOffsetSec,
-            BodyStateAt,
+            _bodyCatalog,
             config);
 
         _sides = new SideId[world.Sides.Count];
@@ -292,6 +291,9 @@ public sealed class Simulation
     }
 
     public double GameTimeSec => _gameTimeSec;
+
+    /// <summary>Каталог тел карты (тикет 124) — для тестов ядра; мир через него только читается.</summary>
+    internal BodyCatalog Catalog => _bodyCatalog;
 
     // Хост программ борткомпьютера (тикет 31). Ленивый: мир без программ не платит за скрипты
     // и не требует установленного интерпретатора. Сам хост в снимке мира не хранится —
@@ -922,7 +924,7 @@ public sealed class Simulation
         return new ShipForecastJob(
             _shipForecastBuilder,
             _shipRuntimes[shipIndex].Model,
-            line.ForecastApproach(ResolveBody(line.ApproachBodyId)),
+            line.ForecastApproach(line.ApproachBodyId is null ? null : _bodyCatalog.Require(line.ApproachBodyId)),
             line.Side,
             line.AnchorState(_shipStates[shipIndex]),
             _gameTimeSec,
@@ -931,7 +933,7 @@ public sealed class Simulation
             anchorStateHash,
             wallClockBudgetSec: _config.ShipPredictionWallClockBudgetSec,
             wallClockSec: wallClockSec,
-            frameBody: frameBodyId is null ? null : ResolveBody(frameBodyId),
+            frameBody: frameBodyId is null ? null : _bodyCatalog.Require(frameBodyId),
             rebuildKey: line.RebuildKey);
     }
 
@@ -985,11 +987,8 @@ public sealed class Simulation
         double nodeGameTimeSec)
     {
         ValidateForecastArguments(side);
-        var found = DominantBodySearch.Find(
-            _system, _ephemeris, _ephemerisOffsetSec, shipPositionAtNodeM, nodeGameTimeSec);
-        var bodyRadiusM = found.EphemerisIndex is { } bodyIndex
-            ? _system.Bodies[bodyIndex].RadiusM
-            : _system.Star.RadiusM;
+        var found = _bodyCatalog.DominantBodyAt(shipPositionAtNodeM, nodeGameTimeSec);
+        var bodyRadiusM = _bodyCatalog.RadiusM(new EventBody(found.Id, found.Name, found.EphemerisIndex));
         return new NodeFrameInfo
         {
             BodyId = found.Id,
@@ -1077,7 +1076,8 @@ public sealed class Simulation
         var sideIndex = SideIndexOf(line.Side);
         var runtime = _shipRuntimes[shipIndex];
         var shipState = line.AnchorState(_shipStates[shipIndex]);
-        var forecastApproachBody = line.ForecastApproach(ResolveBody(line.ApproachBodyId));
+        var forecastApproachBody = line.ForecastApproach(
+            line.ApproachBodyId is null ? null : _bodyCatalog.Require(line.ApproachBodyId));
         var cacheKey = (line.Side, forecastApproachBody?.Id, line.Ballistic, line.PreviewManeuver is not null);
         if (!_shipForecastCaches.TryGetValue(cacheKey, out var cache)
             || cache.NeedsRebuildFromAnchor(
@@ -1108,7 +1108,7 @@ public sealed class Simulation
         // Тело рамки (тикет 93): явное тело перебазирует узлы по эфемеридам; null — якорное
         // правило, пересчитываемое на каждый вызов вслед за скольжением якоря. И то и другое —
         // RebaseFrameBody, без переинтегрирования: покрытие и поколение кэша сохраняются.
-        var frameBody = frameBodyId is not null ? _shipForecastBuilder.ResolveFrameBody(frameBodyId) : null;
+        var frameBody = frameBodyId is not null ? _bodyCatalog.Require(frameBodyId) : null;
         cache.RebaseFrameTo(_shipForecastBuilder, frameBody, shipState, _gameTimeSec);
 
         var (extended, complete) = cache.ExtendToHorizon(
@@ -1198,38 +1198,15 @@ public sealed class Simulation
     {
         ArgumentNullException.ThrowIfNull(bodyId);
         var shipState = _shipStates[ShipIndexOf(side)];
-        var ephemerisTime = _gameTimeSec + _ephemerisOffsetSec;
-
-        var star = _system.Star;
-        if (string.Equals(star.Id, bodyId, StringComparison.Ordinal))
-        {
-            // Звезда стоит в начале координат и не движется: относительное состояние — само состояние.
-            return ShipOrbit.FromState(
-                star.Id,
-                star.Name,
-                new ProbeState(shipState.Motion.PositionM, shipState.Motion.VelocityMS),
-                PhysicsConstants.GravitationalConstant * star.MassKg);
-        }
-
-        for (var index = 0; index < _system.Bodies.Count; index++)
-        {
-            var definition = _system.Bodies[index];
-            if (!string.Equals(definition.Id, bodyId, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var bodyState = _ephemeris.StateAt(index, ephemerisTime);
-            return ShipOrbit.FromState(
-                definition.Id,
-                definition.Name,
-                new ProbeState(
-                    shipState.Motion.PositionM - bodyState.PositionM,
-                    shipState.Motion.VelocityMS - bodyState.VelocityMS),
-                PhysicsConstants.GravitationalConstant * definition.MassKg);
-        }
-
-        throw new ArgumentException($"Unknown body id '{bodyId}'.", nameof(bodyId));
+        var body = _bodyCatalog.Require(bodyId);
+        var bodyState = _bodyCatalog.StateAt(body, _gameTimeSec);
+        return ShipOrbit.FromState(
+            body.Id,
+            body.Name,
+            new ProbeState(
+                shipState.Motion.PositionM - bodyState.PositionM,
+                shipState.Motion.VelocityMS - bodyState.VelocityMS),
+            _bodyCatalog.GravitationalParameter(body));
     }
 
     /// <summary>
@@ -1240,16 +1217,8 @@ public sealed class Simulation
     public BodyState? BodyStateAtTime(string bodyId, double gameTimeSec)
     {
         ArgumentNullException.ThrowIfNull(bodyId);
-        var ephemerisTime = gameTimeSec + _ephemerisOffsetSec;
-        for (var index = 0; index < _system.Bodies.Count; index++)
-        {
-            if (string.Equals(_system.Bodies[index].Id, bodyId, StringComparison.Ordinal))
-            {
-                return _ephemeris.StateAt(index, ephemerisTime);
-            }
-        }
-
-        return null;
+        var body = _bodyCatalog.Find(bodyId);
+        return body is null ? null : _bodyCatalog.StateAt(body, gameTimeSec);
     }
 
     /// <summary>
@@ -1264,8 +1233,7 @@ public sealed class Simulation
     public double? ClosedOrbitPeriodSecForState(ShipState state, double gameTimeSec)
     {
         ArgumentNullException.ThrowIfNull(state);
-        var found = DominantBodySearch.Find(
-            _system, _ephemeris, _ephemerisOffsetSec, state.Motion.PositionM, gameTimeSec);
+        var found = _bodyCatalog.DominantBodyAt(state.Motion.PositionM, gameTimeSec);
         var star = _system.Star;
         if (!string.Equals(found.Id, star.Id, StringComparison.Ordinal))
         {
@@ -2175,8 +2143,8 @@ public sealed class Simulation
     /// </summary>
     private BurnGuidance BurnGuidanceFor(ShipState state)
     {
-        var bodyState = DominantBodySearch.Find(
-            _system, _ephemeris, _ephemerisOffsetSec, state.Motion.PositionM, _stepBoundaryTimeSec).State;
+        var bodyState = _bodyCatalog.DominantBodyAt(
+            state.Motion.PositionM, _stepBoundaryTimeSec).State;
         return BurnGuidance.Resolve(state.Maneuver, state.Motion, bodyState);
     }
 
@@ -2739,7 +2707,7 @@ public sealed class Simulation
             throw new InvalidOperationException("В мире нет пробного тела: прогноз строить не из чего.");
         }
 
-        var approachBody = ResolveBody(approachBodyId);
+        var approachBody = approachBodyId is null ? null : _bodyCatalog.Require(approachBodyId);
         var horizonEndSec = _gameTimeSec + horizonSec;
         if (!double.IsFinite(horizonEndSec))
         {
@@ -2766,41 +2734,6 @@ public sealed class Simulation
         _prediction = prediction;
         return prediction;
     }
-
-    /// <summary>
-    /// Тело карты по идентификатору: звезда без индекса эфемерид, планета — с ним (тикет 59:
-    /// та же развёртка нужна и телу рамки прогноза). null — тело не задано.
-    /// </summary>
-    private EventBody? ResolveBody(string? bodyId)
-    {
-        if (bodyId is null)
-        {
-            return null;
-        }
-
-        var star = _system.Star;
-        if (string.Equals(star.Id, bodyId, StringComparison.Ordinal))
-        {
-            return new EventBody(star.Id, star.Name, EphemerisIndex: null);
-        }
-
-        for (var index = 0; index < _system.Bodies.Count; index++)
-        {
-            var definition = _system.Bodies[index];
-            if (string.Equals(definition.Id, bodyId, StringComparison.Ordinal))
-            {
-                return new EventBody(definition.Id, definition.Name, index);
-            }
-        }
-
-        throw new ArgumentException($"Тело «{bodyId}» не найдено в карте «{_system.Id}».");
-    }
-
-    /// <summary>Вектор состояния тела на игровое время: звезда покоится, тела берутся из эфемерид.</summary>
-    private BodyState BodyStateAt(EventBody body, double gameTimeSec) =>
-        body.EphemerisIndex is { } index
-            ? _ephemeris.StateAt(index, gameTimeSec + _ephemerisOffsetSec)
-            : new BodyState(Vec2.Zero, Vec2.Zero);
 
     /// <summary>
     /// Пометка об изменении состояния мира: увеличивает ревизию и выбрасывает посчитанный прогноз.
@@ -3192,7 +3125,7 @@ public sealed class Simulation
     /// <summary>Тело с наибольшим гравитационным ускорением в точке корабля, а не по расстоянию.</summary>
     private (string Id, string Name, BodyState State, double GravitationalParameter) DominantBody(Vec2 positionM)
     {
-        var found = DominantBodySearch.Find(_system, _ephemeris, _ephemerisOffsetSec, positionM, _gameTimeSec);
+        var found = _bodyCatalog.DominantBodyAt(positionM, _gameTimeSec);
         return (found.Id, found.Name, found.State, found.GravitationalParameter);
     }
 

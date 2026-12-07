@@ -274,7 +274,7 @@ public sealed class ShipForecastCacheDecisionTests
         job.WallClockBudgetSec, job.WallClockSec, job.FrameBody, job.RebuildKey);
 
     private static ShipForecastJob JobWithApproachBody(ShipForecastJob job, string? approachBodyId) => new(
-        job.Builder, job.Model, approachBodyId is null ? null : job.Builder.ResolveFrameBody(approachBodyId),
+        job.Builder, job.Model, approachBodyId is null ? null : job.Builder.Catalog.Require(approachBodyId),
         job.Side, job.ShipState, job.AnchorGameTimeSec, job.HorizonEndGameTimeSec, job.Generation,
         job.AnchorStateHash, job.WallClockBudgetSec, job.WallClockSec, job.FrameBody, job.RebuildKey);
 

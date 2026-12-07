@@ -72,7 +72,7 @@ public sealed class ShipForecastCachePipelineTests
     private static ShipModel Model(Simulation simulation) =>
         simulation.CaptureShipForecastJob(ShipOrders.Player, "earth", HourSec, Hash).Model;
 
-    private static EventBody EarthBody(ShipForecastBuilder builder) => builder.ResolveFrameBody("earth");
+    private static EventBody EarthBody(ShipForecastBuilder builder) => builder.Catalog.Require("earth");
 
     private static ShipManeuver TailManeuver(double nodeTimeSec) =>
         Simulation.BuildNodePreviewManeuver(

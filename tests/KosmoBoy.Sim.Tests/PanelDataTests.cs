@@ -286,7 +286,7 @@ public sealed class PanelDataTests
 
         var exception = Assert.Throws<ArgumentException>(
             () => simulation.PredictShip(Player, 4_000, "nibiru"));
-        Assert.Contains("не найдено", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("Unknown body id 'nibiru' in system", exception.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
