@@ -1,0 +1,20 @@
+# pixel-diff «до»/«после» тикета 129, кадр 1416x899 = 1 272 984 px; 07.12.2026, .scratch/tools/imgdiff125.py
+# пары: .scratch/kosmo-boy/issues/frames/129/before/<имя> vs after/<имя>
+
+== s1_stale_line.png ==
+differing_pixels=29317 (2.30 % от 1 272 984) bbox=(8, 7, 1408, 864)
+
+== c1_current_line.png ==
+differing_pixels=32551 (2.56 % от 1 272 984) bbox=(8, 7, 1408, 864)
+
+== c2_current_ghost.png ==
+differing_pixels=25353 (1.99 % от 1 272 984) bbox=(8, 267, 1408, 864)
+
+== c3_current_click_node.png ==
+differing_pixels=24754 (1.94 % от 1 272 984) bbox=(8, 42, 1408, 864)
+
+== n1_node_on_stale_line.png ==
+differing_pixels=23616 (1.86 % от 1 272 984) bbox=(8, 42, 1408, 864)
+
+== n1_line_caught_up.png ==
+differing_pixels=14100 (1.11 % от 1 272 984) bbox=(8, 42, 1408, 864)

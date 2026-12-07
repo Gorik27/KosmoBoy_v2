@@ -351,6 +351,16 @@ internal sealed partial class GameView
     ];
 
     /// <summary>
+    /// Баллистическая линия текуща относительно поколения мира (тикет 129): единственное
+    /// место вида, где выбирается поколение мира для действий с узлом. Пока линия устарела —
+    /// она уже показана серым пером, и мир от неё уехал: призрак не рисуется, клик считается
+    /// промахом, перетаскивание не двигает момент узла.
+    /// </summary>
+    private bool BallisticLineIsCurrent
+        => _shipBallisticPrediction is { } prediction
+            && ForecastLineGeometry.IsCurrent(prediction, ForecastLineGeometry.PlayerGeneration(_snapshot, _playerSide));
+
+    /// <summary>
     /// Клик по карте при узле: узел и ручки начинаются первым; клик мимо узла и линии при
     /// нулевой Δv убирает узел (прототип 49). false — клик не про узел.
     /// </summary>
@@ -359,7 +369,11 @@ internal sealed partial class GameView
         if (_node is null)
         {
             // Постановка: клик рядом с баллистической линией ставит узел (тикет 81).
-            if (_shipBallisticPrediction is { } ballistic
+            // По устаревшей линии узел не ставится (тикет 129): мир уже не соответствует
+            // линии, клик обрабатывается как клик мимо линии — баннер не показывается,
+            // узел с нулевой Δv вне плана убирается, как при любом промахе.
+            if (BallisticLineIsCurrent
+                && _shipBallisticPrediction is { } ballistic
                 && TryProjectPointerOnForecastLine(ballistic, point, NodeLineHitPx, out var timeSec, out _))
             {
                 CreateNodeAt(timeSec);
@@ -400,7 +414,10 @@ internal sealed partial class GameView
         }
 
         // Узел один на корабль: попытка поставить второй отклоняется баннером (тикет 81).
-        if (_shipBallisticPrediction is { } existingPrediction
+        // По устаревшей линии проверка не срабатывает (тикет 129): клик мимо устаревшей
+        // линии — это клик мимо линии, а не попадание во «второй узел».
+        if (BallisticLineIsCurrent
+            && _shipBallisticPrediction is { } existingPrediction
             && TryProjectPointerOnForecastLine(existingPrediction, point, NodeLineHitPx, out _, out _))
         {
             ShowNodeBanner("У корабля уже есть узел: правьте текущий — второй не ставится.");
@@ -518,6 +535,15 @@ internal sealed partial class GameView
 
         if (_nodeDragKind == "node")
         {
+            // Пока баллистическая линия устарела, момент узла не двигаем (тикет 129):
+            // линия достраивается после приказа, проекция по ней была бы ложной. Захват
+            // перетаскивания сохраняется — когда линия станет текущей, drag продолжится
+            // с того же захвата.
+            if (!BallisticLineIsCurrent)
+            {
+                return;
+            }
+
             if (_node is { } draggedNode
                 && ctx.AnchorPeriodSec > 0
                 && _shipBallisticPrediction is { } ballistic)
@@ -1278,6 +1304,13 @@ internal sealed partial class GameView
             || _showHelp
             || _shipBallisticPrediction is not { } ballistic
             || !TryProjectPointerOnForecastLine(ballistic, _nodePointer, NodeLineHitPx, out var timeSec, out var relPos))
+        {
+            return;
+        }
+
+        // По устаревшей линии призрак не рисуется (тикет 129): линия уже показана серым
+        // пером, мир ей не соответствует — подсказка постановки была бы ложной.
+        if (!BallisticLineIsCurrent)
         {
             return;
         }

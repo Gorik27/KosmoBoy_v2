@@ -2555,19 +2555,9 @@ internal sealed partial class GameView : Control
     {
         // Свежесть — по поколению траектории, не по хешу состояния: время и сенсорная картина
         // хеш меняют, а будущую траекторию нет. Прогноз отстаёт от поколения, пока достраивает
-        // хвост после принятого приказа.
-        var playerGeneration = 0;
-        if (_snapshot is not null)
-        {
-            for (var sideIndex = 0; sideIndex < _snapshot.Sides.Count; sideIndex++)
-            {
-                if (_snapshot.Sides[sideIndex] == _playerSide)
-                {
-                    playerGeneration = _snapshot.TrajectoryGenerations[sideIndex];
-                    break;
-                }
-            }
-        }
+        // хвост после принятого приказа (тикет 129: поколение мира считается одним способом —
+        // в модуле геометрии линии).
+        var playerGeneration = ForecastLineGeometry.PlayerGeneration(_snapshot, _playerSide);
 
         // Две линии прогноза (тикет 58): баллистическая — по текущей скорости без отложенных
         // приказов, расчётная — с ними. Без отложенных приказов линии совпадают, и расчётная
@@ -2594,8 +2584,9 @@ internal sealed partial class GameView : Control
     {
         // Свежесть — по поколению траектории, не по хешу состояния: время и сенсорная картина
         // хеш меняют, а будущую траекторию нет. Прогноз отстаёт от поколения, пока достраивает
-        // хвост после принятого приказа.
-        var stale = prediction.Generation < playerGeneration;
+        // хвост после принятого приказа; устаревшая линия рисуется серым пером (тикет 129:
+        // сравнение — то же правило свежести из модуля геометрии линии).
+        var stale = !ForecastLineGeometry.IsCurrent(prediction, playerGeneration);
         var pen = stale
             ? StalePredictionPen
             : planned

@@ -29,6 +29,38 @@ internal readonly record struct ForecastLine(
 /// </summary>
 internal static class ForecastLineGeometry
 {
+    /// <summary>
+    /// Поколение мира для стороны игрока (тикет 129): индекс первой записи стороны в снимке →
+    /// её поколение из <see cref="WorldSnapshot.TrajectoryGenerations"/>. Снимка нет или стороны
+    /// в снимке нет — поколение 0: любое прогнозное поколение неотрицательно, линия считается
+    /// текущей.
+    /// </summary>
+    public static int PlayerGeneration(WorldSnapshot? snapshot, SideId playerSide)
+    {
+        if (snapshot is null)
+        {
+            return 0;
+        }
+
+        for (var sideIndex = 0; sideIndex < snapshot.Sides.Count; sideIndex++)
+        {
+            if (snapshot.Sides[sideIndex] == playerSide)
+            {
+                return snapshot.TrajectoryGenerations[sideIndex];
+            }
+        }
+
+        return 0;
+    }
+
+    /// <summary>
+    /// Прогноз текущий относительно поколения мира (тикет 129): его поколение не меньше
+    /// поколения мира. Меньше — линия устарела и достраивается после приказа, меняющего
+    /// траекторию.
+    /// </summary>
+    public static bool IsCurrent(ShipPrediction prediction, int playerGeneration)
+        => prediction.Generation >= playerGeneration;
+
     /// <summary>Состояние корабля в момент линии: точка для отрисовки по конвенции уровня
     /// вида и мировые позиция и скорость для математики узла.</summary>
     internal readonly record struct MomentSample(

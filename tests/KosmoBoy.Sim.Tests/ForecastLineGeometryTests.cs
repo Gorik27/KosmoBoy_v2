@@ -6,6 +6,16 @@ using ForecastLine = KosmoBoyApp::KosmoBoy.App.ForecastLine;
 using ForecastLineGeometry = KosmoBoyApp::KosmoBoy.App.ForecastLineGeometry;
 using MapCamera = KosmoBoyApp::KosmoBoy.App.MapCamera;
 using PredictionSegment = KosmoBoy.Sim.PredictionSegment;
+using PredictedEvent = KosmoBoy.Sim.PredictedEvent;
+using PredictionStop = KosmoBoy.Sim.PredictionStop;
+using ShipPrediction = KosmoBoy.Sim.ShipPrediction;
+using ShipSnapshot = KosmoBoy.Sim.ShipSnapshot;
+using DecoySnapshot = KosmoBoy.Sim.DecoySnapshot;
+using SensorSnapshot = KosmoBoy.Sim.SensorSnapshot;
+using HistoryNodeSnapshot = KosmoBoy.Sim.HistoryNodeSnapshot;
+using PendingOrderSnapshot = KosmoBoy.Sim.PendingOrderSnapshot;
+using ScriptProgramScheduleSnapshot = KosmoBoy.Sim.ScriptProgramScheduleSnapshot;
+using WorldSnapshot = KosmoBoy.Sim.WorldSnapshot;
 using ProbeState = KosmoBoy.Sim.ProbeState;
 using ShipPredictionNode = KosmoBoy.Sim.ShipPredictionNode;
 using ShipState = KosmoBoy.Sim.ShipState;
@@ -327,5 +337,120 @@ public sealed class ForecastLineGeometryTests
             line, new Point(640, 360), 5, camera, window, displayHorizonSec: null,
             followsEphemeris: true, frameBody: null, out var timeSec, out _));
         Assert.Equal(0, timeSec, 6);
+    }
+
+    // --- Свежесть прогноза относительно поколения мира (тикет 129) ---
+
+    /// <summary>Минимальный снимок мира: важны только стороны и их поколения траекторий.</summary>
+    private static WorldSnapshot Snapshot(SideId[] sides, int[] generations) => new()
+    {
+        FormatVersion = WorldSnapshot.CurrentFormatVersion,
+        GameTimeSec = 0,
+        Seed = 0,
+        ScenarioId = "test",
+        ScenarioFingerprint = "fp",
+        SystemId = "system",
+        SystemFingerprint = "fp",
+        Sides = sides,
+        TrajectoryGenerations = generations,
+        Probe = null,
+        Ships = Array.Empty<ShipSnapshot>(),
+        Decoys = Array.Empty<DecoySnapshot>(),
+        Sensors = Array.Empty<SensorSnapshot>(),
+        StepBoundaryGameTimeSec = 0,
+        StepBoundaryProbe = null,
+        StepBoundaryShips = Array.Empty<ShipState>(),
+        StepBoundaryDecoys = Array.Empty<DecoySnapshot>(),
+        History = Array.Empty<HistoryNodeSnapshot>(),
+        PendingOrders = Array.Empty<PendingOrderSnapshot>(),
+        Scripts = Array.Empty<ScriptProgramScheduleSnapshot>(),
+        StepSec = 0,
+        Bodies = Array.Empty<BodySnapshot>(),
+        Ended = false,
+        StateHash = "hash",
+    };
+
+    /// <summary>Минимальный прогноз: важно только поколение, на которое он построен.</summary>
+    private static ShipPrediction Prediction(int generation) => new()
+    {
+        AnchorGameTimeSec = 0,
+        AnchorStateHash = "hash",
+        HorizonEndGameTimeSec = 1000,
+        ComputedUntilGameTimeSec = 1000,
+        Stop = PredictionStop.ReachedHorizon,
+        StepCount = 1,
+        Nodes = Array.Empty<ShipPredictionNode>(),
+        Segments = Array.Empty<PredictionSegment>(),
+        Events = Array.Empty<PredictedEvent>(),
+        FrameBodyId = "star",
+        Side = new SideId("player"),
+        Generation = generation,
+    };
+
+    private static readonly SideId Player = new("player");
+    private static readonly SideId Enemy = new("enemy");
+
+    [Fact]
+    public void Prediction_generation_equal_to_world_generation_is_current()
+    {
+        var prediction = Prediction(3);
+        Assert.True(ForecastLineGeometry.IsCurrent(prediction, 3));
+    }
+
+    [Fact]
+    public void Prediction_generation_behind_world_generation_is_stale()
+    {
+        var prediction = Prediction(2);
+        Assert.False(ForecastLineGeometry.IsCurrent(prediction, 3));
+    }
+
+    [Fact]
+    public void Prediction_generation_ahead_of_world_generation_is_current()
+    {
+        var prediction = Prediction(4);
+        Assert.True(ForecastLineGeometry.IsCurrent(prediction, 3));
+    }
+
+    [Fact]
+    public void Player_generation_taken_from_side_at_index_zero()
+    {
+        var snapshot = Snapshot([Player, Enemy], [7, 9]);
+        Assert.Equal(7, ForecastLineGeometry.PlayerGeneration(snapshot, Player));
+    }
+
+    [Fact]
+    public void Player_generation_taken_from_side_at_later_index()
+    {
+        var snapshot = Snapshot([Enemy, Player], [9, 7]);
+        Assert.Equal(7, ForecastLineGeometry.PlayerGeneration(snapshot, Player));
+    }
+
+    [Fact]
+    public void Absent_player_side_gives_generation_zero()
+    {
+        var snapshot = Snapshot([Enemy], [9]);
+        Assert.Equal(0, ForecastLineGeometry.PlayerGeneration(snapshot, Player));
+    }
+
+    [Fact]
+    public void Null_snapshot_gives_generation_zero()
+    {
+        Assert.Equal(0, ForecastLineGeometry.PlayerGeneration(null, Player));
+    }
+
+    [Fact]
+    public void Side_listed_twice_first_occurrence_wins()
+    {
+        var snapshot = Snapshot([Enemy, Player, Player], [9, 7, 5]);
+        Assert.Equal(7, ForecastLineGeometry.PlayerGeneration(snapshot, Player));
+    }
+
+    [Fact]
+    public void Current_prediction_by_snapshot_freshness()
+    {
+        var snapshot = Snapshot([Enemy, Player], [9, 3]);
+        var playerGeneration = ForecastLineGeometry.PlayerGeneration(snapshot, Player);
+        Assert.True(ForecastLineGeometry.IsCurrent(Prediction(3), playerGeneration));
+        Assert.False(ForecastLineGeometry.IsCurrent(Prediction(2), playerGeneration));
     }
 }
