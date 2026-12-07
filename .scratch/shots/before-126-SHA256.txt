@@ -1,0 +1,12 @@
+8eb5322269d8b9277eea81750f7929b52e9ee9f68c0478705c705e3369469d61  .scratch/shots/evidence-126-before/cli-delayed-prograde.txt
+5b0830cd785730b0680c6d49d8386e30f5ff25d7bcb5db13423daf4d04556337  .scratch/shots/evidence-126-before/cli-late-deadline.txt
+f299afe23e8ab5821c85de8558a8f85a879c7d2fec0e5b4feeb76df2aa0af01b  .scratch/shots/evidence-126-before/cli-prograde-3500.txt
+eaa4aee9ecef9d1afe2a6bc1125664ac785feab6ed440a5dd92930c0b78d38ca  .scratch/shots/evidence-126-before/cli-retrograde-1000.txt
+b6e39c3cef1242c031e2fe0d9ae1f5ac457c1ebc0dfb2b3f8156ebf546356847  .scratch/shots/evidence-126-before/probe-ironman-delayed-prograde.txt
+0aa54e32d6bb12f3b8480bead5eec5badb5c5cb090e3a1e66a8a339cc6364d37  .scratch/shots/evidence-126-before/probe-ironman-late-deadline.txt
+c05380198ec6a43e2e656e36c634cc8c593037274aa4b266cd9ddb085045e0c1  .scratch/shots/evidence-126-before/probe-ironman-prograde-3500.txt
+7a44e30b5f149aacc93dfed76b0b9e80fbaeca0b50e58bdd4a0decfeaeb43d60  .scratch/shots/evidence-126-before/probe-ironman-retrograde-1000.txt
+bc5644414f087b1b0b97c09fc55b183f0451220ff083fe20746ae2dbbf6d5b54  .scratch/shots/evidence-126-before/probe117-default-cancel-during-burn.txt
+85a6fe38d9574ff8c10f79f27430ba4aaf963ffef7770990661642263069546f  .scratch/shots/evidence-126-before/probe117-default-two-ships.txt
+f1d2ef9b779da7835bab22cf298218e488ad515ea07c2d784a5ad91dff6bff83  .scratch/shots/evidence-126-before/probe117-ironman-cancel-during-burn.txt
+1fab302bf017f056f112b1ae3aa4673f62c78597243fa943baed5b6a07500902  .scratch/shots/evidence-126-before/probe117-ironman-two-ships.txt

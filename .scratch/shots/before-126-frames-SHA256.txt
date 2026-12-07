@@ -1,0 +1,11 @@
+41dbfe5cd7aa944b88220ca3857a4769f52692e589c9b2a325406e3d1e8d6ab2  .scratch/shots/frames-126-before/live-helio.png
+c3b644e4519aa7bf25eaaad93e9dcf92c9d6ee1bfa9dd2fcaa330753a496b897  .scratch/shots/frames-126-before/live-noview.png
+98e7157d8c55a8e0f4569ed6a4b6e80dcffe075b2d6197974cfb04e4ace45121  .scratch/shots/frames-126-before/live-planet.png
+c3b644e4519aa7bf25eaaad93e9dcf92c9d6ee1bfa9dd2fcaa330753a496b897  .scratch/shots/frames-126-before/live-ship.png
+523730b7ca82393755f4b3b4a8a926a833ef0251a50c747175aca942f8006d1e  .scratch/shots/frames-126-before/node-settle-helio.png
+d276a6c849997ac1b46a6d97ed025b2b92a8c57a3ab970459810135d803339cf  .scratch/shots/frames-126-before/settle-helio.png
+c3b644e4519aa7bf25eaaad93e9dcf92c9d6ee1bfa9dd2fcaa330753a496b897  .scratch/shots/frames-126-before/settle-noview.png
+98e7157d8c55a8e0f4569ed6a4b6e80dcffe075b2d6197974cfb04e4ace45121  .scratch/shots/frames-126-before/settle-planet.png
+c3b644e4519aa7bf25eaaad93e9dcf92c9d6ee1bfa9dd2fcaa330753a496b897  .scratch/shots/frames-126-before/settle-ship.png
+934605f7c77a13beaa84cc5ef6f3d62edd2f0239f8306d38e7a3ed149d2b3ce5  .scratch/shots/frames-126-before/target-settle-helio.png
+63d14909d55cffba66b20eb2bf4467c3866957ba181d5e91e7c66511dd36228d  .scratch/shots/frames-126-before/target-settle-planet.png

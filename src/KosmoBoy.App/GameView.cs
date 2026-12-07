@@ -936,16 +936,7 @@ internal sealed partial class GameView : Control
     /// </summary>
     internal void HeadlessSetView(ViewLevel level, double? metersPerPixel)
     {
-        _level = level;
-        // Тело рамки — по правилу уровня (тикет 93), фиксируется на время уровня.
-        _forecastFrame.EnterLevel(level, Bodies, OwnShip);
-        _orientation = MapOrientation.Inertial;
-        if (level == ViewLevel.Ship)
-        {
-            _camera.RotationRad = 0;
-        }
-
-        _planetAnchorId = PlanetAnchor()?.Id;
+        SwitchViewLevel(level, LevelRotationReset.OnShipLevelOnly);
         CenterOnLevelFocus();
         if (metersPerPixel is { } mpp)
         {
@@ -1849,22 +1840,31 @@ internal sealed partial class GameView : Control
         }
     }
 
-    private void SetLevel(ViewLevel level)
+    /// <summary>
+    /// Правило сброса свободного поворота карты при входе в уровень вида.
+    /// </summary>
+    private enum LevelRotationReset
     {
-        // Тело рамки пересчитывается при каждом включении уровня (тикет 93): и при ручной
-        // смене, и при повторном нажатии клавиши текущего уровня — до раннего выхода.
-        // Правило уровня — по НОВОМУ уровню, поэтому уровень передаётся явно (тикет 122:
-        // состоянием владеет модуль ForecastFrameBody).
-        _forecastFrame.EnterLevel(level, Bodies, OwnShip);
+        /// <summary>Сброс только при входе в корабельный уровень (клавиши D1/D2/D3, аргумент --view).</summary>
+        OnShipLevelOnly,
 
-        if (_level == level)
-        {
-            return;
-        }
+        /// <summary>Сброс при любом входе (клавиша H — «показана вся система»).</summary>
+        Always,
+    }
 
+    /// <summary>
+    /// Единственный вход в уровень вида: общая часть <see cref="SetLevel"/>,
+    /// <see cref="HeadlessSetView"/> и <see cref="FitSystem"/> — тело рамки прогноза
+    /// (тикет 93), инерциальный вид, поворот по правилу <paramref name="rotationReset"/>,
+    /// якорь планетного уровня. Камера, подсказки и баннеры остаются на входах.
+    /// </summary>
+    private void SwitchViewLevel(ViewLevel level, LevelRotationReset rotationReset)
+    {
         _level = level;
+        // Тело рамки — по правилу уровня (тикет 93), фиксируется на время уровня.
+        _forecastFrame.EnterLevel(level, Bodies, OwnShip);
         _orientation = MapOrientation.Inertial;
-        if (level == ViewLevel.Ship)
+        if (rotationReset == LevelRotationReset.Always || level == ViewLevel.Ship)
         {
             // В корабельном уровне свободного вращения нет: его режимы — инерциальный,
             // по вектору скорости и по носу. Сброс к инерциальному виду обнуляет поворот.
@@ -1872,6 +1872,22 @@ internal sealed partial class GameView : Control
         }
 
         _planetAnchorId = PlanetAnchor()?.Id;
+    }
+
+    private void SetLevel(ViewLevel level)
+    {
+        // Тело рамки пересчитывается при каждом включении уровня (тикет 93): и при ручной
+        // смене, и при повторном нажатии клавиши текущего уровня — до раннего выхода.
+        // Правило уровня — по НОВОМУ уровню, поэтому уровень передаётся явно (тикет 122:
+        // состоянием владеет модуль ForecastFrameBody).
+        var sameLevel = _level == level;
+        SwitchViewLevel(level, LevelRotationReset.OnShipLevelOnly);
+
+        if (sameLevel)
+        {
+            return;
+        }
+
         // Смена уровня переносит камеру на якорь и подбирает масштаб (тикет 44); вращение
         // не анимируется: смена уровня задаёт инерциальный вид.
         BeginLevelTransition();
@@ -2090,11 +2106,8 @@ internal sealed partial class GameView : Control
             .DefaultIfEmpty(1e9)
             .Max();
 
-        _level = ViewLevel.Heliocentric;
-        // Включение гелиоцентрического уровня (тикет 93): тело рамки прогноза — звезда.
-        _forecastFrame.EnterLevel(ViewLevel.Heliocentric, Bodies, OwnShip);
-        _orientation = MapOrientation.Inertial;
-        _camera.RotationRad = 0;
+        // Клавиша H сбрасывает свободный поворот при любом исходном уровне (правило Always).
+        SwitchViewLevel(ViewLevel.Heliocentric, LevelRotationReset.Always);
         _levelTransition = null;
         _camera.CenterM = center;
         _camera.SetMetersPerPixel((radius * 2.4) / Math.Max(1, Math.Min(Bounds.Width, Bounds.Height)));

@@ -1,0 +1,1 @@
+screenshot: .scratch/shots/frames-126-before/settle-ship.png (1400x860, t=400000 s) in 2.8 s
