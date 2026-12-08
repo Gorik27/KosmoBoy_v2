@@ -20,6 +20,8 @@
   <ItemGroup>
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Desktop" />
+    <!-- Тема для настоящих элементов поверх нарисованных панелей (тикет 141). -->
+    <PackageReference Include="Avalonia.Themes.Fluent" />
     <!-- Headless-платформа для консольных скриншотов интерфейса (тикет 51). -->
     <PackageReference Include="Avalonia.Headless" />
   </ItemGroup>

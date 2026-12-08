@@ -1042,34 +1042,22 @@ public sealed class Simulation
     /// <param name="nodeGameTimeSec">Момент узла, с.</param>
     /// <param name="dvAlongMS">Компонента Δv вдоль скорости, м/с (плюс — по движению).</param>
     /// <param name="dvPerpMS">Радиальная компонента Δv, м/с (плюс — наружу).</param>
+    /// <param name="frameBodyId">Тело отсчёта узла (тикет 141): null — тело рамки баллистической
+    /// линии (прежнее поведение), иначе — указанное тело (неизвестный идентификатор —
+    /// доминирующее тело в точке узла, как в <see cref="ResolveNodeFrame"/>).</param>
     public NodePlanSolution? ResolveNodePlan(
         SideId side,
         ShipPrediction ballistic,
         double nowGameTimeSec,
         double nodeGameTimeSec,
         double dvAlongMS,
-        double dvPerpMS)
+        double dvPerpMS,
+        string? frameBodyId = null)
     {
         ValidateForecastArguments(side);
-        if (!ShipPredictionSampling.TrySampleState(
-                ballistic.Nodes, ballistic.Segments,
-                Math.Max(nodeGameTimeSec, ballistic.Nodes[0].GameTimeSec),
-                out var sample))
-        {
-            return null;
-        }
-
-        NodeFrameInfo frame;
-        try
-        {
-            // Тело отсчёта узла — тело рамки баллистической линии (тикет 137): ядро правило
-            // уровней вида не повторяет, идентификатор приходит с линией; неизвестный —
-            // доминирующее тело, как у линии без тела рамки.
-            frame = ResolveNodeFrame(
-                side, sample.PositionM, sample.VelocityMS, nodeGameTimeSec,
-                frameBodyId: ballistic.FrameBodyId);
-        }
-        catch (InvalidOperationException)
+        if (!TryResolveNodeFrameAtNode(
+                side, ballistic, nodeGameTimeSec, frameBodyId ?? ballistic.FrameBodyId,
+                out var frame, out var sample))
         {
             return null;
         }
@@ -1150,7 +1138,72 @@ public sealed class Simulation
             : null;
 
         return new NodePlanSolution(
-            frame, dvWorld, impulseElements, elementsBodyId, turnDurationSec, plan);
+            frame, dvWorld, impulseElements, elementsBodyId, elementsMu, turnDurationSec, plan);
+    }
+
+    /// <summary>Общая выборка «состояние корабля в точке узла + рамка тела отсчёта»
+    /// для <see cref="ResolveNodePlan"/> и <see cref="RebaseNodeDeltaV"/>: зажим момента
+    /// к началу линии, рамка указанного тела (null — тело рамки линии у вызывающего), false —
+    /// момент вне линии или рамку не построить.</summary>
+    private bool TryResolveNodeFrameAtNode(
+        SideId side,
+        ShipPrediction ballistic,
+        double nodeGameTimeSec,
+        string? frameBodyId,
+        out NodeFrameInfo frame,
+        out ShipPredictionSample sample)
+    {
+        if (!ShipPredictionSampling.TrySampleState(
+                ballistic.Nodes, ballistic.Segments,
+                Math.Max(nodeGameTimeSec, ballistic.Nodes[0].GameTimeSec),
+                out sample))
+        {
+            frame = null!;
+            return false;
+        }
+
+        try
+        {
+            frame = ResolveNodeFrame(
+                side, sample.PositionM, sample.VelocityMS, nodeGameTimeSec, frameBodyId);
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            frame = null!;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Пересчёт компонент Δv узла в другом теле отсчёта (тикет 141): по баллистической линии
+    /// стороны, моменту узла и мировому вектору Δv ядро возвращает компоненты в базисе
+    /// нового тела — тот же мировой вектор (<see cref="ManeuverNodeMath.ToAlongPerp"/>),
+    /// без округления. Состояние в момент узла выбирается здесь, у окна его нет; условия
+    /// те же, что у <see cref="ResolveNodePlan"/>. Вне линии или нет доминирующего тела — null.
+    /// </summary>
+    /// <param name="side">Сторона, чей корабль и чья баллистическая линия.</param>
+    /// <param name="ballistic">Баллистическая линия стороны на текущем поколении мира.</param>
+    /// <param name="nodeGameTimeSec">Момент узла, с.</param>
+    /// <param name="dvWorldMS">Мировой вектор Δv узла, м/с.</param>
+    /// <param name="frameBodyId">Новое тело отсчёта; null или неизвестный идентификатор —
+    /// доминирующее тело в точке узла, как в <see cref="ResolveNodeFrame"/>.</param>
+    public NodeFrameRebase? RebaseNodeDeltaV(
+        SideId side,
+        ShipPrediction ballistic,
+        double nodeGameTimeSec,
+        Vec2 dvWorldMS,
+        string? frameBodyId)
+    {
+        ValidateForecastArguments(side);
+        if (!TryResolveNodeFrameAtNode(
+                side, ballistic, nodeGameTimeSec, frameBodyId, out var frame, out _))
+        {
+            return null;
+        }
+
+        var (dvAlongMS, dvPerpMS) = ManeuverNodeMath.ToAlongPerp(frame, dvWorldMS);
+        return new NodeFrameRebase(frame, dvAlongMS, dvPerpMS);
     }
 
     /// <summary>

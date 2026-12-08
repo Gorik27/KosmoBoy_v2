@@ -22,6 +22,16 @@ internal sealed class MainWindow : Window
         MinHeight = 640;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Background = new SolidColorBrush(Color.Parse("#05080e"));
-        Content = new GameView([.. args]);
+        var gameView = new GameView([.. args]);
+        // Оверлей настоящих элементов Avalonia поверх нарисованных панелей GameView
+        // (тикет 141): Canvas без фона клики пропускает вниз, элементам — нет.
+        Content = new Panel
+        {
+            Children =
+            {
+                gameView,
+                gameView.NodeOverlayHost,
+            },
+        };
     }
 }

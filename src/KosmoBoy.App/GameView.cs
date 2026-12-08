@@ -429,6 +429,7 @@ internal sealed partial class GameView : Control
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        _overlayAttached = true;
         Focus();
         _lastRealTimeSec = _clock.Elapsed.TotalSeconds;
         _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(16), DispatcherPriority.Render, (_, _) => Tick());
@@ -437,6 +438,7 @@ internal sealed partial class GameView : Control
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        _overlayAttached = false;
         _timer?.Stop();
         _timer = null;
         // Фоновый поток прогноза живёт, пока жив вид: вместе с окном он гаснет.
@@ -834,6 +836,7 @@ internal sealed partial class GameView : Control
         }
 
         HandleNodeExecution();
+        UpdateNodeFrameOverlay();
 
         UpdateDerivedWarnings(now);
         UpdateDominantBody(now);

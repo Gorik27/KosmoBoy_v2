@@ -12,6 +12,9 @@ namespace KosmoBoy.Sim;
 /// <param name="PostElements">Импульсная орбита после узла (скорость с прибавленной Δv).</param>
 /// <param name="ElementsBodyId">Тело орбиты после узла (тикет 140): доминирующее тело в точке
 /// узла при замкнутой орбите вокруг него, иначе звезда. Не зависит от тела рамки.</param>
+/// <param name="ElementsGravitationalParameterM3PerS2">Гравитационный параметр тела, в котором
+/// посчитаны <c>PostElements</c> (тикет 141): μ <c>ElementsBodyId</c>. Не зависит от тела рамки
+/// узла.</param>
 /// <param name="TurnDurationSec">Оценка длительности разворота корпуса к цели узла, с; при нулевой Δv — 0.</param>
 /// <param name="Plan">План приказов борткомпьютера; null — нулевая Δv (планировать нечего).</param>
 public sealed record NodePlanSolution(
@@ -19,8 +22,18 @@ public sealed record NodePlanSolution(
     Vec2 DvWorldMS,
     NodeOrbitElements PostElements,
     string ElementsBodyId,
+    double ElementsGravitationalParameterM3PerS2,
     double TurnDurationSec,
     NodeBurnPlan? Plan);
+
+/// <summary>
+/// Пересчёт компонент Δv узла в другом теле отсчёта (тикет 141): рамка нового тела
+/// в момент узла и компоненты того же мирового вектора Δv в её базисе, без округления.
+/// </summary>
+/// <param name="Frame">Система отсчёта узла относительно нового тела.</param>
+/// <param name="DvAlongMS">Компонента Δv вдоль скорости нового тела, м/с.</param>
+/// <param name="DvPerpMS">Радиальная компонента Δv, м/с (плюс — наружу).</param>
+public sealed record NodeFrameRebase(NodeFrameInfo Frame, double DvAlongMS, double DvPerpMS);
 
 /// <summary>
 /// Приказ, поданный пресетом командного слоя «план узла» (тикет 134): вид приказа

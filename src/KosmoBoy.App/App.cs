@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Themes.Fluent;
 
 namespace KosmoBoy.App;
 
@@ -11,6 +12,13 @@ public sealed class App : Application
 {
     /// <summary>Аргументы командной строки: первым может идти путь к сценарию.</summary>
     public static IReadOnlyList<string> StartupArgs { get; set; } = [];
+
+    public App()
+    {
+        // Тема для настоящих элементов поверх нарисованных панелей (тикет 141): без неё
+        // ComboBox панели узла не имеет шаблона и не отображается.
+        Styles.Add(new FluentTheme());
+    }
 
     public override void OnFrameworkInitializationCompleted()
     {

@@ -194,6 +194,23 @@ public sealed class FrameBodyOrderTests
         Assert.Equal("earth", (string?)submitted[1].Arguments!["frame_body_id"]);
     }
 
+    [Fact]
+    public void Submit_node_plan_with_explicit_frame_body_fixes_it_in_both_orders()
+    {
+        // Тело отсчёта узла задаёт окно (тикет 141): план решён с телом Солнце, хотя
+        // тело рамки линии — Земля; в приказах уходит тело узла.
+        var (simulation, player, ballistic) = Fixture("earth");
+        var now = simulation.GameTimeSec;
+        var solution = simulation.ResolveNodePlan(
+            player, ballistic, now, NodeTime, dvAlongMS: -100, dvPerpMS: 0, frameBodyId: "sun")!;
+
+        var submitted = simulation.SubmitNodePlan(player, solution, now);
+
+        Assert.Equal(2, submitted.Count);
+        Assert.Equal("sun", (string?)submitted[0].Arguments!["frame_body_id"]);
+        Assert.Equal("sun", (string?)submitted[1].Arguments!["frame_body_id"]);
+    }
+
     // ==== Разбор приказов ====
 
     [Fact]

@@ -2,7 +2,9 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Threading;
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Layout;
 using Avalonia.Media;
 using KosmoBoy.Sim;
 
@@ -107,7 +109,10 @@ internal sealed partial class GameView
     /// </summary>
     private readonly List<(OrderKind Kind, double TimeSec)> _nodeOwnOrderApplied = new();
 
-    private sealed record NodePlan(double TimeSec, double DvAlongMS, double DvPerpMS, int Revolutions);
+    /// <summary>Состояние узла в окне. FrameBodyId — тело отсчёта узла (тикет 141):
+    /// фиксируется при постановке (тело рамки баллистической линии этого момента; линия
+    /// без тела — по первому решённому плану) и дальше меняется только вручную.</summary>
+    private sealed record NodePlan(double TimeSec, double DvAlongMS, double DvPerpMS, int Revolutions, string? FrameBodyId = null);
 
     private enum NodeHandleKind
     {
@@ -173,18 +178,29 @@ internal sealed partial class GameView
         // Точка рисуется в рамке линии — единой для всей линии (тикет 93).
 
         // План узла решает ядро одним вызовом (тикет 133): рамка, мировой вектор Δv,
-        // импульсная орбита после узла, оценка разворота и план приказов. Момент вне линии
-        // или нет доминирующего тела — null, как раньше возвращал null этот метод.
+        // импульсная орбита после узла, оценка разворота и план приказов. Тело отсчёта
+        // узла передаём зафиксированным (тикет 141): смена уровня вида и якоря планетного
+        // уровня его не двигает. Момент вне линии или нет доминирующего тела — null,
+        // как раньше возвращал null этот метод.
         var solution = _simulation.ResolveNodePlan(
             _playerSide,
             ballistic,
             _snapshot.GameTimeSec,
             node.TimeSec,
             node.DvAlongMS,
-            node.DvPerpMS);
+            node.DvPerpMS,
+            node.FrameBodyId);
         if (solution is null)
         {
             return null;
+        }
+
+        // Линия без тела рамки (якорное правило ядра): тело отсчёта фиксируется по первому
+        // решённому плану — один раз, без роста ревизии узла (тикет 141).
+        NodePlan contextNode = node;
+        if (node.FrameBodyId is null)
+        {
+            contextNode = _node = node with { FrameBodyId = solution.Frame.BodyId };
         }
 
         var frame = solution.Frame;
@@ -223,7 +239,7 @@ internal sealed partial class GameView
             && _shipPrediction is { } planned
             && string.Equals(planned.FrameBodyId, ballistic.FrameBodyId, StringComparison.Ordinal)
             && NodePostOrbit.FromPlannedFinalSegment(
-                planned, frame.GravitationalParameterM3PerS2, node.TimeSec) is { Kind: NodeOrbitKind.Ellipse } plannedElements)
+                planned, solution.ElementsGravitationalParameterM3PerS2, node.TimeSec) is { Kind: NodeOrbitKind.Ellipse } plannedElements)
         {
             var finalNode = planned.Nodes[^1];
             postElements = plannedElements;
@@ -235,7 +251,7 @@ internal sealed partial class GameView
             && _nodePreviewPrediction is { } preview
             && string.Equals(preview.FrameBodyId, ballistic.FrameBodyId, StringComparison.Ordinal)
             && NodePostOrbit.FromPlannedFinalSegment(
-                preview, frame.GravitationalParameterM3PerS2, node.TimeSec) is { Kind: NodeOrbitKind.Ellipse } previewElements)
+                preview, solution.ElementsGravitationalParameterM3PerS2, node.TimeSec) is { Kind: NodeOrbitKind.Ellipse } previewElements)
         {
             // До «в план» пунктир — тоже численный предпросчёт с виртуальным маневром
             // (тикет 81), поэтому маркеры обязаны браться из его финала: импульсная оценка
@@ -254,7 +270,7 @@ internal sealed partial class GameView
         var anchorPeriodSec = OwnShip?.Orbit is { IsClosed: true, PeriodSec: { } period } ? period : 0;
 
         return new NodeContext(
-            node,
+            contextNode,
             _snapshot.GameTimeSec,
             _nodeInPlan,
             editable,
@@ -660,7 +676,7 @@ internal sealed partial class GameView
         // поэтому клик встаёт точно в точку призрака, включая зоны зажима упреждения.
         var placement = QuantizeNodePlacementTimeSec(timeSec);
 
-        _node = new NodePlan(placement.TimeSec, 0, 0, placement.Revolutions);
+        _node = new NodePlan(placement.TimeSec, 0, 0, placement.Revolutions, _shipBallisticPrediction?.FrameBodyId);
         _nodeInPlan = false;
         _nodeEditingOpen = true;
         _nodePreviewPrediction = null;
@@ -675,6 +691,173 @@ internal sealed partial class GameView
     {
         _banner = text;
         _bannerUntil = RealTimeSec + 4;
+    }
+
+    // ==== Тело отсчёта узла: выпадающий список (тикет 141) ====
+
+    /// <summary>Вариант тела отсчёта в выпадающем списке панели узла.</summary>
+    private sealed record NodeFrameChoice(string BodyId, string Name)
+    {
+        public override string ToString() => Name;
+    }
+
+    /// <summary>Canvas-оверлей настоящих элементов поверх нарисованных панелей; в визуальное
+    /// дерево его ставит MainWindow. Без фона — пустые места пропускают клики вниз к карте.
+    /// Признак «живого окна»: оверлей подключается к тому же дереву, что и GameView; в
+    /// headless-рендере оба не подключены.</summary>
+    internal Canvas NodeOverlayHost { get; } = new();
+
+    private bool _overlayAttached;
+
+    private ComboBox? _nodeFrameCombo;
+    private bool _suppressNodeFrameComboSelection;
+
+    /// <summary>
+    /// Перечень вариантов тела отсчёта узла (тикет 141): для каждого уровня вида правило тела
+    /// рамки (<see cref="LevelFitMath.ForecastFrameBodyId"/>) называет тело — порядок
+    /// корабельный → планетный → гелиоцентрический, повторы снимаются, null пропускается.
+    /// Текущее тело узла, если его в перечне нет, добавляется последним — список всегда
+    /// показывает текущее значение. Функция без состояния окна: вторая копия правила уровней
+    /// недопустима (ADR 0006).
+    /// </summary>
+    internal static IReadOnlyList<string> NodeFrameBodyChoices(
+        IReadOnlyList<BodySnapshot> bodies, ShipSnapshot? ship, string? currentBodyId)
+    {
+        List<string> choices = [];
+        foreach (var level in new[] { ViewLevel.Ship, ViewLevel.Planet, ViewLevel.Heliocentric })
+        {
+            var bodyId = LevelFitMath.ForecastFrameBodyId(level, bodies, ship, previousBodyId: null);
+            if (bodyId is not null && !choices.Contains(bodyId))
+            {
+                choices.Add(bodyId);
+            }
+        }
+
+        if (currentBodyId is not null && !choices.Contains(currentBodyId))
+        {
+            choices.Add(currentBodyId);
+        }
+
+        return choices;
+    }
+
+    /// <summary>Синхронизация списка «относительно» с панелью узла: позиция по прямоугольнику
+    /// панели, варианты, выбор, доступность. Вызывается каждый тик — список следует за панелью
+    /// при перетаскивании, сворачивании и смене раскладки (F5/F6/F7).</summary>
+    private void UpdateNodeFrameOverlay()
+    {
+        var combo = _nodeFrameCombo ??= CreateNodeFrameCombo();
+        var ctx = NodePanelVisible
+            && !_collapsedPanels.Contains("node")
+            && _overlayAttached
+            ? BuildNodeContext()
+            : null;
+        if (ctx is null)
+        {
+            combo.IsVisible = false;
+            return;
+        }
+
+        var rect = PanelRect("node");
+        Canvas.SetLeft(combo, rect.X + 10);
+        Canvas.SetTop(combo, rect.Y + 22);
+        combo.Width = Math.Max(80, rect.Width - 62);
+        combo.IsEnabled = ctx.Editable;
+
+        var currentId = ctx.Node.FrameBodyId ?? ctx.Frame.BodyId;
+        var choices = NodeFrameBodyChoices(Bodies, OwnShip, currentId);
+        var items = choices
+            .Select(id => new NodeFrameChoice(id, SnapshotBodySearch.ById(Bodies, id)?.Name ?? id))
+            .ToList();
+        if (!combo.Items.Count.Equals(items.Count)
+            || !combo.Items.Cast<NodeFrameChoice>().SequenceEqual(items))
+        {
+            _suppressNodeFrameComboSelection = true;
+            combo.ItemsSource = items;
+            _suppressNodeFrameComboSelection = false;
+        }
+
+        _suppressNodeFrameComboSelection = true;
+        RestoreNodeFrameComboSelection(currentId);
+        _suppressNodeFrameComboSelection = false;
+        combo.IsVisible = true;
+    }
+
+    private ComboBox CreateNodeFrameCombo()
+    {
+        var combo = new ComboBox
+        {
+            MinHeight = 18,
+            FontSize = 11,
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        combo.SelectionChanged += OnNodeFrameComboSelectionChanged;
+        NodeOverlayHost.Children.Add(combo);
+        return combo;
+    }
+
+    /// <summary>Список всегда показывает применённое тело отсчёта: выбор по идентификатору
+    /// без подавленного события (подавление — у вызывающего).</summary>
+    private void RestoreNodeFrameComboSelection(string? currentBodyId)
+    {
+        if (_nodeFrameCombo is null)
+        {
+            return;
+        }
+
+        _nodeFrameCombo.SelectedIndex = _nodeFrameCombo.Items.Cast<NodeFrameChoice>()
+            .ToList()
+            .FindIndex(c => c.BodyId == currentBodyId);
+    }
+
+    /// <summary>Смена тела отсчёта (тикет 141, решение п. 4): мировой вектор Δv сохраняется,
+    /// компоненты пересчитывает ядро (<see cref="Simulation.RebaseNodeDeltaV"/>) и округляет
+    /// к кванту; расхождение вектора — не больше кванта на компоненту. Для узла в плане это
+    /// обычная правка: применяется кнопкой «обновить».</summary>
+    private void OnNodeFrameComboSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressNodeFrameComboSelection
+            || _node is not { } node
+            || _simulation is null
+            || _shipBallisticPrediction is not { } ballistic
+            || e.AddedItems is not [NodeFrameChoice choice])
+        {
+            return;
+        }
+
+        var ctx = BuildNodeContext();
+        if (ctx is null || !ctx.Editable || choice.BodyId == node.FrameBodyId)
+        {
+            // Смена не применена: список возвращается к текущему телу узла.
+            _suppressNodeFrameComboSelection = true;
+            RestoreNodeFrameComboSelection(node.FrameBodyId ?? ctx?.Frame.BodyId);
+            _suppressNodeFrameComboSelection = false;
+            return;
+        }
+
+        var rebase = _simulation.RebaseNodeDeltaV(
+            _playerSide, ballistic, node.TimeSec, ctx.Solution.DvWorldMS, choice.BodyId);
+        if (rebase is null)
+        {
+            // Момент узла вышел из расчёта: список возвращается к текущему телу узла.
+            _suppressNodeFrameComboSelection = true;
+            RestoreNodeFrameComboSelection(node.FrameBodyId ?? ctx.Frame.BodyId);
+            _suppressNodeFrameComboSelection = false;
+            return;
+        }
+
+        _node = node with
+        {
+            FrameBodyId = rebase.Frame.BodyId,
+            DvAlongMS = Math.Round(rebase.DvAlongMS / NodeDvStepMS) * NodeDvStepMS,
+            DvPerpMS = Math.Round(rebase.DvPerpMS / NodeDvStepMS) * NodeDvStepMS,
+        };
+        BumpNodeRevision();
+        ShowNodeBanner(
+            $"Узел: тело отсчёта — {SnapshotBodySearch.ById(Bodies, rebase.Frame.BodyId)?.Name ?? rebase.Frame.BodyId}.");
+        // Фокус возвращается карте: игровые клавиши снова работают.
+        Focus();
+        InvalidateVisual();
     }
 
     // ==== Сдвиги момента и компонент ====
@@ -940,8 +1123,11 @@ internal sealed partial class GameView
     /// <summary>
     /// Headless-узел скриншота (--node, тикет 90): тот же <see cref="NodePlan"/>, что ставит
     /// игрок, с опциональной подачей «в план». Поля: time_sec (абсолютное игровое время),
-    /// dv_along_m_s, dv_perp_m_s, in_plan (bool). Нужен приёмочным кадрам сценариев с узлом:
-    /// маркеры апсид и горизонт узла живут только в состоянии вида.
+    /// dv_along_m_s, dv_perp_m_s, in_plan (bool), frame_body_id (тело отсчёта узла, тикет 141:
+    /// неизвестный идентификатор — ошибка аргумента; поле отсутствует — как в живом окне,
+    /// тело рамки линии либо первый решённый план), panel (true — панель узла открыта в кадре).
+    /// Нужен приёмочным кадрам сценариев с узлом: маркеры апсид и горизонт узла живут
+    /// только в состоянии вида.
     /// </summary>
     internal bool TrySetupHeadlessNode(JsonObject nodeObject, out string error)
     {
@@ -973,6 +1159,24 @@ internal sealed partial class GameView
         }
 
         var inPlan = nodeObject["in_plan"] is JsonValue planValue && planValue.TryGetValue<bool>(out var flag) && flag;
+
+        // Тело отсчёта узла (тикет 141): строка-идентификатор из снимка тел; неизвестный —
+        // ошибка аргумента, отсутствующее поле — фиксация окном (линия либо первый план).
+        string? frameBodyId = null;
+        if (nodeObject["frame_body_id"] is JsonValue frameValue)
+        {
+            if (!frameValue.TryGetValue<string>(out var requestedBodyId)
+                || SnapshotBodySearch.ById(Bodies, requestedBodyId) is null)
+            {
+                error = "Node field 'frame_body_id' must name a known body.";
+                return false;
+            }
+
+            frameBodyId = requestedBodyId;
+        }
+
+        var openPanel = nodeObject["panel"] is JsonValue panelValue && panelValue.TryGetValue<bool>(out var panelFlag) && panelFlag;
+
         // Прогрев прогноза: подача «в план» строит контекст узла от баллистической линии,
         // которой до первого кадра ещё нет (headless-приёмка тикета 90).
         UpdateShipPrediction();
@@ -980,9 +1184,10 @@ internal sealed partial class GameView
             timeSec,
             ReadComponent("dv_along_m_s"),
             ReadComponent("dv_perp_m_s"),
-            0);
+            0,
+            frameBodyId);
         _nodeInPlan = false;
-        _nodeEditingOpen = false;
+        _nodeEditingOpen = openPanel;
         _nodeOwnOrderApplied.Clear();
 
         if (inPlan)
@@ -1662,10 +1867,18 @@ internal sealed partial class GameView
 
             var editable = ctx.Editable;
 
-            // Тело отсчёта узла (тикет 137): тело рамки баллистической линии, которое
-            // решило ядро. Компоненты Δv, пресеты и пунктир отсчитываются от него.
-            Text(context, $"относительно: {ctx.Frame.BodyName}", cursor.X, cursor.Y, MutedBrush, PanelTextSize);
-            cursor.Skip(17);
+            // Тело отсчёта узла (тикет 141): выпадающий список поверх этой строки — настоящие
+            // варианты правила тела рамки; меняется только вручную, смена тела не меняет
+            // манёвра. В headless-рендере (оверлей не в визуальном дереве) строка — текст.
+            if (!_overlayAttached)
+            {
+                Text(context, $"относительно: {ctx.Frame.BodyName}", cursor.X, cursor.Y, MutedBrush, PanelTextSize);
+                cursor.Skip(17);
+            }
+            else
+            {
+                cursor.Skip(34);
+            }
 
             // Момент узла: календарь и обратный отсчёт.
             Text(context, "Момент узла:", cursor.X, cursor.Y, MutedBrush, PanelTextSize);
