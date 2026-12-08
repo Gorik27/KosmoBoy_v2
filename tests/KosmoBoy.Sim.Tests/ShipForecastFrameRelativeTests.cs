@@ -44,7 +44,7 @@ public sealed class ShipForecastFrameRelativeTests
         0,
         3_000 - 60,
         3_000,
-        ManeuverNodeMath.BuildOrders(3_000, 300, 0, new Vec2(3_000, 0), 3_000 - 60)!);
+        ManeuverNodeMath.BuildOrders(3_000, 300, 0, TestNodeFrames.Earth(new Vec2(3_000, 0)), 3_000 - 60)!);
 
     /// <summary>Положение тела рамки в момент узла: тело карты — по эфемериде, звезда — начало
     /// координат (звезда неподвижна).</summary>

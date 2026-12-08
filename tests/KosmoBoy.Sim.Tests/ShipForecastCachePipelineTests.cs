@@ -79,7 +79,7 @@ public sealed class ShipForecastCachePipelineTests
             0,
             nodeTimeSec - 60,
             nodeTimeSec,
-            ManeuverNodeMath.BuildOrders(nodeTimeSec, 300, 0, new Vec2(3_000, 0), nodeTimeSec - 60)!);
+            ManeuverNodeMath.BuildOrders(nodeTimeSec, 300, 0, TestNodeFrames.Earth(new Vec2(3_000, 0)), nodeTimeSec - 60)!);
 
     // ------------------------------------------------------------------
     // Срез хвоста приказом (SliceTail).

@@ -65,7 +65,9 @@ public sealed class BurnAttitudeHoldTests
             nodeTimeSec: 600,
             dvAlongMS: 3_500,
             dvPerpMS: 0,
-            nodeVelocityMS: nodeVelocity,
+            frame: TestNodeFrames.Earth(
+                nodeVelocity,
+                simulation.Snapshot().Ships[0].RelativeState.PositionM),
             turnStartTimeSec: 0);
         Assert.NotNull(plan);
         Assert.True(plan!.IsPreset, "Узел без поперечной составляющей обязан давать пресет.");

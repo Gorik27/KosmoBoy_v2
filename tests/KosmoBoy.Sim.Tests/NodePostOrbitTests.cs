@@ -118,7 +118,7 @@ public sealed class NodePostOrbitTests
                 0,
                 NodeTime - 60,
                 NodeTime,
-                ManeuverNodeMath.BuildOrders(NodeTime, 300, 0, frame.RelativeVelocityMS, NodeTime - 60)!),
+                ManeuverNodeMath.BuildOrders(NodeTime, 300, 0, frame, NodeTime - 60)!),
             "node-1",
             frameBodyId: "earth");
 
@@ -222,7 +222,7 @@ public sealed class NodePostOrbitTests
                 0,
                 NodeTime - 60,
                 NodeTime,
-                ManeuverNodeMath.BuildOrders(NodeTime, DvAlong, 0, frame.RelativeVelocityMS, NodeTime - 60)!),
+                ManeuverNodeMath.BuildOrders(NodeTime, DvAlong, 0, frame, NodeTime - 60)!),
             "node-high",
             frameBodyId: "earth");
 

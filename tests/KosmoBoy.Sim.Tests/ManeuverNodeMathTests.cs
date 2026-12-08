@@ -194,15 +194,36 @@ public sealed class ManeuverNodeMathTests
     public void Dv_basis_and_vector_round_trip()
     {
         var (_, velocity) = ProgradeBurn(0);
-        var (along, radial) = ManeuverNodeMath.DvBasis(velocity);
+        var frame = NodeFrame(velocity);
+        var (along, radial) = ManeuverNodeMath.DvBasis(frame);
         Assert.Equal(1, along.Length, 12);
         Assert.Equal(1, radial.Length, 12);
         // Радиальная ось — скорость, повёрнутая на +90°.
         Assert.Equal(0, (along.X * radial.X) + (along.Y * radial.Y), 12);
-        var world = ManeuverNodeMath.DvVector(velocity, dvAlong: 40, dvPerp: 7);
-        var (dvAlong, dvPerp) = ManeuverNodeMath.ToAlongPerp(velocity, world);
+        var world = ManeuverNodeMath.DvVector(frame, dvAlong: 40, dvPerp: 7);
+        var (dvAlong, dvPerp) = ManeuverNodeMath.ToAlongPerp(frame, world);
         Assert.Equal(40, dvAlong, 9);
         Assert.Equal(7, dvPerp, 9);
+    }
+
+    [Fact]
+    public void Dv_basis_is_a_function_of_the_node_frame()
+    {
+        // Одинаковая относительная скорость у разных тел: базис тот же, тело рамки — своё (тикет 136).
+        var (_, velocity) = CircularState(LeoRadiusM);
+        var earth = NodeFrame(velocity, bodyId: "earth");
+        var moon = NodeFrame(velocity, bodyId: "moon");
+        var (earthAlong, earthRadial) = ManeuverNodeMath.DvBasis(earth);
+        var (moonAlong, moonRadial) = ManeuverNodeMath.DvBasis(moon);
+        Assert.Equal(earthAlong.X, moonAlong.X, 12);
+        Assert.Equal(earthAlong.Y, moonAlong.Y, 12);
+        Assert.Equal(earthRadial.X, moonRadial.X, 12);
+        Assert.Equal(earthRadial.Y, moonRadial.Y, 12);
+        Assert.NotEqual(earth.BodyId, moon.BodyId);
+        // Другое направление относительной скорости — другой базис.
+        var other = NodeFrame(new Vec2(-velocity.Y, velocity.X));
+        var (otherAlong, _) = ManeuverNodeMath.DvBasis(other);
+        Assert.NotEqual(earthAlong.X, otherAlong.X, 9);
     }
 
     [Fact]
@@ -210,7 +231,7 @@ public sealed class ManeuverNodeMathTests
     {
         var (_, velocity) = CircularState(LeoRadiusM);
         var plan = ManeuverNodeMath.BuildOrders(
-            nodeTimeSec: 1234.56, dvAlongMS: 100, dvPerpMS: 0, nodeVelocityMS: velocity, turnStartTimeSec: 999.94);
+            nodeTimeSec: 1234.56, dvAlongMS: 100, dvPerpMS: 0, frame: NodeFrame(velocity), turnStartTimeSec: 999.94);
 
         Assert.NotNull(plan);
         Assert.True(plan.IsPreset);
@@ -224,16 +245,17 @@ public sealed class ManeuverNodeMathTests
     public void Build_orders_uses_retrograde_preset_and_fixed_direction_for_radial_component()
     {
         var (_, velocity) = CircularState(LeoRadiusM);
-        var retro = ManeuverNodeMath.BuildOrders(1234.56, -100, 0, velocity, 900);
+        var frame = NodeFrame(velocity);
+        var retro = ManeuverNodeMath.BuildOrders(1234.56, -100, 0, frame, 900);
         Assert.NotNull(retro);
         Assert.True(retro.IsPreset);
         Assert.False(retro.PresetPrograde);
 
         // Заметная радиальная компонента — инерциальный угол вместо пресета.
-        var mixed = ManeuverNodeMath.BuildOrders(1234.56, 100, 5, velocity, 900);
+        var mixed = ManeuverNodeMath.BuildOrders(1234.56, 100, 5, frame, 900);
         Assert.NotNull(mixed);
         Assert.False(mixed.IsPreset);
-        var expected = Math.Atan2(ManeuverNodeMath.DvVector(velocity, 100, 5).Y, ManeuverNodeMath.DvVector(velocity, 100, 5).X);
+        var expected = Math.Atan2(ManeuverNodeMath.DvVector(frame, 100, 5).Y, ManeuverNodeMath.DvVector(frame, 100, 5).X);
         Assert.Equal(Math.Round(expected * 10000) / 10000, mixed.DirectionRad, 12);
         Assert.Equal(Math.Sqrt((100 * 100) + (5 * 5)), mixed.DeltaVMS, 1);
     }
@@ -242,15 +264,16 @@ public sealed class ManeuverNodeMathTests
     public void Build_orders_returns_null_for_zero_delta_v()
     {
         var (_, velocity) = CircularState(LeoRadiusM);
-        Assert.Null(ManeuverNodeMath.BuildOrders(100, 0, 0, velocity, 50));
+        Assert.Null(ManeuverNodeMath.BuildOrders(100, 0, 0, NodeFrame(velocity), 50));
     }
 
     [Fact]
     public void Circular_preset_reaches_circular_speed_with_zero_radial_component()
     {
         var (position, velocity) = RetrogradeBurn(100); // эллипс: точка — апоцентр
-        var (dvAlong, dvPerp) = ManeuverNodeMath.PresetCircular(position, velocity, EarthMu);
-        var world = ManeuverNodeMath.DvVector(velocity, dvAlong, dvPerp);
+        var frame = NodeFrame(velocity, position);
+        var (dvAlong, dvPerp) = ManeuverNodeMath.PresetCircular(frame);
+        var world = ManeuverNodeMath.DvVector(frame, dvAlong, dvPerp);
         var burned = velocity + world;
 
         Assert.Equal(Math.Sqrt(EarthMu / position.Length), burned.Length, 0);
@@ -283,6 +306,12 @@ public sealed class ManeuverNodeMathTests
 
     private static (double Mu, Vec2 Position, Vec2 Velocity) Make((Vec2 Position, Vec2 Velocity) state) =>
         (EarthMu, state.Position, state.Velocity);
+
+    /// <summary>Рамка Δv узла (тикет 136): одна фабрика — <see cref="TestNodeFrames"/>, метод делегирует.</summary>
+    private static NodeFrameInfo NodeFrame(Vec2 velocityMS, Vec2? positionM = null, string bodyId = "earth") =>
+        bodyId == "earth"
+            ? TestNodeFrames.Earth(velocityMS, positionM)
+            : TestNodeFrames.Node(bodyId, bodyId, velocityMS, positionM);
 
     private static (Vec2 Position, Vec2 Velocity) ProgradeBurn(double dvMS)
     {

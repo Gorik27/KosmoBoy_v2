@@ -244,7 +244,7 @@ public sealed class NodeTurnEstimateParityTests
         var (frame, _) = NodeContext(simulation, player);
         // Ретроградный узел: цель — против направления скорости, разворот заведомо длинный.
         var dvAlong = -300.0;
-        var dvWorld = ManeuverNodeMath.DvVector(frame.RelativeVelocityMS, dvAlong, 0);
+        var dvWorld = ManeuverNodeMath.DvVector(frame, dvAlong, 0);
         // Цель наведения узла — живой пресет: угол относительной скорости (+π у ретроградного)
         // и скорость поворота этого направления.
         var targetAngle = Math.Atan2(frame.RelativeVelocityMS.Y, frame.RelativeVelocityMS.X) + Math.PI;
@@ -256,7 +256,7 @@ public sealed class NodeTurnEstimateParityTests
         // План редактора: доворот начинается за оценку до узла (но не раньше борта); срок
         // заведомо не укладывается — автопилот начнёт разворот сразу, прожиг — после доворота.
         var turnStartSec = Math.Max(1, NodeTime - estimateSec);
-        var plan = ManeuverNodeMath.BuildOrders(NodeTime, dvAlong, 0, frame.RelativeVelocityMS, turnStartSec)!;
+        var plan = ManeuverNodeMath.BuildOrders(NodeTime, dvAlong, 0, frame, turnStartSec)!;
         var preview = simulation.PredictShipNodePreview(
             player,
             HorizonSec,

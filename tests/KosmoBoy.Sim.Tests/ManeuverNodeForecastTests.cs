@@ -136,7 +136,7 @@ public sealed class ManeuverNodeForecastTests
             0,
             nodeTime - 60,
             nodeTime,
-            ManeuverNodeMath.BuildOrders(nodeTime, dvAlong, 0, frame.RelativeVelocityMS, nodeTime - 60)!);
+            ManeuverNodeMath.BuildOrders(nodeTime, dvAlong, 0, frame, nodeTime - 60)!);
 
     [Fact]
     public void Ballistic_and_preview_lines_meet_at_the_node_and_diverge_after_it()
@@ -191,7 +191,7 @@ public sealed class ManeuverNodeForecastTests
             player, HorizonSec, PreviewManeuver(frame, DvAlong, NodeTime), "node-1", frameBodyId: "earth");
 
         var burnedVelocity = frame.RelativeVelocityMS
-            + ManeuverNodeMath.DvVector(frame.RelativeVelocityMS, DvAlong, 0);
+            + ManeuverNodeMath.DvVector(frame, DvAlong, 0);
         var elements = ManeuverNodeMath.ElementsFromState(
             frame.GravitationalParameterM3PerS2, frame.RelativePositionM, burnedVelocity, NodeTime);
         Assert.NotNull(elements);
@@ -262,7 +262,7 @@ public sealed class ManeuverNodeForecastTests
             0,
             nodeTime - 60,
             nodeTime,
-            ManeuverNodeMath.BuildOrders(nodeTime, 300, 0, frame.RelativeVelocityMS, nodeTime - 60)!);
+            ManeuverNodeMath.BuildOrders(nodeTime, 300, 0, frame, nodeTime - 60)!);
         var preview = simulation.PredictShipNodePreview(player, horizon, previewManeuver, "node-1", frameBodyId: "earth");
 
         Assert.True(preview.ComputedUntilGameTimeSec >= nodeTime - 1, "Линия предпросмотра не дотянула до узла за витком.");

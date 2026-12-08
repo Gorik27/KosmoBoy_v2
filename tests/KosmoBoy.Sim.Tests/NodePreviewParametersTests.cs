@@ -61,13 +61,13 @@ public sealed class NodePreviewParametersTests
         double nodeTimeSec, double turnDurationSec, double nowSec, double dvAlongMS = 300)
     {
         var frame = MakeFrame();
-        var dv = ManeuverNodeMath.DvVector(frame.RelativeVelocityMS, dvAlongMS, 0);
+        var dv = ManeuverNodeMath.DvVector(frame, dvAlongMS, 0);
         var elements = ManeuverNodeMath.ElementsFromState(EarthMu, frame.RelativePositionM, frame.RelativeVelocityMS + dv, nodeTimeSec)!;
         var plan = ManeuverNodeMath.BuildOrders(
             nodeTimeSec,
             dvAlongMS,
             0,
-            frame.RelativeVelocityMS,
+            frame,
             Math.Max(nowSec + 1, nodeTimeSec - turnDurationSec));
         return new NodePlanSolution(frame, dv, elements, turnDurationSec, plan);
     }

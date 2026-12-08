@@ -423,7 +423,7 @@ internal sealed partial class GameView
     /// <summary>Мировое направление «наружу» ручки: базис Δv узла (прототип 49).</summary>
     private static Vec2 NodeHandleWorldDirection(NodeContext ctx, NodeHandleKind kind)
     {
-        var (u, radial) = ManeuverNodeMath.DvBasis(ctx.Frame.RelativeVelocityMS);
+        var (u, radial) = ManeuverNodeMath.DvBasis(ctx.Frame);
         return kind switch
         {
             NodeHandleKind.Prograde => u,
@@ -790,10 +790,7 @@ internal sealed partial class GameView
 
         if (circular)
         {
-            var (along, perp) = ManeuverNodeMath.PresetCircular(
-                ctx.Frame.RelativePositionM,
-                ctx.Frame.RelativeVelocityMS,
-                ctx.Frame.GravitationalParameterM3PerS2);
+            var (along, perp) = ManeuverNodeMath.PresetCircular(ctx.Frame);
             SetNodeComponents(along, perp);
             ShowNodeBanner("Пресет «круговая»: Δv до круговой орбиты в точке узла.");
         }

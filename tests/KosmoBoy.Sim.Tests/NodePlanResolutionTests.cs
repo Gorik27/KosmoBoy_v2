@@ -118,7 +118,7 @@ public sealed class NodePlanResolutionTests
             ballistic.Nodes, ballistic.Segments, projectedTimeSec, out var sample));
 
         var frame = simulation.ResolveNodeFrame(player, sample.PositionM, sample.VelocityMS, node.TimeSec);
-        var dvWorld = ManeuverNodeMath.DvVector(frame.RelativeVelocityMS, node.DvAlongMS, node.DvPerpMS);
+        var dvWorld = ManeuverNodeMath.DvVector(frame, node.DvAlongMS, node.DvPerpMS);
         var impulse = ManeuverNodeMath.ElementsFromState(
             frame.GravitationalParameterM3PerS2,
             frame.RelativePositionM,
@@ -156,7 +156,7 @@ public sealed class NodePlanResolutionTests
                 node.TimeSec,
                 node.DvAlongMS,
                 node.DvPerpMS,
-                frame.RelativeVelocityMS,
+                frame,
                 Math.Max(simulation.GameTimeSec + 1, node.TimeSec - turnDurationSec));
         }
 

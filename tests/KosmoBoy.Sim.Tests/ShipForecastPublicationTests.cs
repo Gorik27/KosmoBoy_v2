@@ -184,7 +184,7 @@ public sealed class ShipForecastPublicationTests
             0,
             NodeTime - 60,
             NodeTime,
-            ManeuverNodeMath.BuildOrders(NodeTime, 300, 0, new Vec2(3_000, 0), NodeTime - 60)!);
+            ManeuverNodeMath.BuildOrders(NodeTime, 300, 0, TestNodeFrames.Earth(new Vec2(3_000, 0)), NodeTime - 60)!);
 
         var sync = simulation.PredictShipNodePreview(
             ShipOrders.Player, HorizonSec, maneuver, "node-1");
@@ -206,7 +206,7 @@ public sealed class ShipForecastPublicationTests
             0,
             NodeTime - 60,
             NodeTime,
-            ManeuverNodeMath.BuildOrders(NodeTime, 300, 0, new Vec2(3_000, 0), NodeTime - 60)!);
+            ManeuverNodeMath.BuildOrders(NodeTime, 300, 0, TestNodeFrames.Earth(new Vec2(3_000, 0)), NodeTime - 60)!);
 
         var sync = simulation.PredictShipNodePreview(
             ShipOrders.Player, HorizonSec, maneuver, "node-1");
@@ -285,7 +285,7 @@ public sealed class ShipForecastPublicationTests
 
         ShipManeuver Maneuver(double dv) => Simulation.BuildNodePreviewManeuver(
             0, NodeTime - 60, NodeTime,
-            ManeuverNodeMath.BuildOrders(NodeTime, dv, 0, new Vec2(3_000, 0), NodeTime - 60)!);
+            ManeuverNodeMath.BuildOrders(NodeTime, dv, 0, TestNodeFrames.Earth(new Vec2(3_000, 0)), NodeTime - 60)!);
 
         _ = producer.Produce(simulation.CaptureNodePreviewShipForecastJob(
             ShipOrders.Player, HorizonSec, Maneuver(300), "node-1", Hash, wallClockSec: NoBudgetClock()));

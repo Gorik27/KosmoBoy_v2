@@ -291,24 +291,28 @@ public static class ManeuverNodeMath
         return elements.CounterClockwise ? dTh : -dTh;
     }
 
-    /// <summary>Базис Δv в точке узла: единичный вектор вдоль скорости и радиальный (повёрнут на +90°).</summary>
-    public static (Vec2 Along, Vec2 Radial) DvBasis(Vec2 velocityMS)
+    /// <summary>
+    /// Базис Δv в точке узла (тикет 136): рамка Δv узла (node Δv frame; <see cref="NodeFrameInfo"/>) — единственный
+    /// источник скорости: вдоль — единичный вектор относительной скорости тела рамки,
+    /// радиальный — скорость, повёрнутая на +90°.
+    /// </summary>
+    public static (Vec2 Along, Vec2 Radial) DvBasis(NodeFrameInfo frame)
     {
-        var u = velocityMS / velocityMS.Length;
+        var u = frame.RelativeVelocityMS / frame.RelativeVelocityMS.Length;
         return (u, new Vec2(-u.Y, u.X));
     }
 
     /// <summary>Вектор Δv узла в инерциальной системе: вдоль скорости плюс радиальная компонента.</summary>
-    public static Vec2 DvVector(Vec2 velocityMS, double dvAlong, double dvPerp)
+    public static Vec2 DvVector(NodeFrameInfo frame, double dvAlong, double dvPerp)
     {
-        var (along, radial) = DvBasis(velocityMS);
+        var (along, radial) = DvBasis(frame);
         return (along * dvAlong) + (radial * dvPerp);
     }
 
     /// <summary>Мировой вектор Δv → компоненты узла (обратно к <see cref="DvVector"/>).</summary>
-    public static (double DvAlong, double DvPerp) ToAlongPerp(Vec2 velocityMS, Vec2 dvWorldMS)
+    public static (double DvAlong, double DvPerp) ToAlongPerp(NodeFrameInfo frame, Vec2 dvWorldMS)
     {
-        var (along, radial) = DvBasis(velocityMS);
+        var (along, radial) = DvBasis(frame);
         return ((dvWorldMS.X * along.X) + (dvWorldMS.Y * along.Y),
             (dvWorldMS.X * radial.X) + (dvWorldMS.Y * radial.Y));
     }
@@ -322,16 +326,16 @@ public static class ManeuverNodeMath
     /// <param name="nodeTimeSec">Момент узла, с.</param>
     /// <param name="dvAlongMS">Компонента Δv вдоль скорости, м/с (плюс — по движению).</param>
     /// <param name="dvPerpMS">Радиальная компонента Δv, м/с (плюс — наружу).</param>
-    /// <param name="nodeVelocityMS">Скорость корабля в точке узла относительно тела, м/с.</param>
+    /// <param name="frame">Рамка Δv узла (тикет 136): тело и скорость корабля относительно него в точке узла.</param>
     /// <param name="turnStartTimeSec">Момент начала доворота, с.</param>
     public static NodeBurnPlan? BuildOrders(
         double nodeTimeSec,
         double dvAlongMS,
         double dvPerpMS,
-        Vec2 nodeVelocityMS,
+        NodeFrameInfo frame,
         double turnStartTimeSec)
     {
-        var dv = DvVector(nodeVelocityMS, dvAlongMS, dvPerpMS);
+        var dv = DvVector(frame, dvAlongMS, dvPerpMS);
         var mag = dv.Length;
         if (!(mag > 0))
         {
@@ -351,9 +355,13 @@ public static class ManeuverNodeMath
 
     /// <summary>
     /// Пресет «круговая»: Δv до круговой орбиты радиусом текущего положения — в компонентах узла.
+    /// Положение, скорость и μ берутся из рамки Δv узла (тикет 136).
     /// </summary>
-    public static (double DvAlong, double DvPerp) PresetCircular(Vec2 positionM, Vec2 velocityMS, double mu)
+    public static (double DvAlong, double DvPerp) PresetCircular(NodeFrameInfo frame)
     {
+        var positionM = frame.RelativePositionM;
+        var velocityMS = frame.RelativeVelocityMS;
+        var mu = frame.GravitationalParameterM3PerS2;
         var r = positionM.Length;
         var rx = positionM.X / r;
         var ry = positionM.Y / r;
@@ -364,6 +372,6 @@ public static class ManeuverNodeMath
         var vCirc = Math.Sqrt(mu / r);
         var dvx = ((vCirc - vt) * tx) - (vr * rx);
         var dvy = ((vCirc - vt) * ty) - (vr * ry);
-        return ToAlongPerp(velocityMS, new Vec2(dvx, dvy));
+        return ToAlongPerp(frame, new Vec2(dvx, dvy));
     }
 }

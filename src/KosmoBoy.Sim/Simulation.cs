@@ -1046,7 +1046,7 @@ public sealed class Simulation
             return null;
         }
 
-        var dvWorld = ManeuverNodeMath.DvVector(frame.RelativeVelocityMS, dvAlongMS, dvPerpMS);
+        var dvWorld = ManeuverNodeMath.DvVector(frame, dvAlongMS, dvPerpMS);
         if (ManeuverNodeMath.ElementsFromState(
                 frame.GravitationalParameterM3PerS2,
                 frame.RelativePositionM,
@@ -1090,7 +1090,7 @@ public sealed class Simulation
                 nodeGameTimeSec,
                 dvAlongMS,
                 dvPerpMS,
-                frame.RelativeVelocityMS,
+                frame,
                 Math.Max(nowGameTimeSec + 1, nodeGameTimeSec - turnDurationSec))
             : null;
 
