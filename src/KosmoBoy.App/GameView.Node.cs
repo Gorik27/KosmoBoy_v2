@@ -134,9 +134,8 @@ internal sealed partial class GameView
         NodeFrameInfo Frame,
         NodeOrbitElements PostElements,
         double? PostPeriodSec,
-        NodeBurnPlan? Plan,
-        double TurnDurationSec,
-        double AnchorPeriodSec);
+        double AnchorPeriodSec,
+        NodePlanSolution Solution);
 
     // ==== Контекст узла ====
 
@@ -191,7 +190,6 @@ internal sealed partial class GameView
         var frame = solution.Frame;
         var dvWorld = solution.DvWorldMS;
         var impulseElements = solution.PostElements;
-        var turnDurationSec = solution.TurnDurationSec;
         // Орбита ПОСЛЕ узла: до подачи плана — импульс от скорости с прибавленной Δv
         // (пунктир предпросмотра). После «в план» на фазах исполнения (тикет 90, Д2/Д3/Д5)
         // импульс врёт дважды: гравитационные и управленческие потери уводят реальный
@@ -259,9 +257,8 @@ internal sealed partial class GameView
             frame,
             postElements,
             postPeriodSec,
-            solution.Plan,
-            turnDurationSec,
-            anchorPeriodSec);
+            anchorPeriodSec,
+            solution);
     }
 
     // ==== Постановка и перетаскивание ====
@@ -830,50 +827,23 @@ internal sealed partial class GameView
             return;
         }
 
-        if (ctx.Plan is not { } plan)
+        if (ctx.Solution.Plan is not { } plan)
         {
             ShowNodeBanner("Δv узла нулевая: планировать нечего — задайте компоненты Δv.");
             return;
         }
 
-        // Приказы подаются парой (тикет 81): attitude к направлению Δv на момент начала
-        // разворота, burn в момент узла. Прожиг побеждает доворот (последний поданный)
-        // и ведёт разворот сам: автопилот начинает его с упреждением, как в прототипе 49.
+        // Приказы подаёт пресет ядра «план узла» (тикет 134): доворот к направлению Δv на
+        // момент начала разворота, burn в момент узла (тикет 81); прожиг побеждает доворот
+        // (последний поданный) и ведёт разворот сам: автопилот начинает его с упреждением,
+        // как в прототипе 49. Политика журнала остаётся в окне: подавление и перечень
+        // собственных приказов — из возвращённого пресетом перечня.
         _nodeSuppressOrderReplaced = true;
-        var attitudeAtSec = Math.Max(plan.AttitudeAtGameTimeSec, _snapshot.GameTimeSec + 0.1);
-        _nodeOwnOrderApplied.Add((OrderKind.Attitude, attitudeAtSec));
-        _nodeOwnOrderApplied.Add((OrderKind.Burn, plan.BurnAtGameTimeSec));
-        _simulation.Submit(new Order
+        foreach (var submitted in _simulation.SubmitNodePlan(_playerSide, ctx.Solution, _snapshot.GameTimeSec))
         {
-            Kind = OrderKind.Attitude,
-            Side = _playerSide,
-            AtGameTimeSec = attitudeAtSec,
-            Arguments = new JsonObject
-            {
-                ["direction_rad"] = plan.IsPreset ? PlanDirectionRad(ctx, plan) : plan.DirectionRad,
-            },
-        });
-
-        var burnArguments = new JsonObject
-        {
-            ["delta_v_m_s"] = plan.DeltaVMS,
-        };
-        if (plan.IsPreset)
-        {
-            burnArguments["preset"] = plan.PresetPrograde ? "prograde" : "retrograde";
-        }
-        else
-        {
-            burnArguments["direction_rad"] = plan.DirectionRad;
+            _nodeOwnOrderApplied.Add((submitted.Kind, submitted.TimeSec));
         }
 
-        _simulation.Submit(new Order
-        {
-            Kind = OrderKind.Burn,
-            Side = _playerSide,
-            AtGameTimeSec = plan.BurnAtGameTimeSec,
-            Arguments = burnArguments,
-        });
         DrainEvents();
         RefreshState();
         // Если замены приказов не случилось (первый план), одноразовое подавление гасим:
@@ -883,7 +853,7 @@ internal sealed partial class GameView
         // После подачи плана редактирование сворачивается: узел остаётся на карте (приёмка 81).
         _nodeEditingOpen = false;
 
-        if (ctx.TurnDurationSec > ctx.Node.TimeSec - ctx.NowSec)
+        if (ctx.Solution.TurnDurationSec > ctx.Node.TimeSec - ctx.NowSec)
         {
             ShowNodeBanner("Манёвр в плане, но разворот может не успеть к узлу: прожиг начнётся после доворота.");
         }
@@ -893,14 +863,8 @@ internal sealed partial class GameView
         }
     }
 
-    /// <summary>Направление пресетного прожига узла: по скорости относительно тела в точке узла.</summary>
-    private static double PlanDirectionRad(NodeContext ctx, NodeBurnPlan plan)
-    {
-        var angle = Math.Atan2(ctx.Frame.RelativeVelocityMS.Y, ctx.Frame.RelativeVelocityMS.X);
-        return plan.PresetPrograde ? ManeuverNodeMath.Norm2Pi(angle) : ManeuverNodeMath.Norm2Pi(angle + Math.PI);
-    }
-
-    /// <summary>Убрать узел; при поданном плане — приказ cancel_maneuver отзывает доворот и прожиг.</summary>
+    /// <summary>Убрать узел; при поданном плане — отзыв плана узла пресетом ядра (тикет 134):
+    /// приказ cancel_maneuver отзывает доворот и прожиг.</summary>
     private void RemoveNode(bool submitCancel)
     {
         if (_node is null)
@@ -917,8 +881,11 @@ internal sealed partial class GameView
             // Отмена не пишется в журнал (тикет 81): гасим и замену приказов, которую
             // подаст cancel_maneuver, и применение самой отмены.
             _nodeSuppressOrderReplaced = true;
-            _nodeOwnOrderApplied.Add((OrderKind.CancelManeuver, cancelSnapshot.GameTimeSec));
-            _simulation.Submit(new Order { Kind = OrderKind.CancelManeuver, Side = _playerSide, Arguments = new JsonObject() });
+            foreach (var submitted in _simulation.CancelNodePlan(_playerSide))
+            {
+                _nodeOwnOrderApplied.Add((submitted.Kind, submitted.TimeSec));
+            }
+
             DrainEvents();
             _nodeSuppressOrderReplaced = false;
             RefreshState();
@@ -1084,14 +1051,14 @@ internal sealed partial class GameView
     /// <summary>Маневр предпросмотра для пунктирной линии; null — предпросмотр не нужен.</summary>
     private ShipManeuver? BuildNodePreviewManeuver(NodeContext ctx)
     {
-        if (ctx.Plan is not { } plan || _snapshot is null)
+        if (ctx.Solution.Plan is not { } plan || _snapshot is null)
         {
             return null;
         }
 
         return Simulation.BuildNodePreviewManeuver(
             _snapshot.GameTimeSec,
-            Math.Max(_snapshot.GameTimeSec + 1, ctx.Node.TimeSec - ctx.TurnDurationSec),
+            Math.Max(_snapshot.GameTimeSec + 1, ctx.Node.TimeSec - ctx.Solution.TurnDurationSec),
             ctx.Node.TimeSec,
             plan);
     }
@@ -1381,7 +1348,7 @@ internal sealed partial class GameView
             center.Y + NodeButtonsOffsetYPx,
             "✓",
             commitAction,
-            enabled: ctx.Editable && ctx.Plan is not null,
+            enabled: ctx.Editable && ctx.Solution.Plan is not null,
             accent: VelocityBrush);
         DrawNodeMapButton(
             context,
@@ -1762,7 +1729,7 @@ internal sealed partial class GameView
             cursor.Skip(29);
 
             // Итог и предупреждения.
-            if (ctx.Plan is { } plan)
+            if (ctx.Solution.Plan is { } plan)
             {
                 var direction = plan.IsPreset
                     ? (plan.PresetPrograde ? "по движению" : "против движения")
@@ -1789,7 +1756,7 @@ internal sealed partial class GameView
                 cursor.Skip(14);
             }
 
-            if (ctx.Plan is not null && ctx.TurnDurationSec > ctx.Node.TimeSec - ctx.NowSec)
+            if (ctx.Solution.Plan is not null && ctx.Solution.TurnDurationSec > ctx.Node.TimeSec - ctx.NowSec)
             {
                 Text(context, "Разворот может не успеть к узлу.", cursor.X, cursor.Y, WarningBrush, 10);
                 cursor.Skip(14);
@@ -1802,7 +1769,7 @@ internal sealed partial class GameView
                 commitRect,
                 _nodeInPlan ? "обновить" : "в план",
                 () => CommitNodeToPlan(),
-                enabled: editable && ctx.Plan is not null);
+                enabled: editable && ctx.Solution.Plan is not null);
             var removeRect = new Rect(commitRect.Right + 6, cursor.Y, 82, 24);
             DrawButton(context, removeRect, "убрать", () => RemoveNode(submitCancel: _nodeInPlan));
             cursor.Skip(30);

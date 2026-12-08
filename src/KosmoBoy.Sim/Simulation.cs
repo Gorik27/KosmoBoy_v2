@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace KosmoBoy.Sim;
 
 /// <summary>
@@ -1093,6 +1095,97 @@ public sealed class Simulation
             : null;
 
         return new NodePlanSolution(frame, dvWorld, impulseElements, turnDurationSec, plan);
+    }
+
+    /// <summary>
+    /// Пресет командного слоя «план узла» (тикет 134): по решённому плану узла
+    /// (<see cref="ResolveNodePlan"/>) подаёт пару приказов — доворот к направлению Δv на
+    /// момент начала разворота и прожиг в момент узла (правило тикета 81: прожиг побеждает
+    /// доворот — последний поданный приказ — и ведёт разворот сам). Зажим «доворот не
+    /// раньше, чем через 0,1 с от подачи» — прежний, из окна. Ключи аргументов
+    /// <c>direction_rad</c>, <c>delta_v_m_s</c>, <c>preset</c> и литералы
+    /// <c>prograde</c>/<c>retrograde</c> живут только в ядре: угол пресетного доворота
+    /// считается здесь, по рамке плана (прежняя <c>PlanDirectionRad</c> окна). Возвращает
+    /// перечень поданных приказов (вид, время подачи, аргументы); пустой — план приказов
+    /// «нет» (нулевая Δv). Поведение игры не меняется: те же приказы, что собирало окно.
+    /// </summary>
+    /// <param name="side">Сторона, чей корабль исполняет план.</param>
+    /// <param name="solution">Решённый план узла — результат операции <see cref="ResolveNodePlan"/>.</param>
+    /// <param name="nowGameTimeSec">Текущее игровое время подачи (время снимка интерфейса), с.</param>
+    public IReadOnlyList<NodePlanSubmittedOrder> SubmitNodePlan(
+        SideId side,
+        NodePlanSolution solution,
+        double nowGameTimeSec)
+    {
+        ArgumentNullException.ThrowIfNull(solution);
+
+        if (solution.Plan is not { } plan)
+        {
+            return Array.Empty<NodePlanSubmittedOrder>();
+        }
+
+        var attitudeAtSec = Math.Max(plan.AttitudeAtGameTimeSec, nowGameTimeSec + 0.1);
+        var attitudeDirectionRad = plan.IsPreset
+            ? PresetPlanDirectionRad(solution.Frame, plan)
+            : plan.DirectionRad;
+        var attitudeArguments = new JsonObject
+        {
+            ["direction_rad"] = attitudeDirectionRad,
+        };
+        Submit(new Order
+        {
+            Kind = OrderKind.Attitude,
+            Side = side,
+            AtGameTimeSec = attitudeAtSec,
+            Arguments = attitudeArguments,
+        });
+
+        var burnArguments = new JsonObject
+        {
+            ["delta_v_m_s"] = plan.DeltaVMS,
+        };
+        if (plan.IsPreset)
+        {
+            burnArguments["preset"] = plan.PresetPrograde ? "prograde" : "retrograde";
+        }
+        else
+        {
+            burnArguments["direction_rad"] = plan.DirectionRad;
+        }
+
+        Submit(new Order
+        {
+            Kind = OrderKind.Burn,
+            Side = side,
+            AtGameTimeSec = plan.BurnAtGameTimeSec,
+            Arguments = burnArguments,
+        });
+
+        return
+        [
+            new NodePlanSubmittedOrder(OrderKind.Attitude, attitudeAtSec, attitudeArguments),
+            new NodePlanSubmittedOrder(OrderKind.Burn, plan.BurnAtGameTimeSec, burnArguments),
+        ];
+    }
+
+    /// <summary>
+    /// Отзыв плана узла (тикет 134): подаёт <c>cancel_maneuver</c> — тот же приказ, что
+    /// подавало окно (<c>RemoveNode</c>), — и возвращает его одним элементом перечня.
+    /// </summary>
+    /// <param name="side">Сторона, чей план отзывается.</param>
+    public IReadOnlyList<NodePlanSubmittedOrder> CancelNodePlan(SideId side)
+    {
+        var cancelArguments = new JsonObject();
+        Submit(new Order { Kind = OrderKind.CancelManeuver, Side = side, Arguments = cancelArguments });
+        return [new NodePlanSubmittedOrder(OrderKind.CancelManeuver, _gameTimeSec, cancelArguments)];
+    }
+
+    /// <summary>Угол пресетного доворота плана узла: угол относительной скорости в рамке
+    /// узла, +π у ретроградного, нормировка в [0; 2π) — прежняя <c>PlanDirectionRad</c> окна.</summary>
+    private static double PresetPlanDirectionRad(NodeFrameInfo frame, NodeBurnPlan plan)
+    {
+        var angle = Math.Atan2(frame.RelativeVelocityMS.Y, frame.RelativeVelocityMS.X);
+        return plan.PresetPrograde ? ManeuverNodeMath.Norm2Pi(angle) : ManeuverNodeMath.Norm2Pi(angle + Math.PI);
     }
 
     /// <summary>

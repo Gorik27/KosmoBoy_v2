@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace KosmoBoy.Sim;
 
 /// <summary>
@@ -15,3 +17,13 @@ public sealed record NodePlanSolution(
     NodeOrbitElements PostElements,
     double TurnDurationSec,
     NodeBurnPlan? Plan);
+
+/// <summary>
+/// Приказ, поданный пресетом командного слоя «план узла» (тикет 134): вид приказа
+/// и время подачи — для списка собственных приказов окна; аргументы — для проверки
+/// характеризации. Аргументы — тот же экземпляр, что у поданного приказа: не мутировать.
+/// </summary>
+public sealed record NodePlanSubmittedOrder(
+    OrderKind Kind,
+    double TimeSec,
+    JsonObject? Arguments);
