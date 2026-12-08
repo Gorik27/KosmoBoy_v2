@@ -1028,7 +1028,8 @@ public sealed class Simulation
     /// игровому времени (время снимка) и моменту с компонентами Δv узла ядро выдаёт готовый
     /// план — рамку узла (тело рамки линии, тикет 137; без тела — доминирующее тело в точке,
     /// как в <see cref="ResolveNodeFrame"/>),
-    /// мировой вектор Δv, импульсную орбиту после узла, оценку разворота и план приказов.
+    /// мировой вектор Δv, импульсную орбиту после узла с телом этой орбиты (тикет 140),
+    /// оценку разворота и план приказов.
     /// Раньше эту сборку делало окно (<c>GameView.Node.BuildNodeContext</c>); правило «что
     /// такое план узла» теперь записано в ядре один раз. Узел позади якоря линии — берётся
     /// состояние якоря (маркер остаётся на карте до отсечки, тикет 81). Момент вне линии или
@@ -1074,11 +1075,38 @@ public sealed class Simulation
         }
 
         var dvWorld = ManeuverNodeMath.DvVector(frame, dvAlongMS, dvPerpMS);
-        if (ManeuverNodeMath.ElementsFromState(
-                frame.GravitationalParameterM3PerS2,
-                frame.RelativePositionM,
-                frame.RelativeVelocityMS + dvWorld,
-                nodeGameTimeSec) is not { } impulseElements)
+
+        // Тело орбиты «после узла» (тикет 140): правило одного выбора тела. Тело-кандидат —
+        // доминирующее в точке узла (по μ/r², независимо от тела рамки баллистической линии);
+        // замкнутая орбита вокруг кандидата — оно и есть тело элементов, незамкнутая (узел
+        // выводит корабль из сферы влияния кандидата) — элементы относительно звезды. Базис Δv
+        // и рамка узла (тикеты 137–138) не меняются.
+        var candidate = _bodyCatalog.DominantBodyAt(sample.PositionM, nodeGameTimeSec);
+        var (elementsMu, elementsRelativePositionM, elementsRelativeVelocityMS) =
+            string.Equals(candidate.Id, frame.BodyId, StringComparison.Ordinal)
+                ? (frame.GravitationalParameterM3PerS2, frame.RelativePositionM, frame.RelativeVelocityMS)
+                : (candidate.GravitationalParameter,
+                    sample.PositionM - candidate.State.PositionM,
+                    sample.VelocityMS - candidate.State.VelocityMS);
+        var elementsBodyId = candidate.Id;
+        var impulseElements = ManeuverNodeMath.ElementsFromState(
+            elementsMu,
+            elementsRelativePositionM,
+            elementsRelativeVelocityMS + dvWorld,
+            nodeGameTimeSec);
+        if (impulseElements is not { Kind: NodeOrbitKind.Ellipse })
+        {
+            var star = _bodyCatalog.StarBody;
+            var starState = _bodyCatalog.StateAt(star, nodeGameTimeSec);
+            elementsBodyId = star.Id;
+            impulseElements = ManeuverNodeMath.ElementsFromState(
+                _bodyCatalog.GravitationalParameter(star),
+                sample.PositionM - starState.PositionM,
+                sample.VelocityMS - starState.VelocityMS + dvWorld,
+                nodeGameTimeSec);
+        }
+
+        if (impulseElements is null)
         {
             return null;
         }
@@ -1121,7 +1149,8 @@ public sealed class Simulation
                 Math.Max(nowGameTimeSec + 1, nodeGameTimeSec - turnDurationSec))
             : null;
 
-        return new NodePlanSolution(frame, dvWorld, impulseElements, turnDurationSec, plan);
+        return new NodePlanSolution(
+            frame, dvWorld, impulseElements, elementsBodyId, turnDurationSec, plan);
     }
 
     /// <summary>

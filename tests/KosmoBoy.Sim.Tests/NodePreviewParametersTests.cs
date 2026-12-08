@@ -69,7 +69,7 @@ public sealed class NodePreviewParametersTests
             0,
             frame,
             Math.Max(nowSec + 1, nodeTimeSec - turnDurationSec));
-        return new NodePlanSolution(frame, dv, elements, turnDurationSec, plan);
+        return new NodePlanSolution(frame, dv, elements, "earth", turnDurationSec, plan);
     }
 
     private static NodePreviewRequest? Build(
@@ -153,7 +153,7 @@ public sealed class NodePreviewParametersTests
     {
         var frame = MakeFrame();
         var solution = new NodePlanSolution(
-            frame, Vec2.Zero, ManeuverNodeMath.ElementsFromState(EarthMu, frame.RelativePositionM, frame.RelativeVelocityMS, 2000)!, 0, null);
+            frame, Vec2.Zero, ManeuverNodeMath.ElementsFromState(EarthMu, frame.RelativePositionM, frame.RelativeVelocityMS, 2000)!, "earth", 0, null);
         Assert.Null(Build(solution));
     }
 }

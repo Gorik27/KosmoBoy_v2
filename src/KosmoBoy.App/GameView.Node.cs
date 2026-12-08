@@ -207,6 +207,11 @@ internal sealed partial class GameView
         // импульсная математика верна; после «в план» нарисованная линия — всегда численный
         // прогноз, и маркеры обязаны браться из него же, иначе апоцентр от импульсной оценки
         // отрывается от линии ещё до старта разворота — «170 819 км» живого кадра).
+        // Тело орбиты «после узла» приходит из ядра (solution.ElementsBodyId, тикет 140):
+        // численный прогноз финального участка используется, только если его тело рамки — то
+        // же тело элементов (иначе его относительное состояние и μ другого тела).
+        var elementsBodyId = solution.ElementsBodyId;
+        var numericSegmentUsable = string.Equals(elementsBodyId, ballistic.FrameBodyId, StringComparison.Ordinal);
         var executing = _nodeInPlan
             && maneuver is { Phase: not ManeuverPhase.Completed };
         // Пока плановый прогноз не посчитан (первый кадр после подачи), у него другое тело
@@ -214,6 +219,7 @@ internal sealed partial class GameView
         // импульсной: это окно одного кадра пересчёта, а не противоречие нарисованной линии
         // (тикет 90, приёмка; покрытие горизонтом гарантирует цикл продления в GameView.cs).
         if (executing
+            && numericSegmentUsable
             && _shipPrediction is { } planned
             && string.Equals(planned.FrameBodyId, ballistic.FrameBodyId, StringComparison.Ordinal)
             && NodePostOrbit.FromPlannedFinalSegment(
@@ -225,6 +231,7 @@ internal sealed partial class GameView
                 ?? plannedElements.PeriodSec;
         }
         else if (!_nodeInPlan
+            && numericSegmentUsable
             && _nodePreviewPrediction is { } preview
             && string.Equals(preview.FrameBodyId, ballistic.FrameBodyId, StringComparison.Ordinal)
             && NodePostOrbit.FromPlannedFinalSegment(
@@ -1533,17 +1540,16 @@ internal sealed partial class GameView
 
         // После узла: маркеры орбиты с Δv; на фазах исполнения плана — орбита финального
         // участка численного планового прогноза (тикет 90), поэтому маркеры лежат на
-        // плановой линии. Элементы орбиты заданы относительно тела узловой рамки
-        // (ctx.Frame.BodyId), поэтому и центр маркеров — это тело (тикет 107, дефект B:
-        // в гелио-виде тело рамки линии — Солнце, планетные радиусы от него ложились
-        // внутрь солнечного диска).
+        // плановой линии. Элементы орбиты заданы относительно тела элементов
+        // (solution.ElementsBodyId, тикет 140: доминирующее тело в точке узла, при уходе из
+        // сферы влияния — звезда), поэтому и центр маркеров — это тело.
         var post = ctx.PostElements;
         if (post.Kind != NodeOrbitKind.Ellipse || !EccentricityVisible(post.Eccentricity))
         {
             return;
         }
 
-        var postBody = SnapshotBodySearch.ById(Bodies, ctx.Frame.BodyId);
+        var postBody = SnapshotBodySearch.ById(Bodies, ctx.Solution.ElementsBodyId);
         var postCenterM = postBody?.PositionM ?? ctx.FramePositionM;
         var postBodyRadiusM = postBody?.RadiusM ?? ctx.Frame.BodyRadiusM;
         var postPeriod = ctx.PostPeriodSec ?? post.PeriodSec!.Value;
@@ -1572,6 +1578,11 @@ internal sealed partial class GameView
     }
 
     private static bool EccentricityVisible(double eccentricity) => eccentricity >= 0.01;
+
+    /// <summary>Радиус тела орбиты «после узла» (тикет 140): тело элементов из решения ядра;
+    /// тело не нашлось в снимке — радиус тела рамки, прежний запасной.</summary>
+    private double ElementsBodyRadiusM(NodeContext ctx) =>
+        SnapshotBodySearch.ById(Bodies, ctx.Solution.ElementsBodyId)?.RadiusM ?? ctx.Frame.BodyRadiusM;
 
     /// <summary>Ближайший момент >= start, когда проход periapsis повторяется с данным периодом.</summary>
     private static double PassTime(double absoluteTimeSec, double periodSec, double startSec)
@@ -1755,7 +1766,7 @@ internal sealed partial class GameView
 
             cursor.Skip(17);
             if (ctx.PostElements.Kind == NodeOrbitKind.Ellipse
-                && ctx.PostElements.PeriapsisRadiusM < ctx.Frame.BodyRadiusM)
+                && ctx.PostElements.PeriapsisRadiusM < ElementsBodyRadiusM(ctx))
             {
                 Text(context, "Перицентр после узла под поверхностью тела.", cursor.X, cursor.Y, WarningBrush, 10);
                 cursor.Skip(14);
