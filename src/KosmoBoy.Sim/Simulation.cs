@@ -474,7 +474,9 @@ public sealed class Simulation
         var parseState = atBoundary ? _stepBoundaryShipStates[shipIndex] : _shipStates[shipIndex];
 
         // Отклонённый приказ не меняет мир: разбор идёт до фиксации момента и до очереди.
-        if (!OrderParser.TryParse(order, model, parseState, out var command, out var error))
+        if (!OrderParser.TryParse(
+                order, model, parseState, out var command, out var error,
+                frameBodyExists: id => _bodyCatalog.Find(id) is not null))
         {
             Emit(SimEventKind.OrderRejected, order.Side, order.Kind, error);
             return;
@@ -949,7 +951,8 @@ public sealed class Simulation
         double turnStartTimeSec,
         double burnTimeSec,
         NodeBurnPlan plan,
-        double throttle = 1)
+        double throttle = 1,
+        string? frameBodyId = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         if (throttle is not ( > 0) || throttle > 1)
@@ -972,23 +975,41 @@ public sealed class Simulation
             TurnStartTimeSec = turnStartTimeSec,
             StartTimeSec = burnTimeSec,
             Phase = ManeuverPhase.Waiting,
+            FrameBodyId = frameBodyId,
         };
     }
 
     /// <summary>
     /// Система отсчёта узла манёвра (тикет 81): состояние корабля в точке узла относительно
-    /// доминирующего тела на момент узла, параметры тела. Чтение для борткомпьютера карты:
+    /// тела отсчёта на момент узла, параметры тела. Чтение для борткомпьютера карты:
     /// компоненты Δv узла задаются относительно скорости у тела, как пресеты приказов.
     /// Положение и скорость корабля в точке узла даёт вызывающий — интерполяцией узлов
-    /// предрасчёта, у фасада будущего состояния нет.
+    /// предрасчёта, у фасада будущего состояния нет. Тело отсчёта задаёт вызывающий
+    /// (тикет 137: тело рамки баллистической линии); null или неизвестный идентификатор —
+    /// доминирующее тело в точке, как раньше.
     /// </summary>
     public NodeFrameInfo ResolveNodeFrame(
         SideId side,
         Vec2 shipPositionAtNodeM,
         Vec2 shipVelocityAtNodeMS,
-        double nodeGameTimeSec)
+        double nodeGameTimeSec,
+        string? frameBodyId = null)
     {
         ValidateForecastArguments(side);
+        if (frameBodyId is { } id && _bodyCatalog.Find(id) is { } body)
+        {
+            var bodyState = _bodyCatalog.StateAt(body, nodeGameTimeSec);
+            return new NodeFrameInfo
+            {
+                BodyId = body.Id,
+                BodyName = body.Name,
+                BodyRadiusM = _bodyCatalog.RadiusM(body),
+                RelativePositionM = shipPositionAtNodeM - bodyState.PositionM,
+                RelativeVelocityMS = shipVelocityAtNodeMS - bodyState.VelocityMS,
+                GravitationalParameterM3PerS2 = _bodyCatalog.GravitationalParameter(body),
+            };
+        }
+
         var found = _bodyCatalog.DominantBodyAt(shipPositionAtNodeM, nodeGameTimeSec);
         var bodyRadiusM = _bodyCatalog.RadiusM(new EventBody(found.Id, found.Name, found.EphemerisIndex));
         return new NodeFrameInfo
@@ -1005,7 +1026,8 @@ public sealed class Simulation
     /// <summary>
     /// Решить план узла манёвра целиком (тикет 133): по баллистической линии стороны, текущему
     /// игровому времени (время снимка) и моменту с компонентами Δv узла ядро выдаёт готовый
-    /// план — рамку узла (доминирующее тело в точке, как в <see cref="ResolveNodeFrame"/>),
+    /// план — рамку узла (тело рамки линии, тикет 137; без тела — доминирующее тело в точке,
+    /// как в <see cref="ResolveNodeFrame"/>),
     /// мировой вектор Δv, импульсную орбиту после узла, оценку разворота и план приказов.
     /// Раньше эту сборку делало окно (<c>GameView.Node.BuildNodeContext</c>); правило «что
     /// такое план узла» теперь записано в ядре один раз. Узел позади якоря линии — берётся
@@ -1039,7 +1061,12 @@ public sealed class Simulation
         NodeFrameInfo frame;
         try
         {
-            frame = ResolveNodeFrame(side, sample.PositionM, sample.VelocityMS, nodeGameTimeSec);
+            // Тело отсчёта узла — тело рамки баллистической линии (тикет 137): ядро правило
+            // уровней вида не повторяет, идентификатор приходит с линией; неизвестный —
+            // доминирующее тело, как у линии без тела рамки.
+            frame = ResolveNodeFrame(
+                side, sample.PositionM, sample.VelocityMS, nodeGameTimeSec,
+                frameBodyId: ballistic.FrameBodyId);
         }
         catch (InvalidOperationException)
         {
@@ -1103,9 +1130,10 @@ public sealed class Simulation
     /// момент начала разворота и прожиг в момент узла (правило тикета 81: прожиг побеждает
     /// доворот — последний поданный приказ — и ведёт разворот сам). Зажим «доворот не
     /// раньше, чем через 0,1 с от подачи» — прежний, из окна. Ключи аргументов
-    /// <c>direction_rad</c>, <c>delta_v_m_s</c>, <c>preset</c> и литералы
+    /// <c>direction_rad</c>, <c>delta_v_m_s</c>, <c>preset</c>, <c>frame_body_id</c> и литералы
     /// <c>prograde</c>/<c>retrograde</c> живут только в ядре: угол пресетного доворота
-    /// считается здесь, по рамке плана (прежняя <c>PlanDirectionRad</c> окна). Возвращает
+    /// считается здесь, по рамке плана (прежняя <c>PlanDirectionRad</c> окна). Тело отсчёта
+    /// узла фиксируется в обоих приказах аргументом <c>frame_body_id</c> (тикет 137). Возвращает
     /// перечень поданных приказов (вид, время подачи, аргументы); пустой — план приказов
     /// «нет» (нулевая Δv). Поведение игры не меняется: те же приказы, что собирало окно.
     /// </summary>
@@ -1131,6 +1159,7 @@ public sealed class Simulation
         var attitudeArguments = new JsonObject
         {
             ["direction_rad"] = attitudeDirectionRad,
+            ["frame_body_id"] = solution.Frame.BodyId,
         };
         Submit(new Order
         {
@@ -1143,6 +1172,7 @@ public sealed class Simulation
         var burnArguments = new JsonObject
         {
             ["delta_v_m_s"] = plan.DeltaVMS,
+            ["frame_body_id"] = solution.Frame.BodyId,
         };
         if (plan.IsPreset)
         {
@@ -2266,14 +2296,16 @@ public sealed class Simulation
     {
         var runtime = _shipRuntimes[shipIndex];
         var model = runtime.Model;
-        var (kind, preset, directionRad, deltaVMS, throttle) = command switch
+        var (kind, preset, directionRad, deltaVMS, throttle, frameBodyId) = command switch
         {
-            BurnCommand burn => (ManeuverKind.Burn, burn.Preset, burn.DirectionRad, burn.DeltaVMS, burn.Throttle),
-            AttitudeCommand attitude => (ManeuverKind.Attitude, attitude.Preset, attitude.DirectionRad, 0, 1.0),
+            BurnCommand burn =>
+                (ManeuverKind.Burn, burn.Preset, burn.DirectionRad, burn.DeltaVMS, burn.Throttle, burn.FrameBodyId),
+            AttitudeCommand attitude =>
+                (ManeuverKind.Attitude, attitude.Preset, attitude.DirectionRad, 0, 1.0, attitude.FrameBodyId),
             _ => throw new InvalidOperationException("Маневр строится только по приказу прожига или доворота."),
         };
 
-        var (direction, directionRate) = PredictDirection(preset, directionRad, state, orderTimeSec, isImmediate);
+        var (direction, directionRate) = PredictDirection(preset, directionRad, frameBodyId, state, orderTimeSec, isImmediate);
         var target = kind == ManeuverKind.Burn && preset != DirectionPreset.Fixed
             ? new BurnGuidance(direction, directionRate)
             : new BurnGuidance(direction, 0);
@@ -2295,6 +2327,7 @@ public sealed class Simulation
             Phase = turnStartTimeSec <= _stepBoundaryTimeSec + TimeEpsilon
                 ? ManeuverPhase.Turning
                 : ManeuverPhase.Waiting,
+            FrameBodyId = frameBodyId,
         };
     }
 
@@ -2331,8 +2364,8 @@ public sealed class Simulation
     /// </summary>
     private BurnGuidance BurnGuidanceFor(ShipState state)
     {
-        var bodyState = _bodyCatalog.DominantBodyAt(
-            state.Motion.PositionM, _stepBoundaryTimeSec).State;
+        var bodyState = _bodyCatalog.GuidanceStateAt(
+            state.Maneuver?.FrameBodyId, state.Motion.PositionM, _stepBoundaryTimeSec);
         return BurnGuidance.Resolve(state.Maneuver, state.Motion, bodyState);
     }
 
@@ -2348,6 +2381,7 @@ public sealed class Simulation
     private (double AngleRad, double AngularVelocityRadPerSec) PredictDirection(
         DirectionPreset preset,
         double fixedDirectionRad,
+        string? frameBodyId,
         ShipState state,
         double targetTimeSec,
         bool isImmediate)
@@ -2357,7 +2391,7 @@ public sealed class Simulation
             return (fixedDirectionRad, 0);
         }
 
-        var (_, _, bodyState, _) = DominantBody(state.Motion.PositionM);
+        var bodyState = _bodyCatalog.GuidanceStateAt(frameBodyId, state.Motion.PositionM, _gameTimeSec);
         var relativePosition = state.Motion.PositionM - bodyState.PositionM;
         var relativeVelocity = state.Motion.VelocityMS - bodyState.VelocityMS;
         var angleRad = Math.Atan2(relativeVelocity.Y, relativeVelocity.X);

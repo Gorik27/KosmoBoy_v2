@@ -61,6 +61,8 @@ public sealed class NodePlanSubmissionTests
         var burnArguments = new JsonObject
         {
             ["delta_v_m_s"] = plan.DeltaVMS,
+            // Тело отсчёта узла фиксируется в приказе (тикет 137).
+            ["frame_body_id"] = solution.Frame.BodyId,
         };
         if (plan.IsPreset)
         {
@@ -78,7 +80,11 @@ public sealed class NodePlanSubmissionTests
                 Kind = OrderKind.Attitude,
                 Side = side,
                 AtGameTimeSec = attitudeAtSec,
-                Arguments = new JsonObject { ["direction_rad"] = attitudeDirectionRad },
+                Arguments = new JsonObject
+                {
+                    ["direction_rad"] = attitudeDirectionRad,
+                    ["frame_body_id"] = solution.Frame.BodyId,
+                },
             }),
             (OrderKind.Burn, new Order
             {

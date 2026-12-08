@@ -85,6 +85,12 @@ public sealed record ShipManeuver
 
     /// <summary>Предупреждение «разворот не успевает к сроку» уже выдано.</summary>
     public bool WarnedLate { get; init; }
+
+    /// <summary>
+    /// Тело отсчёта пресета (тикет 137): тело, относительно которого живое направление
+    /// «по/против хода» отсчитывается. null — доминирующее тело, как у приказов без аргумента.
+    /// </summary>
+    public string? FrameBodyId { get; init; }
 }
 
 /// <summary>

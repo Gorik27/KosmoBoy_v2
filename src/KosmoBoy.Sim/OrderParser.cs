@@ -9,9 +9,10 @@ internal sealed record BurnCommand(
     DirectionPreset Preset,
     double DirectionRad,
     double DeltaVMS,
-    double Throttle) : ShipCommand;
+    double Throttle,
+    string? FrameBodyId = null) : ShipCommand;
 
-internal sealed record AttitudeCommand(DirectionPreset Preset, double DirectionRad) : ShipCommand;
+internal sealed record AttitudeCommand(DirectionPreset Preset, double DirectionRad, string? FrameBodyId = null) : ShipCommand;
 
 internal sealed record JettisonCommand(int TankIndex) : ShipCommand;
 
@@ -61,8 +62,8 @@ internal sealed record CancelManeuverCommand : ShipCommand;
 /// </summary>
 internal static class OrderParser
 {
-    private static readonly string[] BurnKeys = ["delta_v_m_s", "direction_rad", "preset", "throttle"];
-    private static readonly string[] AttitudeKeys = ["direction_rad", "preset"];
+    private static readonly string[] BurnKeys = ["delta_v_m_s", "direction_rad", "preset", "throttle", "frame_body_id"];
+    private static readonly string[] AttitudeKeys = ["direction_rad", "preset", "frame_body_id"];
     private static readonly string[] JettisonKeys = ["tank"];
     private static readonly string[] TankOrderKeys = ["tanks"];
     private static readonly string[] SensorsKeys = ["radar"];
@@ -75,7 +76,13 @@ internal static class OrderParser
     private static readonly string[] RcsToggleKeys = [];
     private static readonly string[] CancelManeuverKeys = [];
 
-    public static bool TryParse(Order order, ShipModel model, ShipState state, out ShipCommand command, out string error)
+    public static bool TryParse(
+        Order order,
+        ShipModel model,
+        ShipState state,
+        out ShipCommand command,
+        out string error,
+        Func<string?, bool>? frameBodyExists = null)
     {
         ArgumentNullException.ThrowIfNull(order);
         ArgumentNullException.ThrowIfNull(model);
@@ -89,10 +96,10 @@ internal static class OrderParser
             switch (order.Kind)
             {
                 case OrderKind.Burn:
-                    return TryParseBurn(order.Arguments, model, out command, out error);
+                    return TryParseBurn(order.Arguments, model, out command, out error, frameBodyExists);
 
                 case OrderKind.Attitude:
-                    return TryParseAttitude(order.Arguments, out command, out error);
+                    return TryParseAttitude(order.Arguments, out command, out error, frameBodyExists);
 
                 case OrderKind.Jettison:
                     return TryParseJettison(order.Arguments, model, out command, out error);
@@ -150,7 +157,8 @@ internal static class OrderParser
         JsonObject? arguments,
         ShipModel model,
         out ShipCommand command,
-        out string error)
+        out string error,
+        Func<string?, bool>? frameBodyExists = null)
     {
         command = null!;
         error = string.Empty;
@@ -186,11 +194,20 @@ internal static class OrderParser
             return false;
         }
 
-        command = new BurnCommand(preset, direction, deltaV, throttle);
+        if (!TryFrameBody(arguments, frameBodyExists, out var frameBodyId, out error))
+        {
+            return false;
+        }
+
+        command = new BurnCommand(preset, direction, deltaV, throttle, frameBodyId);
         return true;
     }
 
-    private static bool TryParseAttitude(JsonObject? arguments, out ShipCommand command, out string error)
+    private static bool TryParseAttitude(
+        JsonObject? arguments,
+        out ShipCommand command,
+        out string error,
+        Func<string?, bool>? frameBodyExists = null)
     {
         command = null!;
         error = string.Empty;
@@ -205,7 +222,44 @@ internal static class OrderParser
             return false;
         }
 
-        command = new AttitudeCommand(preset, direction);
+        if (!TryFrameBody(arguments, frameBodyExists, out var frameBodyId, out error))
+        {
+            return false;
+        }
+
+        command = new AttitudeCommand(preset, direction, frameBodyId);
+        return true;
+    }
+
+    /// <summary>Необязательный аргумент frame_body_id (тикет 137): тело отсчёта пресета.
+    /// Отсутствует — null (доминирующее тело); задан, но неизвестен каталогу — ошибка
+    /// аргумента, как у остальных аргументов приказа.</summary>
+    private static bool TryFrameBody(
+        JsonObject? arguments,
+        Func<string?, bool>? frameBodyExists,
+        out string? frameBodyId,
+        out string error)
+    {
+        frameBodyId = null;
+        error = string.Empty;
+        if (arguments is null || !arguments.TryGetPropertyValue("frame_body_id", out var node) || node is null)
+        {
+            return true;
+        }
+
+        if (node is not JsonValue value || !value.TryGetValue<string>(out var id))
+        {
+            error = "Аргумент frame_body_id должен быть строкой — идентификатором тела.";
+            return false;
+        }
+
+        if (frameBodyExists is not null && !frameBodyExists(id))
+        {
+            error = $"Неизвестное тело отсчёта frame_body_id: «{id}».";
+            return false;
+        }
+
+        frameBodyId = id;
         return true;
     }
 

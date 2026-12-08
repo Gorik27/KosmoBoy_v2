@@ -203,21 +203,35 @@ internal static class StateHash
         }
         : null;
 
-    private static object? Canonical(ShipManeuver? maneuver) => maneuver is { } value
-        ? new
+    private static object? Canonical(ShipManeuver? maneuver)
+    {
+        if (maneuver is not { } value)
         {
-            kind = DataNames.Of(value.Kind),
-            preset = DataNames.Of(value.Preset),
-            direction_rad = value.DirectionRad,
-            delta_v_target_m_s = value.DeltaVTargetMS,
-            delta_v_remaining_m_s = value.DeltaVRemainingMS,
-            throttle = value.Throttle,
-            order_time_s = value.OrderTimeSec,
-            has_deadline = value.HasDeadline,
-            turn_start_time_s = value.TurnStartTimeSec,
-            start_time_s = value.StartTimeSec,
-            phase = DataNames.Of(value.Phase),
-            warned_late = value.WarnedLate,
+            return null;
         }
-        : null;
+
+        // Тело отсчёта пресета (тикет 137) попадает в каноническую форму только когда задано:
+        // манёвр без тела хешируется как раньше — прежние записи боя воспроизводятся.
+        var fields = new Dictionary<string, object?>
+        {
+            ["kind"] = DataNames.Of(value.Kind),
+            ["preset"] = DataNames.Of(value.Preset),
+            ["direction_rad"] = value.DirectionRad,
+            ["delta_v_target_m_s"] = value.DeltaVTargetMS,
+            ["delta_v_remaining_m_s"] = value.DeltaVRemainingMS,
+            ["throttle"] = value.Throttle,
+            ["order_time_s"] = value.OrderTimeSec,
+            ["has_deadline"] = value.HasDeadline,
+            ["turn_start_time_s"] = value.TurnStartTimeSec,
+            ["start_time_s"] = value.StartTimeSec,
+            ["phase"] = DataNames.Of(value.Phase),
+            ["warned_late"] = value.WarnedLate,
+        };
+        if (value.FrameBodyId is { } frameBodyId)
+        {
+            fields["frame_body_id"] = frameBodyId;
+        }
+
+        return fields;
+    }
 }

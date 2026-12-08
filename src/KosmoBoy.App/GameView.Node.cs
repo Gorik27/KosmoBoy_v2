@@ -1648,6 +1648,11 @@ internal sealed partial class GameView
 
             var editable = ctx.Editable;
 
+            // Тело отсчёта узла (тикет 137): тело рамки баллистической линии, которое
+            // решило ядро. Компоненты Δv, пресеты и пунктир отсчитываются от него.
+            Text(context, $"относительно: {ctx.Frame.BodyName}", cursor.X, cursor.Y, MutedBrush, PanelTextSize);
+            cursor.Skip(17);
+
             // Момент узла: календарь и обратный отсчёт.
             Text(context, "Момент узла:", cursor.X, cursor.Y, MutedBrush, PanelTextSize);
             cursor.Skip(14);

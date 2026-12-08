@@ -13,7 +13,8 @@ namespace KosmoBoy.App;
 /// <param name="Maneuver">Виртуальный манёвр узла.</param>
 /// <param name="RebuildKey">Ключ пересборки кэша предпросмотра.</param>
 /// <param name="FrameBodyId">Тело рамки предпросмотра — то, что дало правило тела рамки
-/// (тикет 122), не тело из плана узла.</param>
+/// (тикет 122), не тело из плана узла. Тело отсчёта самого виртуального манёвра — тело
+/// рамки решённого плана (тикет 137): пунктир исполняет узел относительно него.</param>
 internal sealed record NodePreviewRequest(
     double GoalSec,
     ShipManeuver Maneuver,
@@ -65,7 +66,9 @@ internal static class NodePreviewParameters
 
         return new NodePreviewRequest(
             GoalSec: Math.Max(goalSec, displayHorizonSec * GoalMarginFactor),
-            Maneuver: Simulation.BuildNodePreviewManeuver(nowSec, plan.AttitudeAtGameTimeSec, nodeTimeSec, plan),
+            Maneuver: Simulation.BuildNodePreviewManeuver(
+                nowSec, plan.AttitudeAtGameTimeSec, nodeTimeSec, plan,
+                frameBodyId: solution.Frame.BodyId),
             RebuildKey: rebuildKey,
             FrameBodyId: frameBodyId);
     }

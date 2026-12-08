@@ -493,14 +493,18 @@ internal sealed class ShipForecastBuilder
 
     /// <summary>
     /// Живая цель наведения для шага прогноза (тикет 89): угол планетоцентрической скорости
-    /// относительно доминирующего тела — по общему с миром правилу <see cref="DominantBodySearch"/>,
+    /// относительно тела наведения — по общему с миром правилу <see cref="DominantBodySearch"/>,
     /// без правила ухода на звезду (<c>ChooseFrameBody</c> — рамка рисования, а не наведения:
     /// смена тела рамки на отлётном прожиге иначе ломала бы согласованность с исполнением).
-    /// Само решение «живая или застывшая» — общий шов <see cref="BurnGuidance.Resolve"/>.
+    /// Тело наведения — заданное в приказе тело отсчёта (<c>frame_body_id</c>, тикет 137),
+    /// иначе доминирующее тело; мир (<c>Simulation.BurnGuidanceFor</c>) выбирает по тому же
+    /// правилу на то же время. Само решение «живая или застывшая» — общий шов
+    /// <see cref="BurnGuidance.Resolve"/>.
     /// </summary>
     private BurnGuidance LiveGuidance(ShipState state, double timeSec)
     {
-        var bodyState = _catalog.DominantBodyAt(state.Motion.PositionM, timeSec).State;
+        var bodyState = _catalog.GuidanceStateAt(
+            state.Maneuver?.FrameBodyId, state.Motion.PositionM, timeSec);
         return BurnGuidance.Resolve(state.Maneuver, state.Motion, bodyState);
     }
 }

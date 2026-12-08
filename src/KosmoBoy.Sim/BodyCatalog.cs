@@ -67,6 +67,15 @@ internal sealed class BodyCatalog
     public DominantBodyChoice DominantBodyAt(Vec2 positionM, double gameTimeSec) =>
         DominantBodySearch.Find(_system, _ephemeris, _ephemerisOffsetSec, positionM, gameTimeSec);
 
+    /// <summary>Тело наведения пресета (тикет 137): заданное в приказе тело отсчёта
+    /// (<c>frame_body_id</c>), иначе — доминирующее тело в точке, как у приказов без тела.
+    /// Один выбор для мира и прогноза: тела наведения не могут разойтись (ADR 0006).
+    /// Неизвестный идентификатор сюда не доходит: разбор приказа его отвергает.</summary>
+    public BodyState GuidanceStateAt(string? frameBodyId, Vec2 positionM, double gameTimeSec) =>
+        Find(frameBodyId) is { } body
+            ? StateAt(body, gameTimeSec)
+            : DominantBodyAt(positionM, gameTimeSec).State;
+
     /// <summary>Радиус тела карты: звезды или планеты.</summary>
     public double RadiusM(EventBody body) =>
         body.EphemerisIndex is { } index ? _system.Bodies[index].RadiusM : _system.Star.RadiusM;
