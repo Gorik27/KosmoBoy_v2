@@ -198,8 +198,9 @@ public sealed class ManeuverNodeMathTests
         var (along, radial) = ManeuverNodeMath.DvBasis(frame);
         Assert.Equal(1, along.Length, 12);
         Assert.Equal(1, radial.Length, 12);
-        // Радиальная ось — скорость, повёрнутая на +90°.
+        // Радиальная ось — перпендикуляр к скорости, направленный наружу от тела отсчёта (тикет 138).
         Assert.Equal(0, (along.X * radial.X) + (along.Y * radial.Y), 12);
+        Assert.True(((radial.X * frame.RelativePositionM.X) + (radial.Y * frame.RelativePositionM.Y)) > 0);
         var world = ManeuverNodeMath.DvVector(frame, dvAlong: 40, dvPerp: 7);
         var (dvAlong, dvPerp) = ManeuverNodeMath.ToAlongPerp(frame, world);
         Assert.Equal(40, dvAlong, 9);

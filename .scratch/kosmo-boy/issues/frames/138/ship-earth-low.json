@@ -1,0 +1,24 @@
+{
+  "format_version": 2,
+  "id": "frames138-earth-low",
+  "name": "Корвет для кадров тикета 138 (временный сценарий)",
+  "system": "sol",
+  "epoch_unix_s": 4102444800,
+  "sides": [
+    {
+      "id": "player",
+      "name": "Игрок",
+      "ship": "korvet",
+      "start": {
+        "around": "earth",
+        "angle_rad": 0,
+        "orbit": {
+          "semi_major_axis_m": 6678000,
+          "eccentricity": 0,
+          "periapsis_longitude_rad": 0,
+          "mean_anomaly_rad": 0
+        }
+      }
+    }
+  ]
+}

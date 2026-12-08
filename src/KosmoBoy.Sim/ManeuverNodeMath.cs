@@ -293,13 +293,23 @@ public static class ManeuverNodeMath
 
     /// <summary>
     /// Базис Δv в точке узла (тикет 136): рамка Δv узла (node Δv frame; <see cref="NodeFrameInfo"/>) — единственный
-    /// источник скорости: вдоль — единичный вектор относительной скорости тела рамки,
-    /// радиальный — скорость, повёрнутая на +90°.
+    /// источник скорости и положения: вдоль — единичный вектор относительной скорости тела рамки,
+    /// радиальный («поперёк») — перпендикуляр к скорости, направленный наружу — прочь от тела
+    /// отсчёта (тикет 138): из двух перпендикуляров берётся тот, у которого скалярное произведение
+    /// с относительным положением положительно; при нулевом произведении (скорость строго радиальна)
+    /// — скорость, повёрнутая на +90°.
     /// </summary>
     public static (Vec2 Along, Vec2 Radial) DvBasis(NodeFrameInfo frame)
     {
         var u = frame.RelativeVelocityMS / frame.RelativeVelocityMS.Length;
-        return (u, new Vec2(-u.Y, u.X));
+        var radial = new Vec2(-u.Y, u.X);
+        var outward = (radial.X * frame.RelativePositionM.X) + (radial.Y * frame.RelativePositionM.Y);
+        if (outward < 0)
+        {
+            radial = new Vec2(-radial.X, -radial.Y);
+        }
+
+        return (u, radial);
     }
 
     /// <summary>Вектор Δv узла в инерциальной системе: вдоль скорости плюс радиальная компонента.</summary>
@@ -325,7 +335,7 @@ public static class ManeuverNodeMath
     /// </summary>
     /// <param name="nodeTimeSec">Момент узла, с.</param>
     /// <param name="dvAlongMS">Компонента Δv вдоль скорости, м/с (плюс — по движению).</param>
-    /// <param name="dvPerpMS">Радиальная компонента Δv, м/с (плюс — наружу).</param>
+    /// <param name="dvPerpMS">Радиальная компонента Δv, м/с (плюс — наружу от тела отсчёта, тикет 138).</param>
     /// <param name="frame">Рамка Δv узла (тикет 136): тело и скорость корабля относительно него в точке узла.</param>
     /// <param name="turnStartTimeSec">Момент начала доворота, с.</param>
     public static NodeBurnPlan? BuildOrders(
