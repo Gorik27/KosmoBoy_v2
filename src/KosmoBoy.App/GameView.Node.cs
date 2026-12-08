@@ -1048,19 +1048,22 @@ internal sealed partial class GameView
         return NodeGoalSec(postPeriodSec, leadSec);
     }
 
-    /// <summary>Маневр предпросмотра для пунктирной линии; null — предпросмотр не нужен.</summary>
-    private ShipManeuver? BuildNodePreviewManeuver(NodeContext ctx)
+    /// <summary>Запрос предпросмотра из фабрики (тикет 135); null — предпросмотр не нужен.</summary>
+    private NodePreviewRequest? BuildNodePreviewRequest(NodeContext ctx, double goalSec, double displayHorizonSec)
     {
-        if (ctx.Solution.Plan is not { } plan || _snapshot is null)
+        if (_snapshot is null)
         {
             return null;
         }
 
-        return Simulation.BuildNodePreviewManeuver(
+        return NodePreviewParameters.Build(
             _snapshot.GameTimeSec,
-            Math.Max(_snapshot.GameTimeSec + 1, ctx.Node.TimeSec - ctx.Solution.TurnDurationSec),
             ctx.Node.TimeSec,
-            plan);
+            ctx.Solution,
+            goalSec,
+            displayHorizonSec,
+            NodeRebuildKey,
+            frameBodyId: _forecastFrame.CoreFrameBodyId(Bodies, OwnShip));
     }
 
     private void ClearNodePreview()
@@ -1134,9 +1137,9 @@ internal sealed partial class GameView
         // сам предпросчёт считаем не короче — иначе финала пунктира нет, и маркеры откатываются
         // к импульсной оценке (тикет 91).
         _nodeDisplayHorizonSec = ComputeNodeDisplayHorizonSec(ctx);
-        var previewGoalSec = Math.Max(goalSec, _nodeDisplayHorizonSec * 1.05);
+        var request = BuildNodePreviewRequest(ctx, goalSec, _nodeDisplayHorizonSec);
 
-        if (_nodeInPlan || BuildNodePreviewManeuver(ctx) is not { } previewManeuver || _simulation is null)
+        if (_nodeInPlan || request is not { } preview || _simulation is null)
         {
             _nodePreviewPrediction = null;
             return;
@@ -1144,10 +1147,10 @@ internal sealed partial class GameView
 
         _nodePreviewPrediction = _simulation.PredictShipNodePreview(
             _playerSide,
-            previewGoalSec,
-            previewManeuver,
-            NodeRebuildKey,
-            frameBodyId: _forecastFrame.CoreFrameBodyId(Bodies, OwnShip));
+            preview.GoalSec,
+            preview.Maneuver,
+            preview.RebuildKey,
+            frameBodyId: preview.FrameBodyId);
     }
 
     /// <summary>Живая ветка: предпросмотр узла считается в отдельном фоновом работнике.</summary>
@@ -1164,9 +1167,9 @@ internal sealed partial class GameView
         // сам предпросчёт считаем не короче — иначе финала пунктира нет, и маркеры откатываются
         // к импульсной оценке (тикет 91).
         _nodeDisplayHorizonSec = ComputeNodeDisplayHorizonSec(ctx);
-        var previewGoalSec = Math.Max(goalSec, _nodeDisplayHorizonSec * 1.05);
+        var request = BuildNodePreviewRequest(ctx, goalSec, _nodeDisplayHorizonSec);
 
-        if (_nodeInPlan || BuildNodePreviewManeuver(ctx) is not { } previewManeuver || _simulation is null)
+        if (_nodeInPlan || request is not { } preview || _simulation is null)
         {
             _nodePreviewPrediction = null;
             return;
@@ -1187,11 +1190,11 @@ internal sealed partial class GameView
 
         _nodePreviewForecastWorker.Submit(_simulation.CaptureNodePreviewShipForecastJob(
             _playerSide,
-            previewGoalSec,
-            previewManeuver,
-            NodeRebuildKey,
+            preview.GoalSec,
+            preview.Maneuver,
+            preview.RebuildKey,
             anchorStateHash,
-            frameBodyId: _forecastFrame.CoreFrameBodyId(Bodies, OwnShip),
+            frameBodyId: preview.FrameBodyId,
             generation: _nodeRevision));
     }
 
