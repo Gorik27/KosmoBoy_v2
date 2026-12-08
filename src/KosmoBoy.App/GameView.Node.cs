@@ -173,21 +173,25 @@ internal sealed partial class GameView
 
         // Точка рисуется в рамке линии — единой для всей линии (тикет 93).
 
-        NodeFrameInfo frame;
-        try
-        {
-            frame = _simulation.ResolveNodeFrame(_playerSide, sample.WorldPositionM, sample.WorldVelocityMS, node.TimeSec);
-        }
-        catch (InvalidOperationException)
+        // План узла решает ядро одним вызовом (тикет 133): рамка, мировой вектор Δv,
+        // импульсная орбита после узла, оценка разворота и план приказов. Момент вне линии
+        // или нет доминирующего тела — null, как раньше возвращал null этот метод.
+        var solution = _simulation.ResolveNodePlan(
+            _playerSide,
+            ballistic,
+            _snapshot.GameTimeSec,
+            node.TimeSec,
+            node.DvAlongMS,
+            node.DvPerpMS);
+        if (solution is null)
         {
             return null;
         }
 
-        // Направление Δv в точке узла — от скорости относительно доминирующего тела;
-        // время разворота корпуса — та же оценка ядра, что в плане автопилота (тикет 119):
-        // _simulation.EstimateTurnTimeSec по цели контура ориентации, собранной правилом
-        // наведения ядра; приложение моменты и инерцию не собирает.
-        var dvWorld = ManeuverNodeMath.DvVector(frame.RelativeVelocityMS, node.DvAlongMS, node.DvPerpMS);
+        var frame = solution.Frame;
+        var dvWorld = solution.DvWorldMS;
+        var impulseElements = solution.PostElements;
+        var turnDurationSec = solution.TurnDurationSec;
         // Орбита ПОСЛЕ узла: до подачи плана — импульс от скорости с прибавленной Δv
         // (пунктир предпросмотра). После «в план» на фазах исполнения (тикет 90, Д2/Д3/Д5)
         // импульс врёт дважды: гравитационные и управленческие потери уводят реальный
@@ -195,16 +199,8 @@ internal sealed partial class GameView
         // состоянию, раздувает период двойным учётом. Поэтому орбиту и период берём от
         // финального участка численного планового прогноза — той же линии, что на карте;
         // период — тем же вызовом, что у плановой линии (ClosedOrbitPeriodSecForState,
-        // тикет 64), без независимых оценок.
-        if (ManeuverNodeMath.ElementsFromState(
-                frame.GravitationalParameterM3PerS2,
-                frame.RelativePositionM,
-                frame.RelativeVelocityMS + dvWorld,
-                node.TimeSec) is not { } impulseElements)
-        {
-            return null;
-        }
-
+        // тикет 64), без независимых оценок. Импульсная орбита приходит из ядра
+        // (solution.PostElements, тикет 133).
         var postElements = impulseElements;
         double? postPeriodSec = impulseElements.PeriodSec;
         var maneuver = OwnShip?.State.Maneuver;
@@ -247,44 +243,8 @@ internal sealed partial class GameView
 
         var editable = !_snapshot.Ended && (!_nodeInPlan || maneuver is { Phase: ManeuverPhase.Waiting });
 
-        var turnDurationSec = 0.0;
-        if (dvWorld.LengthSquared > 0 && OwnShip is { } ship && _simulation is not null)
-        {
-            // Цель контура ориентации для узла — правилом наведения ядра: пресет
-            // (prograde/retrograde) — угол относительной скорости в точке узла и угловая
-            // скорость поворота этого направления, как в BurnGuidance.Live; фиксированный
-            // угол — угол вектора Δv без вращения.
-            if (ManeuverNodeMath.NodeIsPreset(node.DvPerpMS))
-            {
-                var velocityMS = frame.RelativeVelocityMS;
-                var angleRad = Math.Atan2(velocityMS.Y, velocityMS.X);
-                if (node.DvAlongMS < 0)
-                {
-                    angleRad += Math.PI;
-                }
-
-                var radiusSquared = frame.RelativePositionM.LengthSquared;
-                var omegaRadPerSec = radiusSquared > 0
-                    ? frame.RelativePositionM.Cross(velocityMS) / radiusSquared
-                    : 0;
-                turnDurationSec = _simulation.EstimateTurnTimeSec(_playerSide, angleRad, omegaRadPerSec);
-            }
-            else
-            {
-                turnDurationSec = _simulation.EstimateTurnTimeSec(_playerSide, Math.Atan2(dvWorld.Y, dvWorld.X), 0);
-            }
-        }
-
-        NodeBurnPlan? plan = null;
-        if (dvWorld.LengthSquared > 0)
-        {
-            plan = ManeuverNodeMath.BuildOrders(
-                node.TimeSec,
-                node.DvAlongMS,
-                node.DvPerpMS,
-                frame.RelativeVelocityMS,
-                Math.Max(_snapshot.GameTimeSec + 1, node.TimeSec - turnDurationSec));
-        }
+        // Разворот и план приказов приходят из ядра (solution, тикет 133): цель контура
+        // ориентации, оценка времени и зажим «доворот не раньше, чем через 1 с» живут там.
 
         var anchorPeriodSec = OwnShip?.Orbit is { IsClosed: true, PeriodSec: { } period } ? period : 0;
 
@@ -299,7 +259,7 @@ internal sealed partial class GameView
             frame,
             postElements,
             postPeriodSec,
-            plan,
+            solution.Plan,
             turnDurationSec,
             anchorPeriodSec);
     }

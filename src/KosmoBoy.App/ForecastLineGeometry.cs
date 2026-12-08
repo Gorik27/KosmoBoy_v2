@@ -70,9 +70,9 @@ internal static class ForecastLineGeometry
 
     /// <summary>
     /// Пара соседних узлов вокруг момента и доля момента между ними (0 — на «до», 1 — на
-    /// «после»). Один бинарный поиск на вызов: по сегментам, когда они есть (интерполяция
-    /// внутри одного сегмента, рамка одна на всю линию — тикет 93), иначе по всему списку
-    /// узлов (предпросмотр до публикации). Момент вне расчёта линии — false.
+    /// «после»). Правило — в ядре (<see cref="ShipPredictionSampling.TryNodesAroundMoment"/>,
+    /// тикет 133): по сегментам, когда они есть, иначе по всему списку; момент вне расчёта
+    /// линии — false.
     /// </summary>
     public static bool TryNodesAroundMoment(
         ForecastLine line,
@@ -81,42 +81,8 @@ internal static class ForecastLineGeometry
         out ShipPredictionNode after,
         out double fraction)
     {
-        before = default;
-        after = default;
-        fraction = 0;
-        var nodes = line.Nodes;
-        if (nodes.Count < 2 || timeSec < nodes[0].GameTimeSec || timeSec > nodes[^1].GameTimeSec)
-        {
-            return false;
-        }
-
-        var low = 0;
-        var high = nodes.Count - 1;
-        var foundInSegment = false;
-        foreach (var segment in line.Segments)
-        {
-            var segmentEnd = segment.StartIndex + segment.NodeCount - 1;
-            if (timeSec < nodes[segment.StartIndex].GameTimeSec
-                || timeSec > nodes[segmentEnd].GameTimeSec)
-            {
-                continue;
-            }
-
-            (low, high) = BinarySearchAround(nodes, segment.StartIndex, segmentEnd, timeSec);
-            foundInSegment = true;
-            break;
-        }
-
-        if (!foundInSegment)
-        {
-            (low, high) = BinarySearchAround(nodes, 0, nodes.Count - 1, timeSec);
-        }
-
-        before = nodes[low];
-        after = nodes[high];
-        var span = after.GameTimeSec - before.GameTimeSec;
-        fraction = span > 1e-9 ? (timeSec - before.GameTimeSec) / span : 0;
-        return true;
+        return ShipPredictionSampling.TryNodesAroundMoment(
+            line.Nodes, line.Segments, timeSec, out before, out after, out fraction);
     }
 
     /// <summary>
@@ -147,11 +113,10 @@ internal static class ForecastLineGeometry
                     + ((after.RelativePositionM - before.RelativePositionM) * fraction),
             frameBody,
             followsEphemeris);
-        var worldPosition = before.State.Motion.PositionM
-            + ((after.State.Motion.PositionM - before.State.Motion.PositionM) * fraction);
-        var worldVelocity = before.State.Motion.VelocityMS
-            + ((after.State.Motion.VelocityMS - before.State.Motion.VelocityMS) * fraction);
-        sample = new MomentSample(drawPosition, worldPosition, worldVelocity);
+        // Мировые позиция и скорость — интерполяция ядра (тикет 133); точка отрисовки —
+        // по конвенции уровня вида и остаётся здесь.
+        var world = ShipPredictionSampling.InterpolateState(before, after, fraction);
+        sample = new MomentSample(drawPosition, world.PositionM, world.VelocityMS);
         return true;
     }
 

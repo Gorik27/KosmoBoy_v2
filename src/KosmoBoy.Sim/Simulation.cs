@@ -1001,6 +1001,101 @@ public sealed class Simulation
     }
 
     /// <summary>
+    /// Решить план узла манёвра целиком (тикет 133): по баллистической линии стороны, текущему
+    /// игровому времени (время снимка) и моменту с компонентами Δv узла ядро выдаёт готовый
+    /// план — рамку узла (доминирующее тело в точке, как в <see cref="ResolveNodeFrame"/>),
+    /// мировой вектор Δv, импульсную орбиту после узла, оценку разворота и план приказов.
+    /// Раньше эту сборку делало окно (<c>GameView.Node.BuildNodeContext</c>); правило «что
+    /// такое план узла» теперь записано в ядре один раз. Узел позади якоря линии — берётся
+    /// состояние якоря (маркер остаётся на карте до отсечки, тикет 81). Момент вне линии или
+    /// нет доминирующего тела — null; нулевая Δv — план приказов null, остальное считается.
+    /// Зажим «доворот не раньше, чем через 1 с» живёт только здесь.
+    /// </summary>
+    /// <param name="side">Сторона, чей корабль и чья баллистическая линия.</param>
+    /// <param name="ballistic">Баллистическая линия стороны на текущем поколении мира.</param>
+    /// <param name="nowGameTimeSec">Текущее игровое время (время снимка интерфейса), с.</param>
+    /// <param name="nodeGameTimeSec">Момент узла, с.</param>
+    /// <param name="dvAlongMS">Компонента Δv вдоль скорости, м/с (плюс — по движению).</param>
+    /// <param name="dvPerpMS">Радиальная компонента Δv, м/с (плюс — наружу).</param>
+    public NodePlanSolution? ResolveNodePlan(
+        SideId side,
+        ShipPrediction ballistic,
+        double nowGameTimeSec,
+        double nodeGameTimeSec,
+        double dvAlongMS,
+        double dvPerpMS)
+    {
+        ValidateForecastArguments(side);
+        if (!ShipPredictionSampling.TrySampleState(
+                ballistic.Nodes, ballistic.Segments,
+                Math.Max(nodeGameTimeSec, ballistic.Nodes[0].GameTimeSec),
+                out var sample))
+        {
+            return null;
+        }
+
+        NodeFrameInfo frame;
+        try
+        {
+            frame = ResolveNodeFrame(side, sample.PositionM, sample.VelocityMS, nodeGameTimeSec);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+
+        var dvWorld = ManeuverNodeMath.DvVector(frame.RelativeVelocityMS, dvAlongMS, dvPerpMS);
+        if (ManeuverNodeMath.ElementsFromState(
+                frame.GravitationalParameterM3PerS2,
+                frame.RelativePositionM,
+                frame.RelativeVelocityMS + dvWorld,
+                nodeGameTimeSec) is not { } impulseElements)
+        {
+            return null;
+        }
+
+        // Цель контура ориентации для узла — правилом наведения ядра: пресет
+        // (prograde/retrograde) — угол относительной скорости в точке узла и угловая
+        // скорость поворота этого направления, как в BurnGuidance.Live; фиксированный
+        // угол — угол вектора Δv без вращения. Оценка разворота — та же, что в плане
+        // автопилота (тикет 119).
+        var turnDurationSec = 0.0;
+        if (dvWorld.LengthSquared > 0)
+        {
+            if (ManeuverNodeMath.NodeIsPreset(dvPerpMS))
+            {
+                var velocityMS = frame.RelativeVelocityMS;
+                var angleRad = Math.Atan2(velocityMS.Y, velocityMS.X);
+                if (dvAlongMS < 0)
+                {
+                    angleRad += Math.PI;
+                }
+
+                var radiusSquared = frame.RelativePositionM.LengthSquared;
+                var omegaRadPerSec = radiusSquared > 0
+                    ? frame.RelativePositionM.Cross(velocityMS) / radiusSquared
+                    : 0;
+                turnDurationSec = EstimateTurnTimeSec(side, angleRad, omegaRadPerSec);
+            }
+            else
+            {
+                turnDurationSec = EstimateTurnTimeSec(side, Math.Atan2(dvWorld.Y, dvWorld.X), 0);
+            }
+        }
+
+        var plan = dvWorld.LengthSquared > 0
+            ? ManeuverNodeMath.BuildOrders(
+                nodeGameTimeSec,
+                dvAlongMS,
+                dvPerpMS,
+                frame.RelativeVelocityMS,
+                Math.Max(nowGameTimeSec + 1, nodeGameTimeSec - turnDurationSec))
+            : null;
+
+        return new NodePlanSolution(frame, dvWorld, impulseElements, turnDurationSec, plan);
+    }
+
+    /// <summary>
     /// Потолок горизонта прогноза на гиперболическом участке (тикеты 52, 53, 82): глобальный
     /// потолок <c>ShipPredictionHyperbolicHorizonMaxSec</c> с нижним полом интерфейса. Подрезка
     /// по выходу из сферы доминирования планеты (тикет 52) убрана (тикет 82): пролётная дуга
