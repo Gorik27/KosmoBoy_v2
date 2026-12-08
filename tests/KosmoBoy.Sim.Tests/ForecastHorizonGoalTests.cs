@@ -117,6 +117,25 @@ public sealed class ForecastHorizonGoalTests
         Assert.True(goal >= nodeLeadSec + periodSec,
             $"Горизонт {goal:0} с не покрывает узел на {nodeLeadSec:0} с плюс виток.");
     }
+
+    [Fact]
+    public void Node_horizon_uses_the_pre_node_orbit_period()
+    {
+        // Тикет 139: подъём баллистической линии узлом считается от доузловой орбиты
+        // (виток Земли 5 430,92 с), а не от орбиты после узла в теле Δv-рамки.
+        // Околоземной узел (lead 840 с): горизонт = lead + 1,05·P_Земли ≈ 6 542 с.
+        const double earthPeriodSec = 5_430.918;
+        const double leadSec = 840;
+        var goal = ForecastHorizon.GoalSec(
+            screenBranchSec: 0,
+            currentPeriodSec: earthPeriodSec,
+            plannedPeriodSec: null,
+            plannedHasEstimate: false,
+            hyperbolicCeilingSec: HyperbolicCeilingSec,
+            extraLeadSec: leadSec);
+        Assert.Equal(leadSec + earthPeriodSec * 1.05, goal, 1);
+        Assert.Equal(6_542.5, goal, 1);
+    }
 }
 
 /// <summary>

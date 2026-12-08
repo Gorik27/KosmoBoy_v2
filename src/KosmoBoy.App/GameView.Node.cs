@@ -1036,7 +1036,11 @@ internal sealed partial class GameView
 
     // ==== Прогноз и предпросмотр ====
 
-    /// <summary>Горизонт при узле: время до узла плюс один период орбиты после узла (тикет 81).</summary>
+    /// <summary>Подъём баллистической линии узлом (тикет 139): время до узла плюс один период
+    /// доузловой орбиты — орбиты корабля вокруг тела, вокруг которого он фактически обращается
+    /// до узла. Подъём не зависит от орбиты после узла и тела Δv-рамки: узел — разметка на
+    /// баллистической линии, а период орбиты «после узла» в теле Δv-рамки (тикет 137) —
+    /// свойство переходной траектории, раздувавшее баллистическую линию до солнечного витка.</summary>
     private double? NodeForecastHorizonSec()
     {
         if (_node is not { } node || _shipBallisticPrediction is not { } ballistic)
@@ -1044,12 +1048,11 @@ internal sealed partial class GameView
             return null;
         }
 
-        var postPeriodSec = BuildNodeContext()?.PostPeriodSec;
-        postPeriodSec ??= OwnShip?.Orbit is { IsClosed: true, PeriodSec: { } period } ? period : null;
+        double? anchorPeriodSec = OwnShip?.Orbit is { IsClosed: true, PeriodSec: { } period } ? period : null;
         // Узел позади якоря (прожиг начался): время до узла отсечено снизу — иначе
         // отрицательное слагаемое схлопывало горизонт плановой линии (тикет 90, Д4).
         var leadSec = Math.Max(0, node.TimeSec - ballistic.AnchorGameTimeSec);
-        return NodeGoalSec(postPeriodSec, leadSec);
+        return NodeGoalSec(anchorPeriodSec, leadSec);
     }
 
     /// <summary>Запрос предпросмотра из фабрики (тикет 135); null — предпросмотр не нужен.</summary>
